@@ -42,7 +42,7 @@ impl Engine {
             .get_mut(&thread)
             .unwrap()
             .activity
-            .apply(ActivityInput::Evict(subject.clone()));
+            .apply_unlogged(ActivityInput::Evict(subject.clone()));
     }
 
     /// A prediction arriving from the suggester, as its worker sends one.

@@ -33,12 +33,17 @@ fn three_prompts(store: &Store) -> (ThreadId, ThreadWriter) {
     (id, writer)
 }
 
+fn rewind(writer: &mut ThreadWriter, prompt: &str, dropped: u64) {
+    let prompt = prompt.into();
+    writer.record_input(&Input::Rewind { prompt, dropped }).unwrap();
+}
+
 #[test]
 fn a_rewind_takes_its_prompts_out_of_recall_for_good() {
     let dir = scratch("rewind-recall");
     let store = Store::open(&dir).unwrap();
     let (id, mut writer) = three_prompts(&store);
-    writer.record_rewind("p2", 2).unwrap();
+    rewind(&mut writer, "p2", 2);
     let snapshot = store.load(id).unwrap();
     assert_eq!(snapshot.prompt_texts(), vec!["one"]);
     // A replay of the log shows the cut: the prompts it took never return.
@@ -179,7 +184,7 @@ fn a_rewind_takes_the_prompt_its_old_echo_shares_an_id_with() {
     writer
         .record_prompt_observation("12:48 pm", Some("p1"))
         .unwrap();
-    writer.record_rewind("p1", 1).unwrap();
+    rewind(&mut writer, "p1", 1);
     writer.flush().unwrap();
     let snapshot = store.load(id).unwrap();
     assert_eq!(snapshot.prompt_texts(), vec!["earlier"]);
@@ -261,12 +266,12 @@ fn a_fork_watches_nothing_and_a_wake_is_no_prompt() {
         .set_pr_watch(id, fact.clone(), Some(&mut writer))
         .unwrap();
     writer
-        .record_wake(&ferrite_core::wake::Wake {
+        .record_input(&Input::Wake(ferrite_core::wake::Wake {
             text: "Update on pull request #7".into(),
             outcome: ferrite_core::wake::Outcome::Failed,
             summary: "#7: checks failed".into(),
             source: ferrite_core::wake::Source::PrWatch,
-        })
+        }))
         .unwrap();
     writer.flush().unwrap();
     let snapshot = store.load(id).unwrap();

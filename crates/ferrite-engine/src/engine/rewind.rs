@@ -275,9 +275,6 @@ impl Engine {
                 state.end_session();
             }
         }
-        if let Err(error) = state.writer.record_rewind(&request.prompt, pending.dropped) {
-            state.report_store_error(error);
-        }
         let cut = state.apply(Input::Rewind {
             prompt: request.prompt.clone(),
             dropped: pending.dropped,

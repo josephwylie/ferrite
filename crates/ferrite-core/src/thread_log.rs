@@ -343,8 +343,8 @@ impl PersistedBinding {
 /// One line of the log body: the persisted schema, owned by the store.
 /// Converted from `SessionEvent`, never `SessionEvent` itself — the live
 /// event vocabulary may grow any day, and this one changes only with a
-/// schema bump. Text deltas are coalesced into one record per run: the log
-/// stores what was said, not how the wire chopped it.
+/// schema bump. Each event keeps its own line, which nothing extends: a
+/// `Reader` was told where it stands.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Record {

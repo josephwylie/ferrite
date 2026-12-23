@@ -23,6 +23,7 @@ use ferrite_core::thread_log::activity::{Execution as PersistedExecution, Persis
 use ferrite_core::thread_log::{
     Base, Facts, Header, LogRecord, PersistedBinding, Record, Summary, SCHEMA_VERSION,
 };
+use ferrite_core::activity::{ActivityInput, ActivityUpdate};
 use ferrite_core::SessionEvent;
 use ferrite_core::{transcript::Input, ThreadId};
 
@@ -863,16 +864,13 @@ impl Store {
         WriterState {
             file,
             path: self.log_path(id),
-            buffer: Vec::new(),
+            unwritten: Unwritten::default(),
             flush_interval: self.flush_interval,
             buffered_since: None,
-            pending_flush: None,
             full_sync_interval: self.full_sync_interval,
             fully_synced: std::time::Instant::now(),
             facts: tail.facts,
             len: tail.len,
-            flushed_last: tail.len,
-            told: None,
             last_mark: tail.last_mark,
             mark_len: tail.mark_len,
             broken: None,
@@ -1736,7 +1734,8 @@ impl Store {
         writer.flush()?;
         // Every exchange the log holds, read whole (ADR 0009, invariant 3).
         let exchanges = self.load(id)?.exchanges_so_far();
-        self.commit_handover(provider, model, writer, exchanges)
+        let (handover, _) = self.commit_handover(provider, model, writer, exchanges)?;
+        Ok(handover)
     }
 
     /// The exchanges a provider switch made now carries, read whole from the
@@ -1768,14 +1767,15 @@ impl Store {
 
     /// Commit a provider switch: one line, carrying the facts it switches
     /// to, so the switch and its facts land together or not at all. Answers
-    /// the Handover the next prompt owes, with `exchanges` read before it.
+    /// the Handover the next prompt owes, with `exchanges` read before it,
+    /// and where that line stands.
     pub(crate) fn commit_handover(
         &self,
         provider: Provider,
         model: Option<String>,
         writer: &mut ThreadWriter,
         exchanges: Vec<(String, String)>,
-    ) -> Result<Handover, LoadError> {
+    ) -> Result<(Handover, Place), LoadError> {
         self.writable()?;
         let mut writer = writer.lock();
         let from = writer.facts.provider;
@@ -1784,17 +1784,18 @@ impl Store {
         facts.model = model.clone();
         facts.effort = None;
         facts.pin = None;
-        writer.commit(Record::Handover {
+        let place = writer.commit(Record::Handover {
             from,
             to: provider,
             model,
             facts: Some(facts),
         })?;
-        Ok(Handover {
+        let handover = Handover {
             from,
             exchanges,
             delivered: false,
-        })
+        };
+        Ok((handover, place))
     }
 
     /// Record the model and effort this Thread runs with, leaving its
@@ -2949,39 +2950,63 @@ impl ThreadWriter {
         state.file = File::open(&state.path).expect("the log opens for reading");
     }
 
-    /// Buffer one Session event, converted to the persisted schema. Flushes
-    /// when the event is a boundary (turn end, close). `duration` is the
-    /// wall clock a settled tool call took, where the caller measured one.
+    /// Log what a Thread heard: `input`, and what its Activity made of it
+    /// (`applied`), which is all a reload needs to come to the same. Answers
+    /// the place a `Reader` hears `input` by, `None` where the log keeps
+    /// nothing of it, and whether all that is due was written. What was not
+    /// stays the log's next lines, at the places told.
+    pub fn log(
+        &mut self,
+        input: &ActivityInput,
+        applied: &ActivityUpdate,
+    ) -> (Option<Place>, io::Result<()>) {
+        let heard = match input {
+            ActivityInput::Main { input, .. } | ActivityInput::Replay(input) => Some(input),
+            _ => None,
+        };
+        // These are logged as what they came to.
+        let heard = heard.filter(|input| {
+            !matches!(
+                input,
+                Input::Retired | Input::Revived | Input::Event(SessionEvent::Activity(_))
+            )
+        });
+        let accepted = applied.accepted.iter().cloned();
+        let accepted = accepted.map(|event| Input::Event(SessionEvent::Activity(event)));
+        let inputs = applied.over.iter().chain(heard).cloned().chain(accepted);
+        let lines: Vec<Record> = inputs
+            .filter_map(|input| LogRecord::of(&input, applied.completed_tool_duration))
+            .map(Record::from)
+            .collect();
+        let mut log = self.lock();
+        let taken = lines
+            .iter()
+            .try_fold(None, |_, line| log.take(line).map(Some));
+        let (place, taken) = match taken {
+            Ok(place) => (place, Ok(())),
+            Err(error) => (None, Err(error)),
+        };
+        let written = lines.iter().try_for_each(|line| log.write_due(line));
+        (place, taken.and(written))
+    }
+
+    /// Buffer one Session event, converted to the persisted schema, and
+    /// answer where its line stands. Flushes when the event is a boundary
+    /// (turn end, close). `duration` is the wall clock a settled tool call
+    /// took, where the caller measured one.
     pub fn record_event(
         &mut self,
         event: &SessionEvent,
         duration: Option<std::time::Duration>,
-    ) -> io::Result<()> {
-        self.lock().record_event(event, duration)
+    ) -> io::Result<Option<Place>> {
+        let line = Record::from_event(event, duration);
+        line.map(|line| self.lock().push(line)).transpose()
     }
 
-    /// Buffer what no Session said: a notice of Ferrite's own, or that a
-    /// Session is over.
-    pub fn record_input(&mut self, input: &Input) -> io::Result<()> {
-        match LogRecord::of(input, None) {
-            Some(line) => self.lock().push(line.into()),
-            None => Ok(()),
-        }
-    }
-
-    /// Where the line last recorded stands in the log, or will once it is
-    /// flushed: what a `Reader` hears that line by.
-    pub fn place(&mut self) -> Place {
-        Place::at(self.lock().last_at())
-    }
-
-    /// Persist the values observed at a live completion.
-    pub fn record_completion(
-        &mut self,
-        subject: &ferrite_core::activity::Subject,
-        observed: &CompletionFacts,
-    ) -> io::Result<()> {
-        self.lock().record_completion(subject, observed)
+    /// Buffer what no Session said, as `record_event` does.
+    pub fn record_input(&mut self, input: &Input) -> io::Result<Option<Place>> {
+        let line = LogRecord::of(input, None);
+        line.map(|line| self.lock().push(line.into())).transpose()
     }
 
     /// Tell the log how many subagents the Thread's Activity knows, for the
@@ -2991,13 +3016,8 @@ impl ThreadWriter {
     }
 
     /// Buffer one line the operator sent.
-    pub fn record_prompt(&mut self, text: &str) -> io::Result<()> {
-        self.lock().record_prompt(text)
-    }
-
-    /// Buffer a prompt the Server sent on its own (`ferrite_core::wake`).
-    pub fn record_wake(&mut self, wake: &ferrite_core::wake::Wake) -> io::Result<()> {
-        self.lock().record_wake(wake)
+    pub fn record_prompt(&mut self, text: &str) -> io::Result<Option<Place>> {
+        self.record_input(&Input::Prompt(text.into()))
     }
 
     /// Buffer when the prompt just recorded was sent (`7:31 pm`), and the
@@ -3006,21 +3026,11 @@ impl ThreadWriter {
         &mut self,
         sent_at: &str,
         prompt_id: Option<&str>,
-    ) -> io::Result<()> {
-        self.lock().record_prompt_observation(sent_at, prompt_id)
-    }
-
-    /// Buffer the wall clock's minute (`Record::Clock`), ahead of the
-    /// event it heads.
-    pub fn record_clock(&mut self, at: &str) -> io::Result<()> {
-        self.lock().push(Record::Clock { at: at.into() })
-    }
-
-    /// Record a rewind to before the prompt `prompt` names, which took
-    /// `dropped` prompts: on disk before this answers, with a mark after
-    /// it, so no reopen starts a replay from a turn the rewind dropped.
-    pub fn record_rewind(&mut self, prompt: &str, dropped: u64) -> io::Result<()> {
-        self.lock().record_rewind(prompt, dropped)
+    ) -> io::Result<Option<Place>> {
+        self.record_input(&Input::PromptObservation {
+            sent_at: sent_at.into(),
+            prompt_id: prompt_id.map(str::to_string),
+        })
     }
 
     /// Point the next Session at `point` (`ThreadSnapshot::resume_at`);
@@ -3031,7 +3041,8 @@ impl ThreadWriter {
             at: point.at.clone(),
             fork: point.fork,
             drops: point.drops.clone(),
-        })
+        })?;
+        Ok(())
     }
 
     /// Record a provider switch the old way: a handover carrying no facts.
@@ -3040,8 +3051,13 @@ impl ThreadWriter {
         from: Provider,
         to: Provider,
         model: Option<String>,
-    ) -> io::Result<()> {
-        self.lock().record_handover(from, to, model)
+    ) -> io::Result<Place> {
+        self.lock().push(Record::Handover {
+            from,
+            to,
+            model,
+            facts: None,
+        })
     }
 
     /// Everything buffered, written.
@@ -3110,18 +3126,6 @@ impl Drop for ThreadWriter {
     }
 }
 
-/// What a live turn's end observed: its elapsed, the stamp's clock, its
-/// token counts (`None` where the provider reported none), and the account
-/// its Session ran on.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CompletionFacts {
-    pub elapsed_ms: u64,
-    pub completed_at: String,
-    pub input_tokens: Option<u64>,
-    pub output_tokens: Option<u64>,
-    pub account: ferrite_core::account::Account,
-}
-
 /// Appends one Thread's records. Buffered: nothing reaches the disk until a
 /// boundary (turn end, close), a timeout, or an explicit `flush`. A handle:
 /// the store's worker shares what it appends to, to sync it (ADR 0009).
@@ -3132,13 +3136,10 @@ pub struct ThreadWriter {
 /// One Thread's open log and everything buffered for it.
 struct WriterState {
     file: File,
-    buffer: Vec<Record>,
+    unwritten: Unwritten,
     flush_interval: std::time::Duration,
-    /// When the oldest unflushed record was buffered; `None` while empty.
+    /// When the oldest unwritten line was taken; `None` while there is none.
     buffered_since: Option<std::time::Instant>,
-    /// An unsuccessful append retains both its records and exact byte offset.
-    /// A retry writes only bytes not accepted yet and retries a failed sync.
-    pending_flush: Option<PendingFlush>,
     /// The longest written records wait for a full sync.
     full_sync_interval: std::time::Duration,
     /// When the log last had one.
@@ -3149,11 +3150,6 @@ struct WriterState {
     facts: Facts,
     /// The log's length, as far as this writer has written it.
     len: u64,
-    /// Where the last record written starts, a mark or an amendment aside.
-    flushed_last: u64,
-    /// How many of the buffered records before the last were measured, and
-    /// how long they are, once the place of one was told (`last_at`).
-    told: Option<(usize, u64)>,
     /// Where the newest mark starts, and how long it is.
     last_mark: Option<u64>,
     mark_len: usize,
@@ -3196,111 +3192,36 @@ struct Tail {
     base: Option<Base>,
 }
 
-struct PendingFlush {
+/// Lines a log will hold next, as it will hold them. None changes once it is
+/// taken: where each stands is known from then on (`Place`).
+#[derive(Default)]
+struct Unwritten {
     bytes: Vec<u8>,
+    /// How many of `bytes` a write that failed left in the log. The next
+    /// goes on after them.
     written: usize,
-    records: usize,
 }
 
-/// The private durability seam lets failures exercise the same retry path as
-/// a file, including partial writes followed by errors and failed syncs.
-trait DurableWrite: Write {
-    fn sync(&self, level: SyncLevel) -> io::Result<()>;
-}
-
-impl DurableWrite for File {
-    fn sync(&self, level: SyncLevel) -> io::Result<()> {
-        sync_file(self, level)
+impl Unwritten {
+    fn is_empty(&self) -> bool {
+        self.bytes.is_empty()
     }
-}
 
-fn flush_records(
-    file: &mut impl DurableWrite,
-    buffer: &mut Vec<Record>,
-    pending: &mut Option<PendingFlush>,
-    level: Option<SyncLevel>,
-    encoded: &mut dyn FnMut(&Record, usize),
-) -> io::Result<()> {
-    while !buffer.is_empty() {
-        if pending.is_none() {
-            let mut bytes = Vec::new();
-            for record in buffer.iter() {
-                let line = line(record)?;
-                encoded(record, line.len());
-                bytes.extend_from_slice(line.as_bytes());
-            }
-            *pending = Some(PendingFlush {
-                bytes,
-                written: 0,
-                records: buffer.len(),
-            });
-        }
-        let append = pending.as_mut().expect("prepared above");
-        while append.written < append.bytes.len() {
-            match file.write(&append.bytes[append.written..]) {
+    fn write_to(&mut self, log: &mut impl Write) -> io::Result<()> {
+        while self.written < self.bytes.len() {
+            match log.write(&self.bytes[self.written..]) {
                 Ok(0) => return Err(io::Error::from(io::ErrorKind::WriteZero)),
-                Ok(written) => append.written += written,
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Ok(written) => self.written += written,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 Err(error) => return Err(error),
             }
         }
-        if let Some(level) = level {
-            file.sync(level)?;
-        }
-        buffer.drain(..append.records);
-        *pending = None;
+        *self = Self::default();
+        Ok(())
     }
-    Ok(())
 }
 
 impl WriterState {
-    /// Buffer one Session event, converted to the persisted schema. Flushes
-    /// internally when the event is a boundary (turn end, close).
-    /// `duration` is the wall clock a settled tool call took, where the
-    /// caller measured one; `None` everywhere else.
-    pub fn record_event(
-        &mut self,
-        event: &SessionEvent,
-        duration: Option<std::time::Duration>,
-    ) -> io::Result<()> {
-        let Some(record) = Record::from_event(event, duration) else {
-            return Ok(());
-        };
-        self.push(record)
-    }
-
-    /// Persist the values observed at a live completion. These are Ferrite
-    /// facts, separate from the provider event that ended the turn.
-    pub fn record_completion(
-        &mut self,
-        subject: &ferrite_core::activity::Subject,
-        observed: &CompletionFacts,
-    ) -> io::Result<()> {
-        let record = match subject {
-            ferrite_core::activity::Subject::Main => Record::CompletionObservation {
-                elapsed_ms: observed.elapsed_ms,
-                completed_at: observed.completed_at.clone(),
-                input_tokens: observed.input_tokens,
-                output_tokens: observed.output_tokens,
-                account: Some(observed.account.clone()),
-            },
-            ferrite_core::activity::Subject::Subagent(_) => Record::Activity {
-                observation: PersistedActivity::from_live(
-                    &ferrite_core::activity::ActivityEvent::CompletionObservation {
-                        subject: subject.clone(),
-                        elapsed_ms: observed.elapsed_ms,
-                        completed_at: observed.completed_at.clone(),
-                        input_tokens: observed.input_tokens,
-                        output_tokens: observed.output_tokens,
-                    },
-                    None,
-                )
-                .expect("completion observation is durable"),
-            },
-        };
-        self.push(record)
-    }
-
     /// Tell the log how many subagents the Thread's Activity knows, for the
     /// next mark: what a parked row shows without replaying the log.
     pub fn note_subagents(&mut self, count: usize) {
@@ -3309,99 +3230,19 @@ impl WriterState {
         }
     }
 
-    /// Buffer one line the operator sent. Not a Session event: the prompt is
-    /// Ferrite's own act, and no provider will ever echo it back.
-    pub fn record_prompt(&mut self, text: &str) -> io::Result<()> {
-        self.push(Record::Prompt { text: text.into() })
-    }
-
-    fn record_wake(&mut self, wake: &ferrite_core::wake::Wake) -> io::Result<()> {
-        self.push(Record::Wake {
-            text: wake.text.clone(),
-            summary: wake.summary.clone(),
-            outcome: wake.outcome,
-            source: wake.source,
-        })
-    }
-
-    /// Buffer when the prompt just recorded was sent (`7:31 pm`), so replay
-    /// draws the time it was sent rather than none.
-    pub fn record_prompt_observation(
-        &mut self,
-        sent_at: &str,
-        prompt_id: Option<&str>,
-    ) -> io::Result<()> {
-        self.push(Record::PromptObservation {
-            sent_at: sent_at.into(),
-            prompt_id: prompt_id.map(str::to_string),
-        })
-    }
-
-    fn record_rewind(&mut self, prompt: &str, dropped: u64) -> io::Result<()> {
-        self.push(Record::Rewind {
-            prompt: prompt.into(),
-            dropped,
-        })?;
-        // A base a mark named may be a turn this dropped: none until the
-        // tracker finds one after it, and a mark saying so now.
-        self.inherited = None;
-        self.flush_fully()
-    }
-
-    /// Record a provider switch after the first prompt: a boundary, so it
-    /// is on disk before the header rewrite that follows reads the log.
-    pub fn record_handover(
-        &mut self,
-        from: Provider,
-        to: Provider,
-        model: Option<String>,
-    ) -> io::Result<()> {
-        self.push(Record::Handover {
-            from,
-            to,
-            model,
-            facts: None,
-        })
-    }
-
     /// Everything buffered, written: in the page cache, where every reader
     /// sees it and a crash of Ferrite cannot lose it. The worker syncs it,
     /// behind a barrier at once and through the drive's cache within
     /// `FULL_SYNC_INTERVAL` — never this caller (ADR 0009).
     pub fn flush(&mut self) -> io::Result<()> {
         self.usable()?;
-        let wrote = !self.buffer.is_empty();
-        if wrote && self.synced == self.len && self.mark_due() {
-            // Everything before is synced already: a mark may vouch for it
-            // here, ahead of what this flush adds.
-            self.mark()?;
-        }
-        // Each record as it is encoded, where it will start in the log.
-        let mut at = self.len
-            + self
-                .pending_flush
-                .as_ref()
-                .map_or(0, |append| append.bytes.len() as u64);
-        let (tracker, last) = (&mut self.tracker, &mut self.flushed_last);
-        flush_records(
-            &mut self.file,
-            &mut self.buffer,
-            &mut self.pending_flush,
-            None,
-            &mut |record, len| {
-                if let Some(tracker) = tracker.as_mut() {
-                    tracker.observe(at, record);
-                }
-                *last = at;
-                at += len as u64;
-            },
-        )?;
-        self.told = None;
-        self.buffered_since = None;
-        if wrote {
-            self.len = self.file.metadata()?.len();
+        if !self.unwritten.is_empty() {
+            let len = self.unwritten.bytes.len() as u64;
+            self.unwritten.write_to(&mut self.file)?;
+            self.len += len;
             self.shared.worker().poke();
         }
+        self.buffered_since = None;
         Ok(())
     }
 
@@ -3427,10 +3268,11 @@ impl WriterState {
         Ok(())
     }
 
-    /// Whether a mark is due: the bytes since the last one. Not ahead of
-    /// buffered records whose place was told, which it would move.
+    /// Whether a mark is due, by the bytes since the last one, and may go
+    /// here: it vouches for all before it, and moves no line already taken.
     fn mark_due(&self) -> bool {
-        self.told.is_none()
+        self.unwritten.is_empty()
+            && self.synced == self.len
             && self.since_mark() >= self.mark_spacing.max(16 * self.mark_len as u64)
     }
 
@@ -3438,20 +3280,6 @@ impl WriterState {
     fn since_mark(&self) -> u64 {
         let marked = self.last_mark.map_or(0, |at| at + self.mark_len as u64);
         self.len.saturating_sub(marked)
-    }
-
-    /// Where the last record starts, buffered or flushed.
-    fn last_at(&mut self) -> u64 {
-        let Some(last) = self.buffer.len().checked_sub(1) else {
-            return self.flushed_last;
-        };
-        let (measured, bytes) = self.told.get_or_insert_default();
-        for record in &self.buffer[*measured..last] {
-            // One that does not encode is never written, nor any after it.
-            *bytes += line(record).map_or(0, |line| line.len() as u64);
-        }
-        *measured = last;
-        self.len + *bytes
     }
 
     /// Append a mark restating the facts as they are now.
@@ -3488,7 +3316,8 @@ impl WriterState {
         // What was buffered is the Thread's own use and keeps its time; the
         // amendment is Ferrite's.
         self.flush()?;
-        self.keeping_modified(|log| log.commit(Record::Facts { facts }))
+        self.keeping_modified(|log| log.commit(Record::Facts { facts }))?;
+        Ok(())
     }
 
     /// Run `write`, an append of Ferrite's own (a mark, an amendment), and
@@ -3512,7 +3341,7 @@ impl WriterState {
     /// On failure the line is taken back off the log, so a change reported
     /// as failed never lands later; if even that fails, the writer refuses
     /// every append until the Thread is reopened (and repaired).
-    fn commit(&mut self, record: Record) -> io::Result<()> {
+    fn commit(&mut self, record: Record) -> io::Result<Place> {
         self.flush()?;
         let written = line(&record)?;
         let at = self.len;
@@ -3522,13 +3351,10 @@ impl WriterState {
         if let Some(tracker) = self.tracker.as_mut() {
             tracker.observe(at, &record);
         }
-        if !record.is_bookkeeping() {
-            self.flushed_last = at;
-        }
         if let Some(facts) = record.facts() {
             self.facts = facts.clone();
         }
-        Ok(())
+        Ok(Place::at(at))
     }
 
     /// Write `bytes` at the end of the log now, or not at all.
@@ -3594,28 +3420,49 @@ impl WriterState {
         Ok(self.file.metadata()?.len())
     }
 
-    fn push(&mut self, record: Record) -> io::Result<()> {
+    /// Take `record` as the log's next line, and write what is due.
+    fn push(&mut self, record: Record) -> io::Result<Place> {
+        let place = self.take(&record)?;
+        self.write_due(&record)?;
+        Ok(place)
+    }
+
+    /// Take `record` as the log's next line. Where it stands is certain from
+    /// here on: a write that fails is tried again until it lands.
+    fn take(&mut self, record: &Record) -> io::Result<Place> {
+        let line = line(record)?;
+        if self.mark_due() {
+            // One that fails here is due again, and the write after it says
+            // what is wrong.
+            let _ = self.mark();
+        }
         if let Some(summary) = self.summary.as_mut() {
-            summary.observe(&record);
+            summary.observe(record);
         }
-        // Records already encoded for a retry are immutable until committed.
-        let frozen = self
-            .pending_flush
-            .as_ref()
-            .map_or(0, |append| append.records);
-        let coalesced = self.buffer.len() > frozen
-            && self
-                .buffer
-                .last_mut()
-                .is_some_and(|last| last.coalesce(&record));
-        let flush_now = record.is_boundary();
-        if !coalesced {
-            self.buffer.push(record);
+        let at = self.len + self.unwritten.bytes.len() as u64;
+        if let Some(tracker) = self.tracker.as_mut() {
+            tracker.observe(at, record);
         }
-        let since = *self
-            .buffered_since
+        self.unwritten.bytes.extend_from_slice(line.as_bytes());
+        self.buffered_since
             .get_or_insert_with(std::time::Instant::now);
-        if flush_now || since.elapsed() >= self.flush_interval {
+        Ok(Place::at(at))
+    }
+
+    /// Write what was taken, now that `record` was: at once when that is a
+    /// boundary, else when it waited long enough.
+    fn write_due(&mut self, record: &Record) -> io::Result<()> {
+        if let Record::Rewind { .. } = record {
+            // A base a mark named may be a turn this dropped: none until the
+            // tracker finds one after it, and a mark that says so before
+            // anything replays from there.
+            self.inherited = None;
+            return self.flush_fully();
+        }
+        let waited = self
+            .buffered_since
+            .is_some_and(|since| since.elapsed() >= self.flush_interval);
+        if record.is_boundary() || waited {
             self.flush()?;
         }
         Ok(())
@@ -4969,16 +4816,13 @@ mod tests {
             )
             .unwrap();
         writer
-            .record_completion(
-                &ferrite_core::activity::Subject::Main,
-                &CompletionFacts {
-                    elapsed_ms: 41_000,
-                    completed_at: "7:32 pm".into(),
-                    input_tokens: Some(3_200),
-                    output_tokens: Some(1_100),
-                    account: ferrite_core::account::Account::Cli,
-                },
-            )
+            .record_input(&Input::CompletionObservation {
+                elapsed_ms: 41_000,
+                completed_at: "7:32 pm".into(),
+                input_tokens: Some(3_200),
+                output_tokens: Some(1_100),
+                account: Some(ferrite_core::account::Account::Cli),
+            })
             .unwrap();
         writer.record_prompt("older log, no time").unwrap();
         writer.flush().unwrap();
@@ -5063,7 +4907,11 @@ mod tests {
                     model: "gpt-5.4-mini".into(),
                 }),
                 Input::Event(SessionEvent::ReasoningSummaryDelta {
-                    text: "planning the fix".into(),
+                    text: "planning ".into(),
+                    summary_index: 0,
+                }),
+                Input::Event(SessionEvent::ReasoningSummaryDelta {
+                    text: "the fix".into(),
                     summary_index: 0,
                 }),
                 Input::Event(SessionEvent::ReasoningSummaryDelta {

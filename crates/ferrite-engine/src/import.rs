@@ -138,7 +138,7 @@ fn write_history(writer: &mut crate::store::ThreadWriter, parsed: ParsedSession)
         match entry {
             Entry::Prompt(text) => writer.record_prompt(text)?,
             Entry::Event(event) => writer.record_event(event, None)?,
-        }
+        };
     }
     writer.flush_fully()
 }

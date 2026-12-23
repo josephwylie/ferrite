@@ -40,6 +40,7 @@ use ferrite_core::roster::{BootstrapResult, Bootstrapped, DraftId};
 use crate::session::SessionLifecycle;
 use crate::store::{Store, ThreadWriter};
 use crate::suggest::Suggestion;
+use ferrite_core::thread_log::page::Place;
 use ferrite_core::transcript::{Body, Input, Transcript, Update};
 use crate::workspace;
 use crate::workspace::follow::{Follow, Move};
@@ -467,9 +468,6 @@ struct Journaled {
     limits: ActivityLimits,
     boot: Instant,
     applied: Vec<ActivityInput>,
-    /// What Ferrite itself said or ended here that the log does not say yet
-    /// (`Thread::log_unlogged`).
-    unlogged: Vec<Input>,
     /// The Activity was replaced since the last publish: mirrors start over.
     reset: bool,
 }
@@ -482,12 +480,13 @@ impl Journaled {
             limits,
             boot,
             applied: Vec::new(),
-            unlogged: Vec::new(),
             reset: true,
         }
     }
 
-    fn apply(&mut self, mut input: ActivityInput) -> ActivityUpdate {
+    /// Apply `input` and log nothing: what the log says already, or never
+    /// keeps. What a Thread hears goes through `Thread::take`.
+    fn apply_unlogged(&mut self, mut input: ActivityInput) -> ActivityUpdate {
         if let ActivityInput::Main { at, .. }
         | ActivityInput::Observe { at, .. }
         | ActivityInput::Answered { at, .. } = &mut input
@@ -495,22 +494,11 @@ impl Journaled {
             *at = ferrite_core::protocol::instant_at(ferrite_core::protocol::ms_since(*at, self.boot), self.boot);
         }
         let update = self.activity.apply(input.clone());
-        self.unlogged.extend(update.over.clone());
         // The highlighter is each side's own: a mirror drains its own.
         if !matches!(input, ActivityInput::DrainHighlights) {
             self.applied.push(input);
         }
         update
-    }
-
-    /// Say `notice` in Main's transcript.
-    fn say(&mut self, notice: String) -> ActivityUpdate {
-        let input = Input::Notice(notice);
-        self.unlogged.push(input.clone());
-        self.apply(ActivityInput::Main {
-            input,
-            at: ferrite_core::clock::instant(),
-        })
     }
 
     fn view(&self) -> ActivityView<'_> {
@@ -777,9 +765,9 @@ impl Thread {
     /// A Thread ready to serve from `start`, and its Session when it starts
     /// with one.
     fn fresh(
-        start: Start,
+        mut start: Start,
         session: Option<SessionLifecycle>,
-        writer: ThreadWriter,
+        mut writer: ThreadWriter,
         provider: Provider,
         model: Option<String>,
         effort: Option<String>,
@@ -787,11 +775,13 @@ impl Thread {
         workspace: Option<WorkspaceBinding>,
         session_project_root: Option<PathBuf>,
     ) -> Self {
+        let logged = start.settle(&mut writer);
         let Start {
             generation,
             activity,
             native_queue,
             announced,
+            ..
         } = start;
         let mut thread = Self {
             activity,
@@ -848,7 +838,9 @@ impl Thread {
             rewinding: None,
             reserved_worktree: None,
         };
-        thread.log_unlogged();
+        if let Err(error) = logged {
+            thread.report_store_error(error);
+        }
         thread
     }
 }
@@ -860,6 +852,8 @@ impl Thread {
 struct Start {
     generation: u64,
     activity: Journaled,
+    /// What it heard before it had its Thread's log, for that to say.
+    owed: Vec<(ActivityInput, ActivityUpdate)>,
     native_queue: queue::Queue,
     announced: announced::Announced,
 }
@@ -870,14 +864,27 @@ impl Start {
         let mut start = Self {
             generation,
             activity: Journaled::new(boot, limits),
+            owed: Vec::new(),
             native_queue: queue::Queue::open(dir.join("queue.json")),
             announced: announced::Announced::open(dir.join("announced.json")),
         };
-        start.activity.apply(ActivityInput::Connect { generation });
+        start.take(ActivityInput::Connect { generation });
         if let Some(notice) = start.native_queue.take_unreadable() {
             start.say(notice);
         }
         start
+    }
+
+    /// Hear `input`, as `Thread::take` does.
+    fn take(&mut self, input: ActivityInput) {
+        let applied = self.activity.apply_unlogged(input.clone());
+        self.owed.push((input, applied));
+    }
+
+    /// Have `log`, its Thread's, say what this heard.
+    fn settle(&mut self, log: &mut ThreadWriter) -> io::Result<()> {
+        let mut owed = self.owed.drain(..);
+        owed.try_for_each(|(input, applied)| log.log(&input, &applied).1)
     }
 
     /// Say `notice`, unless its Thread was told it already: what is still so
@@ -886,7 +893,10 @@ impl Start {
         let view = self.activity.view();
         let mut said = view.main().transcript().blocks().iter();
         if !said.any(|block| matches!(&block.body, Body::Notice(text) if *text == notice)) {
-            self.activity.say(notice);
+            self.take(ActivityInput::Main {
+                input: Input::Notice(notice),
+                at: ferrite_core::clock::instant(),
+            });
         }
     }
 }
@@ -1032,45 +1042,35 @@ impl Thread {
         }
     }
 
+    /// Hear `input`, the one way anything new reaches a Thread: its Activity
+    /// takes it and its log says so. Answers what changed, and the place of
+    /// the line that says it, by which a `Reader` hears `input` too; `None`
+    /// where the log keeps nothing of it.
+    fn take(&mut self, input: ActivityInput) -> (ActivityUpdate, Option<Place>) {
+        let applied = self.activity.apply_unlogged(input.clone());
+        self.buffer_history(&applied);
+        let place = self.log(&input, &applied);
+        (applied, place)
+    }
+
+    fn log(&mut self, input: &ActivityInput, applied: &ActivityUpdate) -> Option<Place> {
+        let (place, written) = self.writer.log(input, applied);
+        if let Err(error) = written {
+            self.report_store_error(error);
+        }
+        place
+    }
+
+    /// `take`, for what Main says.
     fn apply(&mut self, input: Input) -> Update {
-        let applied = self.activity.apply(ActivityInput::Main {
-            input,
-            at: ferrite_core::clock::instant(),
-        });
-        self.log_unlogged();
+        let at = ferrite_core::clock::instant();
+        let (applied, _) = self.take(ActivityInput::Main { input, at });
         Self::of_main(applied)
     }
 
     /// Say `notice` in Main's transcript, and in the log.
     fn say(&mut self, notice: String) -> Update {
-        let applied = self.activity.say(notice);
-        self.log_unlogged();
-        Self::of_main(applied)
-    }
-
-    /// A Session starts, or none runs any more (`Connect`, `Disconnect`).
-    fn session_over(&mut self, input: ActivityInput) {
-        self.activity.apply(input);
-        self.log_unlogged();
-    }
-
-    fn log_unlogged(&mut self) {
-        for input in std::mem::take(&mut self.activity.unlogged) {
-            if let Err(error) = self.writer.record_input(&input) {
-                self.report_store_error(error);
-            }
-        }
-    }
-
-    /// Log what `applied` took, and what Ferrite said of it.
-    fn log_accepted(&mut self, applied: &ActivityUpdate) {
-        for event in &applied.accepted {
-            let event = SessionEvent::Activity(event.clone());
-            let duration = applied.completed_tool_duration;
-            if let Err(error) = self.writer.record_event(&event, duration) {
-                self.report_store_error(error);
-            }
-        }
+        self.apply(Input::Notice(notice))
     }
 
     fn of_main(applied: ActivityUpdate) -> Update {
@@ -1344,7 +1344,7 @@ impl Thread {
     pub(super) fn ensure_activity_connected(&mut self) {
         if self.generation == 0 {
             self.generation = 1;
-            self.session_over(ActivityInput::Connect {
+            self.take(ActivityInput::Connect {
                 generation: self.generation,
             });
         }
@@ -1355,7 +1355,7 @@ impl Thread {
     fn read_back(&mut self, inputs: Vec<ActivityInput>) {
         let servers = self.announced.mcp_servers().to_vec();
         for input in read_back_inputs(inputs, servers, ferrite_core::clock::instant()) {
-            self.activity.apply(input);
+            self.activity.apply_unlogged(input);
         }
         self.read_back_at = Some(ferrite_core::clock::instant());
     }
@@ -1451,7 +1451,7 @@ impl Thread {
         self.history.clear();
         self.history_errors.clear();
         self.generation = next_generation();
-        self.session_over(ActivityInput::Connect {
+        self.take(ActivityInput::Connect {
             generation: self.generation,
         });
     }
@@ -2587,11 +2587,11 @@ impl Engine {
         } = replacement;
         let state = self.threads.get_mut(&thread).expect("checked");
         let handover = if matches!(kind, ReplacementKind::Handover) {
-            Some(
-                self.store
-                    .commit_handover(provider, model.clone(), &mut state.writer, exchanges)
-                    .map_err(ProvisionError::Store)?,
-            )
+            let (handover, _) = self
+                .store
+                .commit_handover(provider, model.clone(), &mut state.writer, exchanges)
+                .map_err(ProvisionError::Store)?;
+            Some(handover)
         } else {
             self.store
                 .set_provider(
@@ -2616,10 +2616,14 @@ impl Engine {
                 state.carry = Some(carry_digest(handover.from, &handover.exchanges));
                 state.resume = None;
                 state.resume_lost = false;
-                // The switch, already in the log, says it.
+                // The one notice that is not `say`: the line of the switch,
+                // committed above, says it to a reload.
                 let notice =
                     ferrite_core::thread_log::handover_notice(provider, model.as_deref());
-                state.apply(Input::Notice(notice));
+                state.activity.apply_unlogged(ActivityInput::Main {
+                    input: Input::Notice(notice),
+                    at: ferrite_core::clock::instant(),
+                });
             }
             ReplacementKind::Retune => {
                 if state.model != model {
@@ -3099,17 +3103,16 @@ impl Engine {
             return Err(error);
         }
         if !pending.decision.blocks_execution() {
-            state.activity.apply(ActivityInput::AnswerSubmitted {
+            state.take(ActivityInput::AnswerSubmitted {
                 handle: handle.clone(),
             });
             return Ok(true);
         }
-        let answered = state.activity.apply(ActivityInput::Answered {
+        state.take(ActivityInput::Answered {
             handle: handle.clone(),
             allowed,
             at: ferrite_core::clock::instant(),
         });
-        state.log_accepted(&answered);
         if let Err(error) = state.writer.flush() {
             state.report_store_error(error);
         }
@@ -3119,10 +3122,7 @@ impl Engine {
     /// Something Ferrite itself needs to say in a Pane.
     pub fn apply_input(&mut self, thread: ThreadId, input: Input) {
         if let Some(state) = self.threads.get_mut(&thread) {
-            match input {
-                Input::Notice(notice) => state.say(notice),
-                input => state.apply(input),
-            };
+            state.apply(input);
         }
     }
 
@@ -3966,7 +3966,7 @@ impl Engine {
             thread.state_changed |= thread.wait_moved();
             // Fold answers from the previous frame before asking the Lexer
             // for new work; highlighted Blocks remain an explicit next-frame wake.
-            let highlighted = thread.activity.apply(ActivityInput::DrainHighlights);
+            let highlighted = thread.activity.apply_unlogged(ActivityInput::DrainHighlights);
             update.absorb(highlighted, false);
             // A log the worker cannot sync holds the Session's events too:
             // nothing more is accepted than the disk can keep.
@@ -4481,7 +4481,7 @@ impl Engine {
         else {
             return false;
         };
-        state.activity.apply(ActivityInput::Observe {
+        state.take(ActivityInput::Observe {
             generation: state.generation,
             event: ActivityEvent::DecisionCancelled {
                 id: handle.request_id,
@@ -5666,7 +5666,7 @@ impl Engine {
             }
         };
         state.read_back(replay.activity_inputs());
-        state.session_over(ActivityInput::Connect {
+        state.take(ActivityInput::Connect {
             generation: state.generation,
         });
         state.activity.settle();
@@ -5703,8 +5703,7 @@ impl Engine {
             return;
         }
         state.activity.activity = read.activity.activity;
-        state.activity.unlogged = read.activity.unlogged;
-        state.session_over(ActivityInput::Connect {
+        state.take(ActivityInput::Connect {
             generation: state.generation,
         });
         state.activity.settle();
@@ -5986,7 +5985,7 @@ impl ReadBack {
     pub fn read(mut self) -> Result<ReadThread, LoadError> {
         let inputs = self.log.load()?.activity_inputs();
         for input in read_back_inputs(inputs, self.servers, self.at) {
-            self.activity.apply(input);
+            self.activity.apply_unlogged(input);
         }
         self.activity.settle();
         Ok(ReadThread {
@@ -6372,22 +6371,10 @@ fn deliver(state: &mut Thread, said: Said, suggestions_enabled: bool) -> io::Res
     if let Some(wake) = wake {
         // The Server's, not the operator's: no prompt record, no history,
         // and no id, since nothing rewinds to it.
-        if let Err(error) = state.writer.record_wake(&wake) {
-            state.report_store_error(error);
-        }
         return Ok(state.apply(Input::Wake(wake)));
     }
     // When it went out, kept beside it so replay draws the same `7:31 pm`.
     let sent_at = ferrite_core::clock::now_stamp();
-    if let Err(error) = state.writer.record_prompt(&text) {
-        state.report_store_error(error);
-    }
-    if let Err(error) = state
-        .writer
-        .record_prompt_observation(&sent_at, Some(&prompt_id))
-    {
-        state.report_store_error(error);
-    }
     state.prompt_history.append(text.clone());
     let mut update = state.apply(Input::Prompt(text));
     update.dirty.extend(

@@ -248,7 +248,7 @@ pub(super) fn write_thread(store: &Store, seed: u64, turns: usize) -> ThreadId {
                         model: format!("m-{}", rng.below(5)),
                     },
                 ),
-                11 => writer.record_prompt(&format!("queued {turn}")).unwrap(),
+                11 => drop(writer.record_prompt(&format!("queued {turn}")).unwrap()),
                 12 => event(
                     &mut writer,
                     SessionEvent::RunState {

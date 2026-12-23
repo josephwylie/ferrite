@@ -4,7 +4,6 @@ use ferrite_core::activity::{
     TranscriptCoverage,
 };
 use ferrite_core::{Decision, ToolResult, TurnOutcome};
-use std::cell::Cell;
 use std::time::Duration;
 
 fn store() -> (Store, ThreadId, ThreadWriter) {
@@ -362,7 +361,7 @@ fn child_completion_flushes_after_main_idle_without_cross_actor_coalescing() {
     );
     let snapshot = store.load(thread).unwrap();
     assert_eq!(&replay_events(&snapshot)[..3], &facts);
-    assert!(writer.state().buffer.is_empty());
+    assert!(writer.state().unwritten.is_empty());
 }
 
 #[test]
@@ -506,7 +505,6 @@ fn schema_eight_upgrade_retains_main_history_before_new_attributed_facts() {
 struct FaultySink {
     bytes: Vec<u8>,
     fail_after: Option<usize>,
-    fail_sync: Cell<bool>,
 }
 impl Write for FaultySink {
     fn write(&mut self, input: &[u8]) -> io::Result<usize> {
@@ -526,91 +524,28 @@ impl Write for FaultySink {
         Ok(())
     }
 }
-impl DurableWrite for FaultySink {
-    fn sync(&self, _: SyncLevel) -> io::Result<()> {
-        if self.fail_sync.get() {
-            Err(io::Error::other("injected sync failure"))
-        } else {
-            Ok(())
-        }
-    }
-}
 
 #[test]
-fn partial_write_retry_preserves_buffer_and_never_duplicates_the_written_prefix() {
+fn a_write_that_failed_halfway_goes_on_from_there() {
     let mut sink = FaultySink {
         fail_after: Some(7),
         ..Default::default()
     };
-    let mut buffer = vec![Record::Text {
-        text: "first".into(),
-    }];
-    let first = line(&buffer[0]).unwrap();
-    let mut pending = None;
-    assert!(flush_records(
-        &mut sink,
-        &mut buffer,
-        &mut pending,
-        Some(SyncLevel::Barrier),
-        &mut |_, _| {}
-    )
-    .is_err());
-    assert_eq!(buffer.len(), 1);
-    assert_eq!(pending.as_ref().unwrap().written, 7);
-    buffer.push(Record::Text {
-        text: "later".into(),
-    });
-    let second = line(&buffer[1]).unwrap();
+    let mut unwritten = Unwritten::default();
+    unwritten.bytes.extend_from_slice(b"the first line\n");
+    assert!(unwritten.write_to(&mut sink).is_err());
+    unwritten.bytes.extend_from_slice(b"a later one\n");
     sink.fail_after = None;
-    flush_records(
-        &mut sink,
-        &mut buffer,
-        &mut pending,
-        Some(SyncLevel::Barrier),
-        &mut |_, _| {},
-    )
-    .unwrap();
-    assert_eq!(String::from_utf8(sink.bytes).unwrap(), first + &second);
-    assert!(buffer.is_empty());
-    assert!(pending.is_none());
+    unwritten.write_to(&mut sink).unwrap();
+    assert_eq!(
+        String::from_utf8(sink.bytes).unwrap(),
+        "the first line\na later one\n"
+    );
+    assert!(unwritten.is_empty());
 }
 
 #[test]
-fn sync_failure_retries_sync_without_reappending_already_written_records() {
-    let mut sink = FaultySink {
-        fail_sync: Cell::new(true),
-        ..Default::default()
-    };
-    let mut buffer = vec![Record::Text {
-        text: "first".into(),
-    }];
-    let expected = line(&buffer[0]).unwrap();
-    let mut pending = None;
-    assert!(flush_records(
-        &mut sink,
-        &mut buffer,
-        &mut pending,
-        Some(SyncLevel::Barrier),
-        &mut |_, _| {}
-    )
-    .is_err());
-    assert_eq!(buffer.len(), 1);
-    assert_eq!(sink.bytes, expected.as_bytes());
-    sink.fail_sync.set(false);
-    flush_records(
-        &mut sink,
-        &mut buffer,
-        &mut pending,
-        Some(SyncLevel::Barrier),
-        &mut |_, _| {},
-    )
-    .unwrap();
-    assert_eq!(sink.bytes, expected.as_bytes());
-    assert!(buffer.is_empty());
-}
-
-#[test]
-fn failed_writer_keeps_encoded_records_immutable_when_new_text_arrives() {
+fn a_line_that_could_not_be_written_stays_and_lands_where_it_was_said_to() {
     let (store, thread, mut writer) = store();
     writer
         .record_event(
@@ -631,11 +566,6 @@ fn failed_writer_keeps_encoded_records_immutable_when_new_text_arrives() {
             None,
         )
         .unwrap();
-    assert_eq!(
-        writer.state().buffer.len(),
-        2,
-        "frozen prefix must not coalesce with new text"
-    );
     writer.state().file = OpenOptions::new()
         .append(true)
         .open(store.log_path(thread))
@@ -692,7 +622,7 @@ fn child_cache_checkpoint_excludes_later_appends_and_unrelated_actors() {
     writer.record_prompt("Main only").unwrap();
     let checkpoint = writer.checkpoint().unwrap();
     assert!(
-        writer.state().buffer.is_empty(),
+        writer.state().unwritten.is_empty(),
         "checkpoint is durable before worker starts"
     );
     record(

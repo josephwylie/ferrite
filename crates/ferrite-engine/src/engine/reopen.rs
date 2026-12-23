@@ -119,16 +119,16 @@ impl Reopen {
 
         let dir = store.dir().join(thread.to_string());
         let mut start = Start::new(boot, store.activity_limits(), &dir);
+        let read_at = ferrite_core::clock::instant();
+        let servers = start.announced.mcp_servers().to_vec();
+        for input in read_back_inputs(revival.activity_inputs(), servers, read_at) {
+            start.activity.apply_unlogged(input);
+        }
         if let Some(error) = unreadable_args {
             start.say(format!(
                 "the launch arguments saved for this Thread could not be read ({error}); \
                  its agent started without them"
             ));
-        }
-        let read_at = ferrite_core::clock::instant();
-        let servers = start.announced.mcp_servers().to_vec();
-        for input in read_back_inputs(revival.activity_inputs(), servers, read_at) {
-            start.activity.apply(input);
         }
         for kept in store.pending_records(thread) {
             start.say(format!(
@@ -141,12 +141,12 @@ impl Reopen {
             crate::providers::prompts_read(provider, resume.as_deref(), ids)
         });
         for text in unheard {
-            revival.writer().record_prompt(&text)?;
-            start.activity.apply(ActivityInput::Replay(Input::Prompt(text)));
+            start.take(ActivityInput::Replay(Input::Prompt(text)));
         }
-        start.activity.apply(ActivityInput::Connect {
+        start.take(ActivityInput::Connect {
             generation: start.generation,
         });
+        start.settle(revival.writer())?;
         store.mark_open(thread)?;
         Ok(Reopened {
             thread,

@@ -106,7 +106,8 @@ FIFO order. Each log's effects therefore land in the order its callers issued
 them, exactly as the synchronous calls do today. Three threads share the
 work:
 
-- **The worker** writes and coalesces.
+- **The worker** writes. It never joins two events in one line: where a
+  line stands is told as it is taken, and nothing extends it after.
 - **A sync thread** runs `fsync` and F_FULLFSYNC on cloned handles, so no
   command ever waits on a drive cache.
 - **The reader** handles long reads: revive tails, hand-over carry and child
@@ -467,8 +468,8 @@ Logs that have not been upgraded stay readable by the older version.
 ### 6. Agent-context invariants
 
 1. **Every logged event is still logged, in order.** The same
-   `Record::from_event` and coalescing run on the same call order through one
-   FIFO. Failures retain records and hold draining. Quit now flushes (E1).
+   `Record::from_event` runs on the same call order through one FIFO, a line
+   for each event. Failures retain records and hold draining. Quit now flushes (E1).
    New kinds are additive.
 2. **Resume ids persist exactly as today.** `init`, `conversation_reset` and
    `handover` are unchanged and always carried. `resume_target` keeps its

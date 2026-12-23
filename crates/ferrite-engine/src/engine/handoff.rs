@@ -816,7 +816,6 @@ impl Engine {
             limits,
             boot: self.boot,
             applied: Vec::new(),
-            unlogged: Vec::new(),
             reset: false,
         };
         if let Some(runtime) = runtime {
@@ -829,6 +828,7 @@ impl Engine {
         let start = Start {
             generation,
             activity,
+            owed: Vec::new(),
             native_queue: live.native_queue.with_awaiting(live.awaiting),
             announced: announced::Announced::open(dir.join("announced.json")),
         };

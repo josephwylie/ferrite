@@ -6,12 +6,12 @@ use ferrite_core::activity::{
 use ferrite_core::checkout::WorkspaceBinding;
 use ferrite_core::progress::{Phase, ProgressEvent};
 use ferrite_core::provider::Provider;
-use ferrite_core::transcript::Compacted;
+use ferrite_core::transcript::{Compacted, Input};
 use ferrite_core::wake::{Outcome, Source, Wake};
 use ferrite_core::{FileEdit, Hunk, SessionEvent, ThreadId, ToolResult, TurnOutcome};
 
 use crate::store::revive_tests::Rng;
-use crate::store::{CompletionFacts, Store, ThreadWriter};
+use crate::store::{Store, ThreadWriter};
 
 /// One Subject as the writer below makes it up.
 #[derive(Default)]
@@ -83,6 +83,10 @@ impl World {
         self.writer.record_event(&event, took).unwrap();
     }
 
+    fn input(&mut self, input: Input) {
+        self.writer.record_input(&input).unwrap();
+    }
+
     fn mint(&mut self, kind: &str) -> String {
         self.minted += 1;
         format!("{kind}-{}", self.minted)
@@ -100,7 +104,7 @@ impl World {
     fn prompt(&mut self) {
         if self.chance(70) {
             let at = format!("7:{:02} pm", self.rng.below(60));
-            self.writer.record_clock(&at).unwrap();
+            self.input(Input::ClockObservation { at });
         }
         let text = self.rng.text(40);
         if self.chance(15) {
@@ -110,7 +114,7 @@ impl World {
                 summary: self.rng.text(12),
                 source: Source::Subagents,
             };
-            self.writer.record_wake(&wake).unwrap();
+            self.input(Input::Wake(wake));
         } else {
             self.writer.record_prompt(&text).unwrap();
         }
@@ -145,7 +149,8 @@ impl World {
                 let at = self.prompts.len() - 1 - back;
                 let prompt = self.prompts[at].clone();
                 self.prompts.truncate(at);
-                self.writer.record_rewind(&prompt, back as u64 + 1).unwrap();
+                let dropped = back as u64 + 1;
+                self.input(Input::Rewind { prompt, dropped });
             }
             3 => {
                 let session_id = self.mint("reset");
@@ -168,18 +173,26 @@ impl World {
     fn completed(&mut self, subject: &Subject) {
         if self.chance(80) {
             let elapsed_ms = self.rng.below(10_000);
-            self.writer
-                .record_completion(
-                    subject,
-                    &CompletionFacts {
+            let completed_at = "7:41 pm".to_owned();
+            let input_tokens = Some(3);
+            self.input(match subject {
+                Subject::Main => Input::CompletionObservation {
+                    elapsed_ms,
+                    completed_at,
+                    input_tokens,
+                    output_tokens: None,
+                    account: Some(ferrite_core::account::Account::Cli),
+                },
+                Subject::Subagent(_) => Input::Event(SessionEvent::Activity(
+                    ActivityEvent::CompletionObservation {
+                        subject: subject.clone(),
                         elapsed_ms,
-                        completed_at: "7:41 pm".into(),
-                        input_tokens: Some(3),
+                        completed_at,
+                        input_tokens,
                         output_tokens: None,
-                        account: ferrite_core::account::Account::Cli,
                     },
-                )
-                .unwrap();
+                )),
+            });
         }
     }
 

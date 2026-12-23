@@ -815,11 +815,12 @@ fn tail_counts_agree_with_a_full_load() {
                         },
                         None,
                     )
-                    .unwrap(),
-                1 => writer.flush_fully().unwrap(),
-                2 => writer.record_event(&turn_end(), None).unwrap(),
-                _ => writer.record_prompt(&format!("p{step}")).unwrap(),
+                    .map(drop),
+                1 => writer.flush_fully(),
+                2 => writer.record_event(&turn_end(), None).map(drop),
+                _ => writer.record_prompt(&format!("p{step}")).map(drop),
             }
+            .unwrap();
         }
         writer.flush().unwrap();
         let summary = store.peek(id).unwrap().summary.unwrap();
@@ -1105,24 +1106,20 @@ fn a_line_stands_where_the_writer_said_it_would() {
             },
             _ => SessionEvent::TextDelta { text: text.clone() },
         };
-        writer.record_event(&event, None).unwrap();
-        told.push((writer.place(), text));
+        let place = writer.record_event(&event, None).unwrap();
+        told.push((place.unwrap(), text));
         match at % 41 {
             13 => writer.flush().unwrap(),
             27 => {
                 let title = format!("title {at}");
                 store.set_title(id, title, Some(&mut writer)).unwrap();
-                assert_eq!(writer.place(), told.last().unwrap().0);
                 let model = Some(format!("({at})"));
-                store
+                let (_, place) = store
                     .commit_handover(Provider::Claude, model, &mut writer, vec![])
                     .unwrap();
-                told.push((writer.place(), format!("({at})")));
+                told.push((place, format!("({at})")));
             }
-            40 => {
-                writer.flush_fully().unwrap();
-                assert_eq!(writer.place(), told.last().unwrap().0);
-            }
+            40 => writer.flush_fully().unwrap(),
             _ => {}
         }
     }

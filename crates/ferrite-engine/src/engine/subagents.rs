@@ -1228,17 +1228,11 @@ fn record_activity(
     at: Instant,
     update: Option<&mut PaneUpdate>,
 ) {
-    let applied = thread.activity.apply(ActivityInput::Observe {
+    let (applied, _) = thread.take(ActivityInput::Observe {
         generation: thread.generation,
         event,
         at,
     });
-    for accepted in &applied.accepted {
-        if !matches!(accepted, ActivityEvent::Status { .. }) || !applied.blocks.is_empty() {
-            thread.buffer_history(accepted, applied.completed_tool_duration);
-        }
-    }
-    thread.log_accepted(&applied);
     if let Some(update) = update {
         update.absorb(applied, true);
     }

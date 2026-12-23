@@ -256,25 +256,8 @@ impl Lives {
     /// what that took, and the Readers hear it by its line's place.
     fn hear(&mut self, live: ActivityInput) -> Result<(), String> {
         let told = self.whole.apply(live.clone());
-        let said = match &live {
-            ActivityInput::Main { input, .. } => Some(input.clone()),
-            _ => None,
-        };
-        let accepted = told.accepted.iter().cloned();
-        let accepted = accepted.map(|event| Input::Event(SessionEvent::Activity(event)));
-        let mut place = None;
-        for input in told.over.into_iter().chain(said).chain(accepted) {
-            let took = told.completed_tool_duration;
-            if LogRecord::of(&input, took).is_none() {
-                continue;
-            }
-            let recorded = match &input {
-                Input::Event(event) => self.writer.record_event(event, took),
-                input => self.writer.record_input(input),
-            };
-            recorded.unwrap();
-            place = Some(self.writer.place());
-        }
+        let (place, written) = self.writer.log(&live, &told);
+        written.unwrap();
         let mut heard = self.paged.iter_mut();
         heard.try_for_each(|paged| paged.hear(place, live.clone()))
     }

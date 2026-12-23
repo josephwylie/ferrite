@@ -255,20 +255,7 @@ impl WriterState {
     /// What this writer holds and cannot write, kept beside the log for the
     /// next revive to report (`Store::quit`).
     pub(super) fn keep_pending(&mut self) {
-        let mut bytes = self
-            .pending_flush
-            .as_ref()
-            .map(|append| append.bytes[append.written..].to_vec())
-            .unwrap_or_default();
-        let frozen = self
-            .pending_flush
-            .as_ref()
-            .map_or(0, |append| append.records);
-        for record in &self.buffer[frozen..] {
-            if let Ok(line) = super::line(record) {
-                bytes.extend_from_slice(line.as_bytes());
-            }
-        }
+        let bytes = &self.unwritten.bytes[self.unwritten.written..];
         if bytes.is_empty() {
             return;
         }
@@ -278,8 +265,7 @@ impl WriterState {
             .path
             .with_file_name(format!("log.pending-{}-{n}.jsonl", std::process::id()));
         if std::fs::write(&kept, bytes).is_ok() {
-            self.pending_flush = None;
-            self.buffer.clear();
+            self.unwritten = super::Unwritten::default();
         }
     }
 }

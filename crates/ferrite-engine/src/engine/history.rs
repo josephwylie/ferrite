@@ -51,7 +51,17 @@ impl Loader {
 }
 
 impl Thread {
-    pub(super) fn buffer_history(&mut self, event: &ActivityEvent, duration: Option<Duration>) {
+    /// Keep what `applied` took for the Subagents whose history is on its
+    /// way.
+    pub(super) fn buffer_history(&mut self, applied: &ActivityUpdate) {
+        for event in &applied.accepted {
+            if !matches!(event, ActivityEvent::Status { .. }) || !applied.blocks.is_empty() {
+                self.buffer_event(event, applied.completed_tool_duration);
+            }
+        }
+    }
+
+    fn buffer_event(&mut self, event: &ActivityEvent, duration: Option<Duration>) {
         let view = self.activity.view();
         for (key, pending) in &mut self.history {
             let target = view.canonical_subject(&Subject::Subagent(key.clone()));
@@ -191,7 +201,7 @@ impl Engine {
             let subject = state.activity.view().canonical_subject(subject);
             if let Subject::Subagent(key) = &subject {
                 if state.history_errors.remove(key).is_some() {
-                    state.activity.apply(ActivityInput::Evict(subject));
+                    state.activity.apply_unlogged(ActivityInput::Evict(subject));
                 }
             }
         }
@@ -237,14 +247,14 @@ impl Engine {
             }
             let mut changed = PaneUpdate::new(thread);
             changed.absorb(
-                state.activity.apply(ActivityInput::Retain(subject.clone())),
+                state.activity.apply_unlogged(ActivityInput::Retain(subject.clone())),
                 true,
             );
             if !pending.timings.is_empty() {
                 // Restore the live tail's clocks first so a duration in the
                 // older disk prefix cannot replace the newer completion.
                 changed.absorb(
-                    state.activity.apply(ActivityInput::RestoreTimings {
+                    state.activity.apply_unlogged(ActivityInput::RestoreTimings {
                         subject: subject.clone(),
                         timings: pending.timings,
                     }),
@@ -267,7 +277,7 @@ impl Engine {
                         ) {
                             continue;
                         }
-                        changed.absorb(state.activity.apply(input), true);
+                        changed.absorb(state.activity.apply_unlogged(input), true);
                     }
                 }
                 Err(error) => {
@@ -275,7 +285,7 @@ impl Engine {
                         state.history_errors.insert(key.clone(), error.to_string());
                     }
                     changed.absorb(
-                        state.activity.apply(ActivityInput::ReplayEvent(
+                        state.activity.apply_unlogged(ActivityInput::ReplayEvent(
                             ActivityEvent::HistoryContent {
                                 key: key.clone(),
                                 id: None,
@@ -289,7 +299,7 @@ impl Engine {
                     changed.absorb(
                         state
                             .activity
-                            .apply(ActivityInput::ReplayEvent(ActivityEvent::Coverage {
+                            .apply_unlogged(ActivityInput::ReplayEvent(ActivityEvent::Coverage {
                                 key: key.clone(),
                                 coverage: ferrite_core::activity::TranscriptCoverage::Partial,
                             })),
@@ -316,7 +326,7 @@ impl Engine {
                     event => event,
                 };
                 changed.absorb(
-                    state.activity.apply(ActivityInput::ReplayEvent(event)),
+                    state.activity.apply_unlogged(ActivityInput::ReplayEvent(event)),
                     true,
                 );
             }
