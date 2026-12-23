@@ -85,7 +85,7 @@ enum Stage {
     /// A Session was handed it.
     Handed { to: Handed, at: At },
     /// It waited behind what a Session that is gone was handed, and no agent
-    /// has it. It goes back once what is ahead of it is settled.
+    /// has it. It goes back once none of that is left (`give_back_behind`).
     Behind,
     /// Its provider has it queued, and not from Ferrite: the log holds
     /// nothing of it.
@@ -178,6 +178,8 @@ struct Dropping {
 /// provider holds goes on holding there.
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(super) struct Queue {
+    /// Written as a list: it is their order, and a JSON object has none.
+    #[serde(with = "indexmap::map::serde_seq")]
     prompts: IndexMap<String, Prompt>,
     /// The ids an agent has read, or whose text another prompt carries:
     /// nothing a provider says of one inserts it again.
@@ -486,6 +488,17 @@ impl Queue {
             }
             (Some(prepend), None) => self.give(id, Stage::back(prepend)),
             (None, to) => self.let_go(id, to),
+        }
+        self.give_back_behind();
+    }
+
+    /// What waited behind what a Session that is gone was handed goes back
+    /// to the Composer, once none of that is left to settle.
+    fn give_back_behind(&mut self) {
+        if !self.unsettled() {
+            for id in self.ids(|stage| *stage == Stage::Behind) {
+                self.give(&id, Stage::back(false));
+            }
         }
     }
 

@@ -233,6 +233,26 @@ fn a_dead_session_gives_back_what_its_agent_had_not_read() {
     assert_eq!(back(&queue), ["z", "a", "text of waits", "last"]);
 }
 
+/// The operator takes or deletes, one by one, what a Session that is gone was
+/// handed. With the last of it goes what waited behind: nothing else is to
+/// come that would send it.
+#[test]
+fn nothing_waits_behind_a_prompt_taken_by_hand() {
+    for prepend in [None, Some(true)] {
+        let mut queue = Queue::default();
+        for id in ["first", "second"] {
+            queued(&mut queue, id, id, &codex());
+        }
+        queue.insert(held("waits"), Stage::Waits(Until::TurnEnds));
+        queue.disconnect();
+        queue.take_gone("first", prepend);
+        assert!(!back(&queue).contains(&"text of waits"), "the second is ahead of it still");
+        queue.take_gone("second", prepend);
+        assert_eq!(back(&queue).last(), Some(&"text of waits"));
+        assert!(queue.listing(false).is_empty(), "nothing stands as queued");
+    }
+}
+
 /// A provider that keeps its own queue says after a restart what it still
 /// has. A steer it never read is in neither that nor its history.
 #[test]
@@ -481,6 +501,23 @@ fn an_earlier_servers_queue_is_taken_whole() {
     let again = serde_json::from_value(serde_json::to_value(Carried::Now(queue.clone())).unwrap());
     let Ok(Carried::Now(again)) = again else { panic!("this build's own is read as its own") };
     assert_eq!(again.listing(false), queue.listing(false));
+}
+
+/// Several prompts wait at one stage as the Server restarts. They go out, and
+/// come back, in the order they were sent, though a JSON object says nothing
+/// of the order of its keys: here each is written in the order of its names.
+#[test]
+fn a_restart_keeps_the_order_of_the_prompts() {
+    let sent = ["z", "m", "a", "q"];
+    let mut queue = Queue::default();
+    sent.iter().for_each(|id| waits(&mut queue, id));
+    let mut document = serde_json::to_value(Carried::Now(queue)).unwrap();
+    document.sort_all_objects();
+    let carried: Carried = serde_json::from_value(document).unwrap();
+    let mut queue = carried.open(Vec::new(), codex(), Vec::new());
+    assert_eq!(queue.next_to_go().unwrap().id, "z");
+    queue.give_back_waiting();
+    assert_eq!(back(&queue), sent);
 }
 
 /// It had asked its provider for a prompt back, and for one it had let go of
