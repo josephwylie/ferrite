@@ -8,12 +8,13 @@
 //! until every Thread can be frozen or [`QUIESCE`] has passed
 //! (`serve_restart`). Then the Engine freezes, the successor is started and
 //! given the processes' handles, and one [`Handoff`] is written for it,
-//! atomically, named for this Server's pid. On Windows the successor adopts
-//! every handle and deletes the file, which is its acknowledgement, then
-//! waits for this Server to exit before it claims the Store; on Unix this
-//! process `exec`s into it. Until then any failure thaws the Engine in
-//! place and this Server carries on (`fall_back`). Past it, this Server
-//! goes. A Thread left out of the freeze ended within it, as on any
+//! atomically, named for this Server's pid. On Windows the successor reads
+//! it whole, adopts every handle and deletes the file, which is its
+//! acknowledgement, then waits for this Server to exit before it claims the
+//! Store; on Unix this process `exec`s into it. Until then any failure thaws
+//! the Engine in place and this Server carries on (`fall_back`). One it
+//! cannot read is such a failure: it exits, having touched no agent. Past
+//! it, this Server goes. A Thread left out of the freeze ended within it, as on any
 //! restart, whichever way the restart goes.
 //!
 //! A hand-off is read only by a Server started with `--handoff`; every
@@ -34,18 +35,24 @@ use serde::{Deserialize, Serialize};
 use ferrite_core::disk::pump::{self, Excuse};
 use ferrite_core::protocol::{ServerMessage, When, WireHandle, WireSound};
 use ferrite_core::server::restart::Process;
+use ferrite_core::thread_log::SCHEMA_VERSION;
 use ferrite_core::ThreadId;
 use ferrite_engine::connection::Ring;
-use ferrite_engine::engine::{Engine, EngineHandoff, Frozen, Given, Spawner, Unfreezable};
+use ferrite_engine::engine::{
+    CarriedThread, Engine, EngineHandoff, Frozen, Given, Spawner, Unfreezable,
+};
 use ferrite_engine::factory::Effect;
-use ferrite_engine::providers::handoff::{ProcessHandoff, SessionHandoff, Transferred};
+use ferrite_engine::providers::handoff::{Held, ProcessHandoff, SessionHandoff, Transferred};
 use ferrite_engine::store::Store;
 
 use self::predecessor::Predecessor;
 use super::wake::Wakes;
 use super::{launch_threads, revive_launch, Server};
 
-/// The hand-off this build writes, and the only one it takes on.
+/// The hand-off this build writes, and the only one it takes on: another is
+/// refused, so an update across one does not happen while agents run. Raise
+/// it only for a change no older build may read past. A field that is new is
+/// optional instead, and derived where it is absent.
 const VERSION: u32 = 1;
 /// How long a restart that is due waits for every Thread to be frozen.
 pub(super) const QUIESCE: Duration = Duration::from_secs(10);
@@ -73,23 +80,29 @@ pub(super) enum Restart {
     Quiescing { when: When, until: Instant },
 }
 
-/// What a restart writes for its successor, in one file.
+/// What a restart writes for its successor, in one file. `C`: each Thread's
+/// record, as written or as read (`EngineHandoff`).
 #[derive(Serialize, Deserialize)]
-struct Handoff {
+struct Handoff<C = serde_json::Value> {
     #[serde(flatten)]
     envelope: Envelope,
     /// The open Threads left out, and why: they ended here, and the
     /// successor reopens them.
     left: Vec<(ThreadId, String)>,
-    engine: EngineHandoff<Transferred>,
+    engine: EngineHandoff<Transferred, C>,
     server: ServerHandoff,
 }
 
-/// What every version of a hand-off holds, so a successor that cannot take
-/// one on still ends every process it hands over.
+/// What every version of a hand-off holds: whether a successor can take it
+/// on, and every process it hands over.
 #[derive(Serialize, Deserialize)]
 struct Envelope {
     version: u32,
+    /// The newest schema its Threads' logs may be in: a build that cannot
+    /// read those would end the agents it took. Absent from a Server before
+    /// it was said, whose logs every build that asks can read.
+    #[serde(default)]
+    log_schema: u32,
     /// A handle to the Server that wrote it, as the successor holds it, to
     /// end that Server should it never exit. `None` on Unix, where the
     /// successor is that same process.
@@ -323,6 +336,7 @@ impl Server {
         let document = Handoff {
             envelope: Envelope {
                 version: VERSION,
+                log_schema: SCHEMA_VERSION,
                 predecessor: successor.predecessor()?,
                 processes: engine.processes(),
             },
@@ -467,7 +481,7 @@ pub(super) struct Taken {
 }
 
 struct Adopted {
-    engine: EngineHandoff,
+    engine: EngineHandoff<Held, CarriedThread>,
     server: ServerHandoff,
     left: Vec<(ThreadId, String)>,
 }
@@ -517,17 +531,20 @@ impl Drop for Taken {
 
 /// Take the hand-off at `file` once the Server this one replaces (`after`)
 /// has written it, and acknowledge it by deleting the file: every handle
-/// in it is this process's then. One this build cannot take on is taken as
-/// none, every process it hands over ended.
-pub(super) fn take(file: &Path, after: Option<u32>) -> Taken {
+/// in it is this process's then. One this build cannot read is refused
+/// (`refuse`), and not acknowledged.
+pub(super) fn take(file: &Path, after: Option<u32>) -> io::Result<Taken> {
     let Some(text) = written(file, after) else {
-        return Taken::default();
+        return Ok(Taken::default());
     };
-    let taken = adopt(&text);
+    let taken = match Handoff::read(&text) {
+        Ok(handoff) => adopt(handoff),
+        Err(why) => refuse(&text, why)?,
+    };
     if let Err(error) = fs::remove_file(file) {
         ferrite_core::log!("server: could not acknowledge the hand-off: {error}");
     }
-    taken
+    Ok(taken)
 }
 
 /// The hand-off's text, once written: waited for, bounded, while the
@@ -550,53 +567,64 @@ fn written(file: &Path, after: Option<u32>) -> Option<Vec<u8>> {
     }
 }
 
-fn adopt(text: &[u8]) -> Taken {
-    let envelope: Envelope = match serde_json::from_slice(text) {
-        Ok(envelope) => envelope,
-        Err(error) => {
-            ferrite_core::log!("server: the hand-off does not read, so it is ignored: {error}");
-            return Taken::default();
+impl Handoff<CarriedThread> {
+    /// The hand-off `text` is, all of it, or why this build cannot take it
+    /// on. Nothing it names is touched.
+    fn read(text: &[u8]) -> io::Result<Self> {
+        let Envelope { version, log_schema, .. } = serde_json::from_slice(text)?;
+        if version != VERSION {
+            return Err(io::Error::other(format!("it is version {version}, not {VERSION}")));
         }
-    };
+        if log_schema > SCHEMA_VERSION {
+            return Err(io::Error::other(format!(
+                "its logs may be of schema {log_schema}, and this build reads up to {SCHEMA_VERSION}"
+            )));
+        }
+        Ok(serde_json::from_slice(text)?)
+    }
+}
+
+/// Own every handle in `handoff`.
+fn adopt(handoff: Handoff<CarriedThread>) -> Taken {
     let mut taken = Taken::default();
     #[cfg(windows)]
     {
         // SAFETY: transferred into this process for this hand-off, and
         // adopted only here.
-        taken.predecessor = envelope
+        taken.predecessor = handoff
+            .envelope
             .predecessor
             .map(|value| unsafe { Predecessor::adopt(value) });
     }
-    let why = if envelope.version != VERSION {
-        format!("it is version {}, not {VERSION}", envelope.version)
-    } else {
-        match serde_json::from_slice::<Handoff>(text) {
-            // SAFETY: every handle it names was transferred into this
-            // process for it, and nothing here owns one yet.
-            Ok(handoff) => match unsafe { handoff.engine.adopt() } {
-                Ok(engine) => {
-                    taken.adopted = Some(Adopted {
-                        engine,
-                        server: handoff.server,
-                        left: handoff.left,
-                    });
-                    return taken;
-                }
-                // Adopted whole or not at all: every process it held has
-                // ended, and its Threads are reopened.
-                Err(error) => {
-                    ferrite_core::log!(
-                        "server: the hand-off could not be adopted, so its agents end and its Threads are reopened: {error}"
-                    );
-                    return taken;
-                }
-            },
-            Err(error) => error.to_string(),
+    // SAFETY: every handle it names was transferred into this process for
+    // it, and nothing here owns one yet.
+    match unsafe { handoff.engine.adopt() } {
+        Ok(engine) => {
+            taken.adopted = Some(Adopted { engine, server: handoff.server, left: handoff.left })
         }
-    };
+        // Adopted whole or not at all: every process it held has ended, and
+        // its Threads are reopened.
+        Err(error) => ferrite_core::log!(
+            "server: the hand-off could not be adopted, so its agents end and its Threads are reopened: {error}"
+        ),
+    }
+    taken
+}
+
+/// Take on nothing of the hand-off `text`: the Server that wrote it holds
+/// every handle still, and carries on once this process is gone.
+#[cfg(windows)]
+fn refuse(_: &[u8], why: io::Error) -> io::Result<Taken> {
+    Err(why)
+}
+
+/// Take on nothing of the hand-off `text`. `exec` left no Server to go back
+/// to, so every process it hands over ends, and its Threads are reopened.
+#[cfg(unix)]
+fn refuse(text: &[u8], why: io::Error) -> io::Result<Taken> {
     ferrite_core::log!("server: the hand-off is not taken on ({why}): its Threads are reopened");
-    // One whose handles would not adopt was ended as it failed.
-    for process in envelope.processes {
+    let processes = serde_json::from_slice(text).map_or(Vec::new(), |it: Envelope| it.processes);
+    for process in processes {
         // SAFETY: as the document's: it was not adopted, so none of these
         // was.
         match unsafe { process.adopt() } {
@@ -604,7 +632,7 @@ fn adopt(text: &[u8]) -> Taken {
             Err(error) => ferrite_core::log!("server: a handed-over agent's handles would not adopt: {error}"),
         }
     }
-    taken
+    Ok(Taken::default())
 }
 
 /// The Engine this Server runs on `store`: the boot its predecessor handed

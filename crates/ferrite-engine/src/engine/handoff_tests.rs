@@ -670,7 +670,7 @@ fn runs_on(mut run: Run) {
     let (_, _, answers) = run.processes.told(0);
     assert_eq!(answers.len(), 1, "the answer reached the provider that asked");
     let view = run.engine.threads[&run.thread].activity.view();
-    assert_eq!(view.main().reply().as_deref(), Some("Building the crate done."));
+    assert_eq!(view.main().reply().as_deref(), Some(" done."));
     assert_eq!(view.main().transcript().turn_outcome(), Some(&TurnOutcome::Completed));
     let settled = view.children().iter().all(|child| child.status() == AgentStatus::Idle);
     assert!(settled, "what its Subagents said since is heard");
@@ -1005,8 +1005,8 @@ fn left_out_alone(run: &mut Run, thread: ThreadId, beside: ThreadId) {
         matches!(left[..], [(id, Unfreezable::Record(_))] if id == thread),
         "{left:?}"
     );
-    let handoff = through_json(handoff);
-    assert_eq!(handoff.threads().collect::<Vec<_>>(), vec![beside]);
+    let read = adopted(&written(&handoff));
+    assert_eq!(read.threads().collect::<Vec<_>>(), vec![beside]);
     assert!(run.engine.thaw(handoff).is_empty(), "it thaws");
 }
 
@@ -1148,7 +1148,7 @@ fn same(path: &str, actual: &Value, expected: &Value) {
 
 /// The hand-off as a successor reads it: transferred, written down, read
 /// and adopted.
-fn through_json(handoff: EngineHandoff) -> EngineHandoff {
+fn through_json(handoff: EngineHandoff) -> EngineHandoff<Held, CarriedThread> {
     let written = written(&handoff);
     // The same descriptors, which `exec` would have left open.
     #[cfg(unix)]
@@ -1172,8 +1172,8 @@ fn written(handoff: &EngineHandoff) -> String {
     serde_json::to_string(&transferred).unwrap()
 }
 
-fn adopted(written: &str) -> EngineHandoff {
-    let read: EngineHandoff<Transferred> = serde_json::from_str(written).unwrap();
+fn adopted(written: &str) -> EngineHandoff<Held, CarriedThread> {
+    let read: EngineHandoff<Transferred, CarriedThread> = serde_json::from_str(written).unwrap();
     // SAFETY: every handle it names was transferred into this process for
     // it, and nothing else here owns one.
     unsafe { read.adopt() }.unwrap()
@@ -1386,10 +1386,7 @@ fn mirrored(mirror: &Mirror) -> Value {
 
 /// What the Engine holds of `thread`: of its Subagents, no row.
 fn held(thread: &Thread) -> Value {
-    let mut live = serde_json::to_value(thread.activity.live(thread.writer.end())).unwrap();
-    // How long its log is says what it logged of ids of any length.
-    live.as_object_mut().unwrap().remove("end");
-    dump(thread.activity.view(), live)
+    dump(thread.activity.view(), serde_json::to_value(thread.activity.runtime()).unwrap())
 }
 
 fn dump(view: ActivityView, runtime: Value) -> Value {

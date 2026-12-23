@@ -1011,27 +1011,35 @@ impl SubjectState {
 pub(super) struct RuntimeState {
     pub(super) transcript: transcript::Runtime,
     pub(super) status: AgentStatus,
+    /// `None` from a Server that kept none of it: the log's replay has it.
     #[serde(default)]
-    pub(super) covered: Option<AgentStatus>,
+    last: Option<Last>,
     pub(super) fresh: bool,
     pub(super) busy: bool,
-    #[serde(default)]
-    pub(super) last_status: Option<AgentStatus>,
-    #[serde(default)]
-    pub(super) last_item: Option<(String, bool)>,
     pub(super) outcome: Option<TurnOutcome>,
     pub(super) timings: HashMap<String, ToolTiming>,
 }
+
+/// `SubjectState`'s fields of these names.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct Last {
+    covered: Option<AgentStatus>,
+    last_status: Option<AgentStatus>,
+    last_item: Option<(String, bool)>,
+}
+
 impl RuntimeState {
     pub(super) fn capture(state: &SubjectState) -> Self {
         Self {
             transcript: state.transcript.runtime(),
             status: state.status,
-            covered: state.covered,
+            last: Some(Last {
+                covered: state.covered,
+                last_status: state.last_status,
+                last_item: state.last_item.clone(),
+            }),
             fresh: state.fresh,
             busy: state.busy,
-            last_status: state.last_status,
-            last_item: state.last_item.clone(),
             outcome: state.last_outcome.clone(),
             timings: state.timings.clone(),
         }
@@ -1039,11 +1047,13 @@ impl RuntimeState {
     pub(super) fn restore(self, state: &mut SubjectState) {
         state.transcript.restore_runtime(self.transcript);
         state.status = self.status;
-        state.covered = self.covered;
+        if let Some(last) = self.last {
+            state.covered = last.covered;
+            state.last_status = last.last_status;
+            state.last_item = last.last_item;
+        }
         state.fresh = self.fresh;
         state.busy = self.busy;
-        state.last_status = self.last_status;
-        state.last_item = self.last_item;
         state.last_outcome = self.outcome;
         state.timings = self.timings;
         // They run on, as the timings say.

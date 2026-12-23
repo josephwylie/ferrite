@@ -181,11 +181,14 @@ pub fn run(options: Options) -> i32 {
     if options.handoff.is_none() {
         ferrite_core::login_shell::adopt_login_environment();
     }
-    let taken = options
-        .handoff
-        .as_deref()
-        .map(|file| handoff::take(file, options.after))
-        .unwrap_or_default();
+    let taken = options.handoff.as_deref().map(|file| handoff::take(file, options.after));
+    let taken = match taken.transpose() {
+        Ok(taken) => taken.unwrap_or_default(),
+        Err(why) => {
+            ferrite_core::log!("server: not taking over from the server that runs, which carries on: {why}");
+            return 1;
+        }
+    };
     taken.wait_for_predecessor(options.after);
     let store = match taken.open_store(&options.store) {
         Ok(store) => store,

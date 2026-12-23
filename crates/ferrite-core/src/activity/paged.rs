@@ -27,7 +27,11 @@ pub struct Live {
 impl Live {
     /// `activity`, which heard every line before `end` and none after.
     pub fn of(activity: &Activity, end: Place) -> Self {
-        let mut runtime = activity.runtime();
+        Self::new(activity.runtime(), end)
+    }
+
+    /// One whose Activity held `runtime` where the log ended at `end`.
+    pub fn new(mut runtime: ActivityRuntime, end: Place) -> Self {
         // How long the others took is on their lines.
         let agents = runtime.agents.iter_mut().map(|(_, agent)| agent);
         for state in agents.chain([&mut runtime.main]) {

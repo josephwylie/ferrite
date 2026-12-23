@@ -89,7 +89,7 @@ use start::Start;
 use threads::Threads;
 
 pub use handoff::{
-    BootIdentity, EngineHandoff, Frozen, Given, ThawFailure, ThreadHandoff, Unfreezable,
+    BootIdentity, CarriedThread, EngineHandoff, Frozen, Given, ThawFailure, ThreadHandoff, Unfreezable,
 };
 pub use reopen::{Reopen, Reopened};
 pub use subagents::{ManagedStatus, ManagedSubagentInfo, ManagedSubagentSpec};

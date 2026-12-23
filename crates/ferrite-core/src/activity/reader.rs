@@ -25,8 +25,8 @@ use std::ops::RangeInclusive;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::{
-    Activity, ActivityInput, ActivityLimits, ActivityUpdate, ActivityView, AgentKey, Live, Subject,
-    SubjectView, ToolTiming,
+    Activity, ActivityInput, ActivityLimits, ActivityRuntime, ActivityUpdate, ActivityView,
+    AgentKey, Live, Subject, SubjectView, ToolTiming,
 };
 use crate::thread_log::heard::{lines, Heard};
 use crate::thread_log::page::{
@@ -123,6 +123,11 @@ impl Reader {
     /// shown, its newest page's rows are its Transcript's; `rows` has all.
     pub fn view(&self) -> ActivityView<'_> {
         self.activity.view()
+    }
+
+    /// `Activity::runtime`.
+    pub fn runtime(&self) -> ActivityRuntime {
+        self.activity.runtime()
     }
 
     /// What the Thread is beside its log, which ends at `end`: for an

@@ -529,7 +529,7 @@ fn launch(
         let store = Store::open(&store).unwrap();
         let given = crate::subagents::given(Arc::clone(&server_peers));
         let (engine, reopen, carried) =
-            handoff::start(store, Box::new(spawn), given, taken).unwrap();
+            handoff::start(store, Box::new(spawn), given, taken.into_inner()).unwrap();
         // A restart starts the executable the Server started from.
         let info = ServerInfo {
             version: "0.9.0".into(),
