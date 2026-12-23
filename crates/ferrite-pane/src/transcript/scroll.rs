@@ -32,6 +32,9 @@ pub struct TranscriptScroll {
 /// down, where Find sets a hit it reveals.
 const READING_LINE: f32 = 1. / 3.;
 
+/// This near its line a held passage stands on it.
+const THERE: Pixels = px(0.5);
+
 /// The passage the reader holds while the layout reflows: the point `along`
 /// of the way down row `row` (0 its top, 1 its foot) sits `line` below the
 /// viewport's top, as measured at `width`. The row is named by identity, so a
@@ -367,7 +370,7 @@ impl TranscriptScroll {
         };
         let into = bounds.size.height * place.along - place.line;
         let left = (bounds.top() + into - viewport.top()).abs();
-        if left <= px(0.5) || place.due.is_some_and(|last| left > last - px(0.5)) {
+        if left <= THERE || place.due.is_some_and(|last| left > last - THERE) {
             return None;
         }
         // From its own row: a distance from the top of the list would count
