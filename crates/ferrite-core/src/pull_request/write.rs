@@ -5,7 +5,16 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-pub use ferrite_reviewr::forge::{MergeMethod, Merging};
+pub use ferrite_reviewr::forge::{MergeMethod, Merging, ReviewThread};
+
+/// How a review ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Verdict {
+    Comment,
+    Approve,
+    RequestChanges,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "act", rename_all = "snake_case")]
@@ -23,6 +32,12 @@ pub enum PrWrite {
     Reopen,
     Ready,
     Draft,
+    /// A review of the whole pull request: words, a verdict, or both.
+    Review { verdict: Verdict, body: String },
+    /// Words under an inline review thread, by its GraphQL id.
+    Reply { thread: String, body: String },
+    Resolve { thread: String },
+    Unresolve { thread: String },
     /// From a newer window: refused.
     #[serde(other)]
     Unknown,
@@ -54,6 +69,31 @@ impl PrWrite {
             Self::Reopen => pr("reopen", &[]),
             Self::Ready => pr("ready", &[]),
             Self::Draft => pr("ready", &["--undo"]),
+            Self::Review { verdict, body } => {
+                let verdict = match verdict {
+                    Verdict::Comment => "--comment",
+                    Verdict::Approve => "--approve",
+                    Verdict::RequestChanges => "--request-changes",
+                };
+                match body.is_empty() {
+                    true => pr("review", &[verdict]),
+                    false => pr("review", &[verdict, &format!("--body={body}")]),
+                }
+            }
+            Self::Reply { thread, body } => {
+                let reply = "mutation($thread:ID!,$body:String!){\
+                    addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$thread,body:$body}){\
+                    comment{id}}}";
+                mutation(url, reply, &[("thread", thread), ("body", body)])
+            }
+            Self::Resolve { thread } => {
+                let resolve = "mutation($thread:ID!){resolveReviewThread(input:{threadId:$thread}){thread{id}}}";
+                mutation(url, resolve, &[("thread", thread)])
+            }
+            Self::Unresolve { thread } => {
+                let reopen = "mutation($thread:ID!){unresolveReviewThread(input:{threadId:$thread}){thread{id}}}";
+                mutation(url, reopen, &[("thread", thread)])
+            }
             Self::Unknown => return None,
         })
     }
@@ -63,6 +103,19 @@ impl PrWrite {
         let args = self.args(url).ok_or("Update Ferrite on this machine to do that.")?;
         ferrite_reviewr::forge::write(checkout, url, &args)
     }
+}
+
+/// `gh`'s arguments for a GraphQL `mutation` on the host of the pull
+/// request at `url`. Each variable goes as `-f`, which sends its words as
+/// they are: `-F` reads `@name` as a file.
+fn mutation(url: &str, mutation: &str, variables: &[(&str, &String)]) -> Vec<String> {
+    let host = url.split('/').nth(2).unwrap_or_default();
+    let query = format!("query={mutation}");
+    let mut args: Vec<String> = ["api", "graphql", "--hostname", host, "-f", &query].map(String::from).into();
+    for (name, value) in variables {
+        args.extend(["-f".into(), format!("{name}={value}")]);
+    }
+    args
 }
 
 #[cfg(test)]
@@ -92,6 +145,23 @@ mod tests {
         ] {
             assert_eq!(line(write), format!("pr {said}").replace("URL", URL));
         }
+    }
+
+    /// Words go as one argument, whatever they start with or hold.
+    #[test]
+    fn words_go_to_gh_as_they_are() {
+        let body = "--approve\n@me \"quoted\"".to_string();
+        let review = PrWrite::Review { verdict: Verdict::RequestChanges, body: body.clone() };
+        let args = review.args(URL).unwrap();
+        assert_eq!(args[2..], [URL, "--request-changes", &format!("--body={body}")]);
+        let approve = PrWrite::Review { verdict: Verdict::Approve, body: String::new() };
+        assert_eq!(line(approve), format!("pr review {URL} --approve"));
+
+        let reply = PrWrite::Reply { thread: "PRRT_1".into(), body: body.clone() };
+        let args = reply.args("https://ghe.example/o/r/pull/48").unwrap();
+        assert_eq!(args[..5], ["api", "graphql", "--hostname", "ghe.example", "-f"]);
+        assert!(args[5].starts_with("query=mutation") && args[5].contains("addPullRequestReviewThreadReply"));
+        assert_eq!(args[6..], ["-f", "thread=PRRT_1", "-f", &format!("body={body}")]);
     }
 
     /// A newer window's act is refused, and no `gh` runs for it.

@@ -1759,6 +1759,12 @@ impl Cockpit {
         self.held_mut(machine)?.link.write_pull_request(path, url, write)
     }
 
+    /// The end of the log of the failed check whose run `url` opens, read
+    /// where `review_pull_request` reads.
+    pub fn check_log(&mut self, machine: MachineId, path: &Path, url: &str) -> io::Result<Receiver<io::Result<String>>> {
+        self.held_mut(machine)?.link.check_log(path, url)
+    }
+
     /// The pull requests of the repository the checkout at `path` belongs
     /// to, as `filter` admits them, read where `review_pull_request` reads.
     pub fn list_pull_requests(

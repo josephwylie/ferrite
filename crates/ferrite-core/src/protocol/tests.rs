@@ -13,7 +13,7 @@ use serde_json::json;
 use super::*;
 use crate::activity::{ActivityInput, AgentKey, ExecutionEvent};
 use crate::prompt_queue::{Delivery, QueueItem};
-use crate::pull_request::{MergeMethod, Merging, PrWrite};
+use crate::pull_request::{MergeMethod, Merging, PrWrite, ReviewThread, Verdict};
 use crate::server::ServerId;
 use crate::usage_history::{Kind, Speed, Spent, Tokens, UsageHistory};
 
@@ -2562,6 +2562,44 @@ fn samples() -> Vec<(&'static str, Sample)> {
             ),
         ),
         (
+            "command_write_pull_request_review",
+            command(
+                47,
+                Op::WritePullRequest {
+                    path: "/home/me/src/ferrite".into(),
+                    url: "https://github.com/o/r/pull/118".into(),
+                    write: PrWrite::Review {
+                        verdict: Verdict::RequestChanges,
+                        body: "One question.".into(),
+                    },
+                },
+            ),
+        ),
+        (
+            "command_write_pull_request_reply",
+            command(
+                47,
+                Op::WritePullRequest {
+                    path: "/home/me/src/ferrite".into(),
+                    url: "https://github.com/o/r/pull/118".into(),
+                    write: PrWrite::Reply {
+                        thread: "PRRT_1".into(),
+                        body: "Fixed.".into(),
+                    },
+                },
+            ),
+        ),
+        (
+            "command_read_check_log",
+            command(
+                47,
+                Op::ReadCheckLog {
+                    path: "/home/me/src/ferrite".into(),
+                    url: "https://github.com/o/r/actions/runs/12/job/345".into(),
+                },
+            ),
+        ),
+        (
             "command_list_files",
             command(
                 48,
@@ -3042,6 +3080,7 @@ fn samples() -> Vec<(&'static str, Sample)> {
                         state: WirePrState::Open,
                         draft: false,
                         head_oid: None,
+                        viewer_is_author: false,
                         head: "vendor/reviewr".into(),
                         base: "main".into(),
                         merge: WireMerge::Clean,
@@ -3065,6 +3104,7 @@ fn samples() -> Vec<(&'static str, Sample)> {
                             created_at: "2026-10-15T09:00:00Z".into(),
                             resolved: false,
                             outdated: false,
+                            thread: None,
                             replies: vec![WireReply {
                                 id: None,
                                 author_is_bot: false,
@@ -3103,6 +3143,7 @@ fn samples() -> Vec<(&'static str, Sample)> {
                         state: WirePrState::Open,
                         draft: false,
                         head_oid: Some("9f3c1e07".into()),
+                        viewer_is_author: false,
                         head: "feat/merge".into(),
                         base: "main".into(),
                         merge: WireMerge::Blocked,
@@ -3121,6 +3162,74 @@ fn samples() -> Vec<(&'static str, Sample)> {
                     }),
                     note: None,
                     unread: None,
+                }),
+                error: None,
+            }),
+        ),
+        (
+            "reply_review_pull_request_thread",
+            Sample::Server(ServerMessage::Reply {
+                id: 46,
+                ok: Some(Done::ReviewPullRequest {
+                    noun: "PR".into(),
+                    pr: Some(WirePr {
+                        number: 118,
+                        title: "Reply from the Panel".into(),
+                        url: "https://github.com/o/r/pull/118".into(),
+                        body: String::new(),
+                        author: None,
+                        author_avatar_url: None,
+                        updated_at: None,
+                        changed_files: None,
+                        additions: None,
+                        deletions: None,
+                        state: WirePrState::Open,
+                        draft: false,
+                        head_oid: None,
+                        head: "feat/reply".into(),
+                        base: "main".into(),
+                        merge: WireMerge::Clean,
+                        merging: Default::default(),
+                        viewer_is_author: true,
+                        sync: WireSync::InSync,
+                        checks: Vec::new(),
+                        comments: vec![WirePrComment {
+                            id: None,
+                            author_is_bot: false,
+                            place: None,
+                            kind: WirePrCommentKind::Finding,
+                            author: "reviewer".into(),
+                            anchor: "src/a.rs:3".into(),
+                            verdict: None,
+                            body: "Off by one?".into(),
+                            snippet: None,
+                            created_at: "2026-10-15T09:00:00Z".into(),
+                            resolved: false,
+                            outdated: false,
+                            thread: Some(ReviewThread {
+                                id: "PRRT_1".into(),
+                                can_reply: true,
+                                can_resolve: true,
+                                can_unresolve: false,
+                            }),
+                            replies: Vec::new(),
+                        }],
+                        truncated: false,
+                        checks_truncated: false,
+                        comments_truncated: false,
+                    }),
+                    note: None,
+                    unread: None,
+                }),
+                error: None,
+            }),
+        ),
+        (
+            "reply_check_log",
+            Sample::Server(ServerMessage::Reply {
+                id: 47,
+                ok: Some(Done::CheckLog {
+                    log: "test\tRun\terror: one failed\n".into(),
                 }),
                 error: None,
             }),

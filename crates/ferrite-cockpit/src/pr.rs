@@ -24,7 +24,7 @@ pub struct PrReading {
     pub reading: Option<PullRequest>,
     /// The branch the checkout was on when it said so.
     branch: Option<SharedString>,
-    checking: bool,
+    pub(crate) checking: bool,
     asked: Option<Instant>,
 }
 

@@ -67,7 +67,7 @@ async fn run(socket: &mut WebSocket, gateway: &Gateway, session: &str) -> std::i
         .slave
         .spawn_command(command)
         .map_err(std::io::Error::other)?;
-    let mut child = Child(child);
+    let mut child = Child::new(child);
     drop(pair.slave);
     let mut writer = pair.master.take_writer().map_err(std::io::Error::other)?;
     let (input, mut incoming) = tokio::sync::mpsc::channel::<Vec<u8>>(8);
@@ -105,7 +105,7 @@ async fn run(socket: &mut WebSocket, gateway: &Gateway, session: &str) -> std::i
                     ));
                 }
                 if receive.is_closed() && receive.is_empty() {
-                    if let Some(status) = child.0.try_wait().map_err(std::io::Error::other)? {
+                    if let Some(status) = child.process.try_wait().map_err(std::io::Error::other)? {
                         send_frame(socket, Message::Text(serde_json::json!({"type":"exit","code":status.exit_code()}).to_string().into())).await?;
                         break;
                     }
@@ -137,17 +137,38 @@ async fn run(socket: &mut WebSocket, gateway: &Gateway, session: &str) -> std::i
     Ok(())
 }
 
-struct Child(Box<dyn portable_pty::Child + Send + Sync>);
+struct Child {
+    process: Box<dyn portable_pty::Child + Send + Sync>,
+    /// Ends the shell with this Server, however that ends.
+    #[cfg(windows)]
+    _job: Option<ferrite_core::job::Job>,
+}
+
+impl Child {
+    fn new(process: Box<dyn portable_pty::Child + Send + Sync>) -> Self {
+        Self {
+            #[cfg(windows)]
+            _job: process.as_raw_handle().and_then(|shell| {
+                // SAFETY: `process` holds the handle open for this borrow. A
+                // shell that has already exited refuses the job, and needs none.
+                let shell = unsafe { std::os::windows::io::BorrowedHandle::borrow_raw(shell) };
+                ferrite_core::job::Job::assign_alone(&shell).ok()
+            }),
+            process,
+        }
+    }
+}
+
 impl Drop for Child {
     fn drop(&mut self) {
         #[cfg(unix)]
-        if let Some(pid) = self.0.process_id() {
+        if let Some(pid) = self.process.process_id() {
             // The PTY child owns its session; close descendants holding the slave too.
             unsafe {
                 libc::kill(-(pid as libc::pid_t), libc::SIGHUP);
             }
         }
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        let _ = self.process.kill();
+        let _ = self.process.wait();
     }
 }
