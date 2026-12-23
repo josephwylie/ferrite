@@ -170,7 +170,7 @@ pub(super) const START: &str = "http://localhost:5173/start";
 
 /// Every ask the window made of `thread`'s Browser answered, and the
 /// window drawn with what the answers said.
-fn answered(view: &Entity<CockpitView>, thread: ThreadKey, cx: &mut gpui::VisualTestContext) {
+pub(super) fn answered(view: &Entity<CockpitView>, thread: ThreadKey, cx: &mut gpui::VisualTestContext) {
     until(cx, |cx| {
         view.read_with(cx, |view, _| view.browsers.unanswered_for_test(thread) == 0)
     });
@@ -195,9 +195,9 @@ fn a_late_close_of_the_only_page_empties_the_address_a_new_tab_left(cx: &mut Tes
     assert_eq!(address_text(&view, thread, cx), "");
 }
 
-/// The only page closed as it comes back on screen, from its menu or as a
-/// new tab over it goes: the window reports it shown behind the close, so
-/// the Server refuses the report. The page went, and the start page shows.
+/// The only page closed as a new tab over it goes: the window reports it
+/// shown behind the close, so the Server refuses the report. The page went,
+/// and the start page shows.
 #[gpui::test]
 fn a_page_reported_as_it_closes_leaves_the_start_page(cx: &mut TestAppContext) {
     let (_engine, view, thread, cx) = browser_window(cx, "bnt-close-reported");
@@ -227,9 +227,9 @@ fn a_page_closed_twice_leaves_the_start_page(cx: &mut TestAppContext) {
     shows_the_start_page(&view, thread, cx);
 }
 
-/// The page reloaded from its menu: it is reported shown again behind the
-/// reload, as the document before it, which the Server refuses. The page
-/// stays in sight.
+/// The page reloaded as a new tab over it goes: it is reported shown again
+/// behind the reload, as the document before it, which the Server refuses.
+/// The page stays in sight.
 #[gpui::test]
 fn a_page_reported_as_it_reloads_stays_in_sight(cx: &mut TestAppContext) {
     let (_engine, view, thread, cx) = browser_window(cx, "bnt-reload-reported");
