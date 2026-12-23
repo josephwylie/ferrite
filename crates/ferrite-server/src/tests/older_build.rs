@@ -11,7 +11,7 @@ use super::*;
 use ferrite_core::prompt_queue::{Delivery, FollowUp};
 use ferrite_core::{QueueEvent, QueuedPrompt};
 use ferrite_engine::engine::EngineHandoff;
-use ferrite_engine::providers::handoff::Transferred;
+use ferrite_engine::providers::handoff::{ProcessHandoff, Transferred};
 
 const CLAUDE_STEERS: &str = "1a2b8c1e-5d4a-4c6b-9e7f-0a1b2c3d4e5f";
 const CLAUDE_WAITS: &str = "2a2b8c1e-5d4a-4c6b-9e7f-0a1b2c3d4e5f";
@@ -239,6 +239,55 @@ fn an_update_from_the_build_before_keeps_the_agents_and_their_prompts() {
     for (thread, said) in [(first, "CLAUDE STEERS"), (first, "CLAUDE WAITS"), (second, "CODEX STEERS"), (second, "CODEX QUEUED")] {
         assert_eq!(super::restart::logged(&dir, thread, said), 1, "{said} is history once");
     }
+}
+
+/// The same on macOS and Linux, where the old Server became this one by
+/// `exec` and there is none to refuse the hand-off to. The agents it names
+/// end, so none works on with nobody to hear it. The Server starts afresh on
+/// the Store: each Thread is open again with what was said in it, and what no
+/// agent had is back for the Composer.
+#[test]
+fn an_unreadable_hand_off_with_no_server_to_go_back_to_ends_its_agents() {
+    let dir = scratch("unread-exec");
+    let file = lay_out(BEFORE_HELD_PROMPTS, &dir);
+    let mut runs_on = std::process::Command::new(if cfg!(windows) { "ping" } else { "sleep" });
+    if cfg!(windows) {
+        runs_on.args(["-n", "120", "127.0.0.1"]);
+    } else {
+        runs_on.arg("120");
+    }
+    let agent = ProcessHandoff::started(runs_on).unwrap();
+    let runs = handoff::Predecessor::by_pid(agent.pid).expect("the agent runs");
+    let mut document: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    document["version"] = 99.into();
+    document["processes"] = serde_json::to_value([agent]).unwrap();
+    std::fs::write(&file, serde_json::to_vec(&document).unwrap()).unwrap();
+    assert!(!runs.exited(Duration::ZERO));
+
+    let taken = handoff::take(&file, None).unwrap();
+    assert!(runs.exited(PATIENCE), "its agent ended");
+    assert!(!file.exists(), "no later Server reads it");
+
+    let next = dir.join("next");
+    std::fs::create_dir_all(&next).unwrap();
+    let peers = Arc::new(crate::peers::Peers::new(dir.clone()));
+    let harness = launch(dir.clone(), &next, Spawn::new(None), peers, taken, Tuning::default(), Box::new(|_| {}));
+    let mut window = attach(&harness.address);
+    for (thread, said) in [(1, "CLAUDE BEFORE"), (2, "CODEX BEFORE")] {
+        window.watch(ThreadId::new(thread), None);
+        window.until(heard(ThreadId::new(thread), said));
+    }
+    let first = ThreadId::new(1);
+    window.until(|window| window.mirrors.view(first).is_some_and(|view| view.recovered().is_some()));
+    let mut back = Vec::new();
+    while let ServerMessage::Reply { ok: Some(Done::Recovered { text, .. }), .. } =
+        window.command(1, Op::TakeRecovered { thread: first })
+    {
+        back.push(text);
+    }
+    assert!(back.contains(&"CLAUDE WAITS".to_string()), "{back:?}");
+    window.command(2, Op::Stop { when: When::Now });
+    assert_eq!(harness.server.join().unwrap(), 0);
 }
 
 /// A build is offered a hand-off it cannot read, as one from a build with

@@ -209,6 +209,29 @@ Server's other threads from starting a child in that moment, such as a
 `git` or `gh` they run. Such a child holds the pipes until it exits. The
 successor adopts the descriptors and sets close-on-exec again.
 
+#### Unix: a document that cannot be read
+
+The old Server became the new one, so there is nobody to refuse the
+document to. `take`, told of no predecessor, goes on alone:
+
+1. It ends every process in the `Envelope`, each with the group it leads,
+   and waits for it to exit. A turn it ran is cut off where it was.
+2. It deletes the document and starts a new boot on the Store. A window
+   drops its mirrors and reads each Thread again.
+3. It reopens every Thread that was open, from its log, as ADR 0025 does.
+   A turn cut off reads as interrupted, and each pending Decision is closed.
+   The next prompt starts an agent on the same conversation.
+4. The log holds each prompt no agent was known to have read. ADR 0009 says
+   what comes back to the Composer, and with which warning.
+
+What only the document held is lost: the wakes that waited for their Thread,
+what the Factory had decided and not carried out, and the words of an agent
+that no log had yet. The Subagents it hosted for other machines end with the
+rest.
+
+The document is unreadable to the build that `exec` started only if that
+build is older, or damaged by hand. An update reads the version before it.
+
 ### The successor continues the boot
 
 `Engine::try_continue` opens an Engine on the same Store and takes the
@@ -253,9 +276,8 @@ are listed last.
   the `version`, each Thread's own state, each adapter's
   (`EngineHandoff::check`), and the Server's. On Windows one it cannot
   read is refused there. It exits, and the old Server thaws the Engine as
-  in the first case, so no agent ends. On Unix `exec` left no old Server.
-  The successor ends every process in the `Envelope` and reopens the
-  Threads.
+  in the first case, so no agent ends. On Unix `exec` left no old Server
+  (see "Unix: a document that cannot be read").
 - **Handles that do not adopt.** Adoption is whole or nothing. If one Session's
   handles fail, the successor ends every process the hand-off holds.
 - **A Thread whose log does not read back.** The successor ends its

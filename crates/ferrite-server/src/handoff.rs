@@ -43,7 +43,7 @@ use ferrite_engine::factory::Effect;
 use ferrite_engine::providers::handoff::{ProcessHandoff, SessionHandoff, Transferred};
 use ferrite_engine::store::Store;
 
-use self::predecessor::Predecessor;
+pub(super) use self::predecessor::Predecessor;
 use super::subagents::SubagentRuntime;
 use super::wake::Wakes;
 use super::{launch_threads, revive_launch, Server};
@@ -887,11 +887,11 @@ mod predecessor {
 
     use super::Transferred;
 
-    pub(super) struct Predecessor(OwnedHandle);
+    pub(crate) struct Predecessor(OwnedHandle);
 
     impl Predecessor {
         /// By its pid, only to wait on. `None` once it is gone.
-        pub(super) fn by_pid(pid: u32) -> Option<Self> {
+        pub(crate) fn by_pid(pid: u32) -> Option<Self> {
             // SAFETY: a plain call; the handle it answers is owned here.
             let process = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
             // SAFETY: a handle just opened, owned by nothing else.
@@ -911,7 +911,7 @@ mod predecessor {
         }
 
         /// Whether it has exited, waiting up to `within` for it to.
-        pub(super) fn exited(&self, within: Duration) -> bool {
+        pub(crate) fn exited(&self, within: Duration) -> bool {
             let ms = u32::try_from(within.as_millis()).unwrap_or(u32::MAX - 1);
             // SAFETY: a handle this process owns.
             unsafe { WaitForSingleObject(self.0.as_raw_handle(), ms) != WAIT_TIMEOUT }
@@ -933,15 +933,15 @@ mod predecessor {
 
     use super::POLL;
 
-    pub(super) struct Predecessor(u32);
+    pub(crate) struct Predecessor(u32);
 
     impl Predecessor {
-        pub(super) fn by_pid(pid: u32) -> Option<Self> {
+        pub(crate) fn by_pid(pid: u32) -> Option<Self> {
             Some(Self(pid))
         }
 
         /// Whether it has exited, waiting up to `within` for it to.
-        pub(super) fn exited(&self, within: Duration) -> bool {
+        pub(crate) fn exited(&self, within: Duration) -> bool {
             let until = Instant::now() + within;
             // SAFETY: signal 0 only asks whether the process exists.
             while unsafe { libc::kill(self.0 as libc::pid_t, 0) } == 0 {
