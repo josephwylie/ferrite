@@ -88,10 +88,11 @@ copying across offscreen rows and removal of real logical members.
 The existing retained-history limit remains a separate product decision.
 Lazy row measurement makes the scrollbar's global pixel extent approximate
 until rows have been measured; the native logical scroll anchor preserves
-reading position. A single semantic Markdown answer still uses its native
-document layout and can be taller than the viewport. These changes remove
-cross-Pane reconstruction and whole-history row layout; they do not claim a
-constant layout cost for arbitrarily large individual documents.
+reading position. A single semantic Markdown answer is one row and can be
+taller than the viewport; inside it, only the top-level blocks on screen or
+changed are built (`vendor/gpui-base/src/text/seen_blocks.rs`). One block
+taller than the viewport, and an answer with a find or a selection in it, are
+still built whole.
 
 This extends [ADR 0003](0003-native-gpui-components.md): its render-window
 eviction rule concerns retained logical history, not viewport mounting. No

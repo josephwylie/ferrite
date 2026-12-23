@@ -4281,6 +4281,15 @@ fn samples() -> Vec<(&'static str, Sample)> {
             ),
         ),
         (
+            "live_prompted",
+            live(
+                24,
+                Live::Prompted {
+                    subject: WireSubject::Main,
+                },
+            ),
+        ),
+        (
             "live_retain",
             live(
                 22,
@@ -4935,6 +4944,7 @@ fn applied_inputs_survive_the_wire() {
         }),
         ActivityInput::Connect { generation: 3 },
         ActivityInput::Disconnect,
+        ActivityInput::Prompted(subject.clone()),
         ActivityInput::AnswerSubmitted {
             handle: (&handle()).into(),
         },

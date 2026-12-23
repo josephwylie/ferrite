@@ -16,6 +16,7 @@ target/release/ferrite-bench.exe switch         # suspect 2
 target/release/ferrite-bench.exe server-start   # suspect 3
 target/release/ferrite-bench.exe nav-parked     # suspect 4
 target/release/ferrite-bench.exe idle           # suspect 5
+target/release/ferrite-bench.exe provider-lines
 ```
 
 Run it with no arguments for the metrics and their cases (`METRICS` in
@@ -44,12 +45,14 @@ together with its `ferrited`.
 | `server-start` | `n20` and `n1` open Threads, about 2 MB logs each. `big1`: one, with `child180mb`'s log | From spawning `ferrited server` to the window welcome and to the first API answer (`thread.list`). Then the same start in this process, timed in parts: Store opened, Engine made, each Thread revived. |
 | `nav-parked` | `parked500` and `parked0` parked Threads | The `stream-delta` measurement on the easy transcript. Work done once at window start is timed apart, as `settle_ms`; `settle_git_starts` counts the git processes the window started by then. |
 | `idle` | `files100k` and `files10` tracked files in the checkout | 10 s of a window nobody touches, one Thread's details card open: the window's busy time (its background tasks run on the same thread here), its longest step, its steps over 50 ms and the git processes it started. Then how long a file written in the checkout takes to change the card's Changes row (`edit_to_drawn_ms`). |
+| `provider-lines` | `claude-stream`, `codex-stream`: 4,000 text deltas of a word each. `claude-tool`, `codex-tool`: 60 tool results of 16 KB to 1.5 MB of text, the median 64 KB | One line as the CLI prints it, taken in by the Session's reader up to the events it sends (`us_per_line_*`), with the allocations that took. The lines are the providers' own captures (`crates/ferrite-engine/tests/fixtures`) with other words, ids and outputs. |
 
 How each metric checks that the work really ran:
 - `stream-delta` and `nav-parked`: every delta must be drawn (read from the frame's text).
 - `switch`: the last answer must be absent before the click and drawn after it. In a cold case the Server must open the Thread after the click, not before.
 - `server-start`: the API must list N Threads.
 - `idle`: the card must show its Changes row, and the edit must change it.
+- `provider-lines`: every timed line must send one event. The work line has a digest of every event sent, so two builds that decode alike print the same one.
 
 A miss counts as an error.
 
@@ -66,7 +69,7 @@ What differs from the shipped app:
 - The test clock moves only when the bench steps the window, every 0.5 to 1 ms. The Cockpit's 8 ms pump timer (`PUMP_MS`) fires on the first step after it is due, so a pump can run up to one step late.
 - A test-support build records each frame's debug bounds and text.
 - Nothing is presented to a GPU.
-- Provider JSON parsing is skipped.
+- Provider JSON parsing is skipped (`provider-lines` times it alone).
 - The titlebar has no menus.
 - The fixture Stores are written by the production Engine in one sitting, turn after turn, so a mark (the log checkpoint that can name where a revive starts reading) falls at a turn's end, not on an agent's pace.
 - A cold click is cold for the Server, not for the disk: the run has just copied the log, so the system's file cache holds it.

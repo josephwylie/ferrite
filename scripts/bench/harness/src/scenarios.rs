@@ -131,6 +131,7 @@ pub fn stream(transcript: Transcript, parked: usize) -> Sample {
 
     let (mut carried, mut waited, mut latency, mut idle) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let (mut steps, mut probes) = (Duration::ZERO, Duration::ZERO);
+    let drawn_before = window.draws();
     let measured = Instant::now();
     for delta in 0..DELTAS {
         let word = format!("w{delta:04}");
@@ -167,6 +168,8 @@ pub fn stream(transcript: Transcript, parked: usize) -> Sample {
     }
     let wall = measured.elapsed();
     let mut sample = Sample::default();
+    sample.set("draws_per_delta", (window.draws() - drawn_before) as f64 / DELTAS as f64);
+    window.shot("stream-end");
     if !carried.is_empty() {
         sample.set("carried_step_ms", median(&carried));
         sample.set("carried_step_p90_ms", percentile(&carried, 0.9));

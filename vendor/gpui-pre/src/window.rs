@@ -1286,6 +1286,8 @@ pub struct Window {
     rem_size_override_stack: SmallVec<[Pixels; 8]>,
     pub(crate) viewport_size: Size<Pixels>,
     layout_engine: Option<TaffyLayoutEngine>,
+    /// Ferrite's patch: the space offered to the layout root now being built.
+    pub(crate) root_available_space: Size<AvailableSpace>,
     pub(crate) root: Option<AnyView>,
     pub(crate) element_id_stack: SmallVec<[ElementId; 32]>,
     pub(crate) text_style_stack: Vec<TextStyleRefinement>,
@@ -1315,6 +1317,8 @@ pub struct Window {
     pub(crate) next_frame: Frame,
     next_hitbox_id: HitboxId,
     pub(crate) next_tooltip_id: TooltipId,
+    #[cfg(any(test, feature = "test-support"))]
+    debug_draws: usize,
     pub(crate) tooltip_bounds: Option<TooltipBounds>,
     /// Ferrite's patch: the last frame a tooltip was drawn, on the
     /// executor's clock (`tooltip_shown_within`).
@@ -2146,6 +2150,7 @@ impl Window {
             rem_size_override_stack: SmallVec::new(),
             viewport_size: content_size,
             layout_engine: Some(TaffyLayoutEngine::new()),
+            root_available_space: AvailableSpace::min_size(),
             root: None,
             element_id_stack: SmallVec::default(),
             text_style_stack: Vec::new(),
@@ -2169,6 +2174,8 @@ impl Window {
             tooltip_seen_at: None,
             dirty_views: FxHashSet::default(),
             notified_entities: FxHashSet::default(),
+            #[cfg(any(test, feature = "test-support"))]
+            debug_draws: 0,
             deferred_depth: 0,
             deferred_priority: None,
             focus_listeners: SubscriberSet::new(),
@@ -2711,6 +2718,12 @@ impl Window {
             callback(self, cx);
         }
         count
+    }
+
+    /// Ferrite's patch: how many frames this window has drawn.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn debug_draws(&self) -> usize {
+        self.debug_draws
     }
 
     /// The bounds the last drawn frame recorded for an element's
@@ -3279,6 +3292,10 @@ impl Window {
         // Set up the per-App arena for element allocation during this draw.
         // This ensures that multiple test Apps have isolated arenas.
         let arena_scope = ElementArenaScope::enter(&cx.element_arena);
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            self.debug_draws += 1;
+        }
 
         self.invalidate_entities();
         cx.entities.clear_accessed();
@@ -5538,6 +5555,13 @@ impl Window {
         }
     }
 
+    /// The space offered to the layout root whose elements are requesting
+    /// layout now. An element that remembers a size can tell from it whether
+    /// that size still holds, before anything is laid out (Ferrite's patch).
+    pub fn root_available_space(&self) -> Size<AvailableSpace> {
+        self.root_available_space
+    }
+
     /// The unrounded bounds of the given layout node in window coordinates:
     /// where a container that lays out and places children separately (a
     /// cached view, a list's items) sets them, so their own edges and text
@@ -5659,6 +5683,12 @@ impl Window {
     /// far — rendered or reused — as of now in its prepaint.
     pub fn is_view_drawn(&self, view: EntityId) -> bool {
         self.next_frame.dispatch_tree.contains_view(view)
+    }
+
+    /// Ferrite's patch: whether what holds the focus is part of the frame
+    /// being drawn so far, as of now in its prepaint.
+    pub fn is_focus_drawn(&self) -> bool {
+        self.next_frame.focus.is_some()
     }
 
     /// Ferrite's patch: whether `view` was part of the last frame drawn.
