@@ -245,7 +245,7 @@ impl Router {
         }
         let method = frame["method"].as_str().unwrap_or_default();
         if method == "account/rateLimits/updated" {
-            if let Some(event) = wire::parse_line(&frame.to_string()) {
+            if let Some(event) = wire::parse_frame(&frame) {
                 update.events.push(event);
             }
             return;
@@ -329,7 +329,7 @@ impl Router {
             // its original typed response handle for later explicit enrichment.
             if allow_buffer {
                 if let Some(SessionEvent::DecisionRequested { decision }) =
-                    wire::parse_line(&frame.to_string())
+                    wire::parse_frame(&frame)
                 {
                     if self.requests.len() < MAX_PENDING_FRAMES {
                         self.requests
@@ -403,7 +403,7 @@ impl Router {
             let item_id = params["itemId"].as_str().or(params["item"]["id"].as_str());
             let content_id = turn.zip(item_id).map(|(turn, item)| item_key(turn, item));
             let question = super::questions::decode(params).is_some();
-            for event in self.content.parse(&frame.to_string()) {
+            for event in self.content.parse(&frame) {
                 let event = self.normalize_usage(&scope, turn, event);
                 if let SessionEvent::DecisionRequested { decision } = &event {
                     if self.requests.len() < MAX_PENDING_FRAMES
@@ -1012,7 +1012,7 @@ impl Router {
                 }
                 child.active_turn = None;
                 if let Some(SessionEvent::TurnEnded { outcome, cost_usd }) =
-                    wire::parse_line(&frame.to_string())
+                    wire::parse_frame(frame)
                 {
                     let state = match &outcome {
                         TurnOutcome::Completed => AgentStatus::Idle,
@@ -1045,7 +1045,7 @@ impl Router {
                         update,
                     );
                     for event in
-                        wire::parse_events(&frame.to_string())
+                        wire::parse_events(frame)
                             .into_iter()
                             .filter(|event| {
                                 matches!(
@@ -1076,7 +1076,7 @@ impl Router {
                 }
             }
             _ => {
-                for event in wire::parse_events(&frame.to_string()) {
+                for event in wire::parse_events(frame) {
                     let event = self.normalize_usage(scope, turn, event);
                     match event {
                         SessionEvent::ThinkingDelta { text }

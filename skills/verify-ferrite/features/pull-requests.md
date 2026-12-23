@@ -13,6 +13,11 @@ once, on the Thread's machine, and its own words show when it refuses.
 - `pr-state` a draft's button is Ready for review. `⋯` has Convert to draft, Close (which
   asks twice) and, for a closed PR, Reopen.
 - `pr-refused` a refusal stands under the header in `gh`'s words, and the PR stays as it is.
+- `pr-review` the Timeline opens with a field and Comment, Request changes and Approve; the
+  PR's own author has Comment only.
+- `pr-reply` a review thread takes a reply, and Resolve or Unresolve.
+- `pr-fix` Fix on a failed check hands the Thread's agent its name and the end of its log.
+- `pr-poll` while checks run the shown PR is read again every 30 s, and no more after.
 
 ## How to get to it (user POV)
 
@@ -50,6 +55,17 @@ Steps:
 - **Close.** `⋯`, then Close twice (a double click only arms it). The pill is `Closed`; `⋯` has Reopen.
 - **A fork's clone.** `git remote add upstream https://github.com/acme/rows.git` before the
   Thread starts: the tab shows the fork's PR, not `A stranger's`, and `calls` names its url.
+- **Reply.** Give `reviewThreads` in `<dir>/pr.json` a node with an `id`,
+  `viewerCanReply` and `viewerCanResolve`. Timeline, `pr-reply-open-0`, type, `ctrl-enter`:
+  one `addPullRequestReviewThreadReply` with the words. `pr-resolve-0`: the thread folds
+  as resolved.
+- **Review.** Type in `pr-say`, then `pr-say-changes`: one `pr review <its url>
+  --request-changes` with the words. `pr-say-approve` needs no words.
+- **Fix.** `fake_gh.py set <dir>` its `checks` to one with `conclusion` `FAILURE` and a
+  `detailsUrl` `https://github.com/example/rows/actions/runs/1/job/2`, then `fv click
+  --selector pr-check-fix-0`: the prompt in the conversation holds the log's words.
+- **Poll.** Set a check's `status` to `IN_PROGRESS`: `calls` has one more read each 30 s
+  until it is `COMPLETED`.
 
 ## Gotchas
 

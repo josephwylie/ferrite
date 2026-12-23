@@ -375,6 +375,7 @@ fn pull_request() -> ReviewPullRequest {
             state: WirePrState::Open,
             draft: false,
             head_oid: Some("9f3c1e07".into()),
+            viewer_is_author: false,
             head: "fix/nav-jitter".into(),
             base: "main".into(),
             merge: WireMerge::Clean,
@@ -400,6 +401,7 @@ fn pull_request() -> ReviewPullRequest {
                     created_at: "2026-10-15T09:12:00Z".into(),
                     resolved: false,
                     outdated: false,
+                    thread: None,
                     replies: Vec::new(),
                 },
                 WirePrComment {
@@ -415,6 +417,7 @@ fn pull_request() -> ReviewPullRequest {
                     created_at: "2026-10-15T09:14:00Z".into(),
                     resolved: false,
                     outdated: false,
+                    thread: None,
                     replies: vec![WireReply {
                         id: None,
                         author_is_bot: false,

@@ -15,6 +15,22 @@ hitbox calculations for clipped transcript paragraphs during streaming.
 The original function already clipped every returned hitbox to that mask;
 selection calculation and copying of offscreen text remain unchanged.
 
+- `TextViewState` parses a small append on the UI thread (`MAX_SYNC_PARSE_BYTES`,
+  counting the open last block it re-parses), so a streamed word is drawn in
+  the frame that carried it. Upstream parses every append in the background
+  and draws again when the parse lands. A larger append still does.
+
+- `Blocks` (`text/seen_blocks.rs`) builds a view's top-level blocks only on
+  screen. A view as tall as its content stands whole inside the transcript's
+  list, and upstream builds, lays out and paints all of it each frame. An
+  unchanged block off screen stands as the size it last had, and adds to the
+  streamed text's count and the selection's run ordinals what it last added.
+  A block with an image, a host's drawing or no source span is always built,
+  and so is every block while there is a find or a selection, which read the
+  text from what paints. So is a block that holds the focus
+  (`Window::is_focus_drawn`, `gpui-pre`). Links in an unbuilt block are not
+  tab stops.
+
 - `Inline` and `InlineFlow` drop a highlight that overlaps its predecessor, runs past the text
   or splits a character, instead of handing `StyledText::with_runs` runs that
   abort the app. A retained view re-parses off the main thread, so for a frame
@@ -403,6 +419,10 @@ browser does, so the same CSS geometry lands on the same device pixels:
   patch to it already gives each scope exactly its own reads at the cost of
   those reads. Ferrite's `vendored_gpui` test in `ferrite-ui` carries
   upstream's. Remove when the vendored GPUI includes it.
+- **The space a layout root was offered** (`window.rs`, `element.rs`).
+  `Window::root_available_space` tells an element, while it requests layout,
+  whether a size it remembers still holds.
+- **Draws counted** (`window.rs`, test support only). `Window::debug_draws`.
 - **Debug bounds on a window** (`window.rs`, test support only).
   `Window::debug_bounds` reads the last frame's `debug_selector` bounds,
   which upstream exposes only through `VisualTestContext`: the live

@@ -160,6 +160,7 @@ pub fn pr_snapshot() -> ferrite_reviewr::forge::PrSnapshot {
         base_ref: "main".into(),
         merge: Merge::Clean,
         merging: Default::default(),
+        viewer_is_author: false,
         sync: Sync::InSync,
         checks: Vec::new(),
         comments: Vec::new(),
@@ -184,6 +185,7 @@ pub fn comment() -> ferrite_reviewr::forge::Comment {
         created_at: "2026-06-27T10:00:00Z".into(),
         is_resolved: false,
         is_outdated: false,
+        thread: None,
         replies: Vec::new(),
     }
 }

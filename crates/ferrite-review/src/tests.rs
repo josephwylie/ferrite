@@ -304,6 +304,7 @@ fn an_empty_approval_shows_its_verdict_in_the_slot(cx: &mut TestAppContext) {
         created_at: String::new(),
         resolved: false,
         outdated: false,
+        thread: None,
         replies: Vec::new(),
     };
     let said = WirePrComment {
@@ -329,6 +330,7 @@ fn an_empty_approval_shows_its_verdict_in_the_slot(cx: &mut TestAppContext) {
                     state: WirePrState::Open,
                     draft: false,
                     head_oid: None,
+                    viewer_is_author: false,
                     head: "f".into(),
                     base: "main".into(),
                     merge: WireMerge::Clean,

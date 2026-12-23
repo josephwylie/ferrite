@@ -183,6 +183,8 @@ pub struct PrSnapshot {
     pub base_ref: String,
     pub merge: Merge,
     pub merging: Merging,
+    /// Whether the reader opened it: GitHub takes no verdict from its author.
+    pub viewer_is_author: bool,
     pub sync: Sync,
     pub checks: Vec<Check>,
     pub comments: Vec<Comment>,
@@ -260,6 +262,8 @@ pub struct Comment {
     pub created_at: String,
     pub is_resolved: bool,
     pub is_outdated: bool,
+    /// A finding's thread, where its forge lets the reader act on it.
+    pub thread: Option<ReviewThread>,
     /// Replies after the root, oldest first. Empty for a single card.
     pub replies: Vec<Reply>,
 }
@@ -710,7 +714,7 @@ pub fn fetch_numbered(
 mod code;
 pub use code::diff_numbered;
 mod write;
-pub use write::{MergeMethod, Merging, write};
+pub use write::{MergeMethod, Merging, ReviewThread, failed_log, write};
 
 /// The newest of the repository's pull requests that `filter` admits, as many as one read holds.
 pub fn list(
@@ -1159,13 +1163,13 @@ fn build_detail_query(number: u64) -> String {
         "query($o:String!,$n:String!){{repository(owner:$o,name:$n){{\
          squashMergeAllowed mergeCommitAllowed rebaseMergeAllowed autoMergeAllowed viewerDefaultMergeMethod \
          pullRequest(number:{number}){{\
-         autoMergeRequest{{mergeMethod}} isInMergeQueue number title url body isDraft state mergeable mergeStateStatus baseRefName headRefName \
+         autoMergeRequest{{mergeMethod}} isInMergeQueue viewerDidAuthor number title url body isDraft state mergeable mergeStateStatus baseRefName headRefName \
          headRefOid isCrossRepository author{{login avatarUrl}} updatedAt changedFiles additions deletions \
          commits(last:1){{nodes{{commit{{statusCheckRollup{{contexts(first:100){{pageInfo{{hasNextPage}} nodes{{__typename \
          ... on CheckRun{{name status conclusion detailsUrl}} ... on StatusContext{{context state targetUrl}}}}}}}}}}}}}} \
          reviews(last:100){{pageInfo{{hasPreviousPage}} nodes{{id author{{login}} state body submittedAt}}}} \
          comments(last:100){{pageInfo{{hasPreviousPage}} nodes{{id author{{login}} body createdAt}}}} \
-         reviewThreads(last:100){{pageInfo{{hasPreviousPage}} nodes{{id isResolved isOutdated path \
+         reviewThreads(last:100){{pageInfo{{hasPreviousPage}} nodes{{id isResolved isOutdated viewerCanReply viewerCanResolve viewerCanUnresolve path \
          startLine line originalStartLine originalLine diffSide \
          comments(first:100){{pageInfo{{hasNextPage endCursor}} nodes{{id author{{login}} body createdAt diffHunk}}}}}}}}}}}}}}"
     )
@@ -1296,6 +1300,7 @@ fn build_snapshot(node: &Value, sync: Sync) -> PrSnapshot {
         base_ref: node["baseRefName"].as_str().unwrap_or_default().to_string(),
         merge: derive_merge(node["mergeable"].as_str(), node["mergeStateStatus"].as_str()),
         merging: Merging::default(),
+        viewer_is_author: node["viewerDidAuthor"].as_bool().unwrap_or(false),
         sync,
         checks: normalize_checks(rollup),
         comments: merge_comments(
@@ -1461,6 +1466,7 @@ fn merge_comments(reviews: &Value, issues: &Value, threads: &Value) -> Vec<Comme
             created_at: root["createdAt"].as_str().unwrap_or("").to_string(),
             is_resolved: t["isResolved"].as_bool().unwrap_or(false),
             is_outdated: t["isOutdated"].as_bool().unwrap_or(false),
+            thread: ReviewThread::of_github(t),
             replies: replies_from_nodes(&nodes[root_i..]),
         });
     }
@@ -1547,6 +1553,7 @@ pub(crate) fn prose_row(
         created_at,
         is_resolved: false,
         is_outdated: false,
+        thread: None,
         replies: Vec::new(),
     }
 }
@@ -1815,6 +1822,7 @@ mod tests {
             base_ref: String::new(),
             merge: Merge::Clean,
             merging: Merging::default(),
+            viewer_is_author: false,
             sync: Sync::InSync,
             checks: statuses
                 .iter()
@@ -2399,6 +2407,7 @@ mod tests {
             created_at: created_at.to_string(),
             is_resolved: false,
             is_outdated: false,
+            thread: None,
             replies: Vec::new(),
         };
         let mut out = vec![
