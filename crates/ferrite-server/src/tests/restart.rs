@@ -563,7 +563,9 @@ fn reopened(store: &Path, thread: ThreadId) -> Engine {
     engine
 }
 
+/// What comes back to the Composer, once it is known what its agent read.
 fn given_back(engine: &mut Engine, thread: ThreadId) -> Vec<String> {
+    pump_engine_until(engine, "a prompt is still queued", |engine| engine.thread(thread).unwrap().queue().is_empty());
     let texts = std::iter::from_fn(|| engine.take_retrieved_prompt(thread)).map(|(text, _)| text).collect();
     engine.pump();
     texts
