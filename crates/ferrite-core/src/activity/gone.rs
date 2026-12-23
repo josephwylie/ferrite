@@ -291,7 +291,6 @@ impl<'a> SubjectView<'a> {
 #[cfg(test)]
 mod tests {
     use super::super::{Activity, ActivityInput};
-    use super::*;
     use crate::transcript::Input;
     use crate::wake::{Outcome, Source, Wake};
 
