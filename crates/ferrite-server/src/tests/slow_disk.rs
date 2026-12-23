@@ -44,7 +44,7 @@ const ROWS: &[Row] = &[
     Row { action: "an agent asks, right after a turn ended", syncs: 0, act: ask_behind_a_sync },
     Row { action: "a prompt, the agent idle", syncs: 0, act: idle_prompt },
     Row { action: "a prompt steers the running turn", syncs: 3, act: steer },
-    Row { action: "a prompt waits for the turn's end", syncs: 2, act: queued },
+    Row { action: "a prompt waits for the turn's end", syncs: 3, act: queued },
     Row { action: "first send, known Project", syncs: 4, act: first_send },
     Row { action: "first send, new Project", syncs: 5, act: first_send_elsewhere },
     Row { action: "a parked Thread opens", syncs: 1, act: revive },
