@@ -495,6 +495,7 @@ fn an_amendment_appends_and_moves_no_earlier_byte() {
     let (id, mut writer) = store.create(Provider::Claude, None, main()).unwrap();
     writer.record_prompt("hello");
     writer.record_event(&turn_end(), None);
+    writer.write_now().unwrap();
     let log = dir.join(id.to_string()).join("log.jsonl");
     let before = fs::read(&log).unwrap();
     #[cfg(unix)]
@@ -625,6 +626,7 @@ fn a_failed_amendment_never_lands_later() {
     let (id, mut writer) = store.create(Provider::Claude, None, main()).unwrap();
     writer.record_prompt("hello");
     writer.record_event(&turn_end(), None);
+    writer.write_now().unwrap();
     let log = dir.join(id.to_string()).join("log.jsonl");
     let before = fs::read(&log).unwrap();
 

@@ -2188,6 +2188,7 @@ fn a_boot_starts_the_agent_of_a_thread_with_queued_prompts() {
             },
         )
         .unwrap();
+    agent_starts(&mut first, queued);
     first.halt_sessions();
     drop(first);
     std::fs::write(
