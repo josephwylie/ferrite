@@ -700,7 +700,8 @@ struct Thread {
     /// Its state may differ from what its windows were last told
     /// (`Threads`).
     state_changed: bool,
-    /// What its start waited on when its windows were last told.
+    /// What its start waited on at the last pump, which is what its windows
+    /// are told: the start itself moves on at any moment.
     shown_wait: Option<protocol::WireWait>,
     /// Where the next Session takes up the conversation when not at the
     /// end `resume` names: a rewind or a fork its provider could not make
@@ -1031,7 +1032,7 @@ impl Thread {
             first_prompt_sent: self.first_prompt_sent,
             has_prompt_history: self.prompt_history.has_entries(),
             starting: self.starting(),
-            waiting: self.waiting(),
+            waiting: self.starting().then(|| self.shown_wait.clone()).flatten(),
             working: self.busy(),
             tuning: self.tuning.is_some(),
             native_queue_pending: self.native_queue.pending(),
@@ -1161,7 +1162,7 @@ impl Thread {
         replacing.or(self.session.as_ref()).and_then(SessionLifecycle::waiting)
     }
 
-    /// Whether what its start waits on moved since its windows were told.
+    /// Whether what its start waits on moved since the last pump.
     fn wait_moved(&mut self) -> bool {
         let waiting = self.waiting();
         let moved = waiting != self.shown_wait;
