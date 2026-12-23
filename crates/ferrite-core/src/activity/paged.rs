@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 use serde::{Deserialize, Serialize};
 
+use super::ids::Ids;
 use super::{
     Activity, ActivityInput, ActivityLimits, ActivityUpdate, AgentInfo, AgentKey, AgentRan,
     AgentState, Record, RowKey, RuntimeState, Start, Subject, SubjectState, ToolTiming,
@@ -39,8 +40,8 @@ struct Known {
 pub struct ToldIds {
     coverage: TranscriptCoverage,
     runtime: RuntimeState,
-    seen: VecDeque<String>,
-    retracted: VecDeque<String>,
+    seen: Ids,
+    retracted: Ids,
 }
 
 /// One page's rows as the log told them up to `span.read`. Nothing changes
@@ -298,7 +299,7 @@ impl Activity {
         let state = alone.state_mut(&page.known_as)?;
         if goes_on {
             state.status = standing.status;
-            state.went_on = standing.went_on;
+            state.told = standing.told;
             state.transcript.hide();
             state.transcript.stand(standing.transcript.clone());
             state.start = Some(Start {
@@ -345,8 +346,8 @@ impl SubjectState {
         ToldIds {
             coverage: self.coverage,
             runtime,
-            seen: self.seen_order.clone(),
-            retracted: self.retracted_order.clone(),
+            seen: self.seen.clone(),
+            retracted: self.retracted.clone(),
         }
     }
 
@@ -370,10 +371,8 @@ impl SubjectState {
         runtime.timings.extend(std::mem::take(&mut self.timings));
         runtime.restore(self);
         self.coverage = told.coverage;
-        self.seen = told.seen.iter().cloned().collect();
-        self.seen_order = told.seen;
-        self.retracted = told.retracted.iter().cloned().collect();
-        self.retracted_order = told.retracted;
+        self.seen = told.seen;
+        self.retracted = told.retracted;
         self.revision = held.revision.wrapping_add(1);
         let evicted: Vec<_> = held
             .transcript
@@ -461,9 +460,9 @@ impl Activity {
             .map(|(call, _)| call)
             .collect();
         let mut carried = vec![
-            ("went_on", format!("{:?}", state.went_on)),
-            ("seen", format!("{:?}", state.seen_order)),
-            ("retracted", format!("{:?}", state.retracted_order)),
+            ("told", format!("{:?}", state.told)),
+            ("seen", format!("{:?}", state.seen.iter().collect::<Vec<_>>())),
+            ("retracted", format!("{:?}", state.retracted.iter().collect::<Vec<_>>())),
             ("running clocks", format!("{running:?}")),
         ];
         carried.extend(state.transcript.carried(&calls, started));

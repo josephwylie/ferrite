@@ -188,9 +188,10 @@ impl Index {
         let mut owed = Vec::new();
         let landed = held.iter().flat_map(|piece| &piece.owed);
         // A line names its Subagent as it was known then.
+        let named = !before.is_empty() || !lines.is_empty();
         let aliases = self.tracks.aliases.iter().filter(|(_, to)| match subject {
-            Subject::Main => false,
-            Subject::Subagent(key) => self.pass.resolve(to) == *key,
+            Subject::Subagent(key) if named => self.pass.resolve(to) == *key,
+            _ => false,
         });
         // How the Subject stood is known where the page starts.
         let landed = landed.map(|owed| owed.line);

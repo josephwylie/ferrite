@@ -90,7 +90,7 @@ pub struct Heard {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Standing {
     pub(super) status: AgentStatus,
-    pub(super) went_on: bool,
+    pub(super) told: Option<AgentStatus>,
     pub(super) transcript: transcript::Standing,
 }
 
@@ -306,7 +306,7 @@ impl SubjectState {
         Carried {
             standing: Standing {
                 status: self.status,
-                went_on: self.went_on,
+                told: self.told,
                 transcript: self.transcript.standing(open),
             },
             lines: self

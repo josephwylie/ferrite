@@ -12,10 +12,12 @@ use crate::thread_log::page::Place;
 use crate::transcript::{self, BlockId, Input, Lexer, Stood, Transcript};
 use crate::{Decision, SessionEvent, ToolResult, TurnOutcome};
 
+mod ids;
 mod paged;
 mod pass;
 mod reader;
 
+use ids::Ids;
 pub use paged::{Roster, Rows, ToldIds};
 pub use pass::{Carried, Heard, Pass, Standing, Told};
 pub use reader::{Reader, Taken};
@@ -538,17 +540,17 @@ struct SubjectState {
     /// Transcript's own eviction until the record that began the Block is
     /// trimmed: a later record's part of it outlives the Block itself.
     authors: BTreeMap<BlockId, Author>,
-    seen: BTreeSet<String>,
-    seen_order: VecDeque<String>,
-    retracted: BTreeSet<String>,
-    retracted_order: VecDeque<String>,
+    /// What was delivered (`delivery_id`), so that it is taken once.
+    seen: Ids,
+    /// The items taken back.
+    retracted: Ids,
     timings: HashMap<String, ToolTiming>,
     status: AgentStatus,
     fresh: bool,
     busy: bool,
-    /// It has said more since `status` was last told. Live that makes it
-    /// work again; a replay leaves the status as told.
-    went_on: bool,
+    /// The status it was last told to have, until it says more. Live that
+    /// makes it work again; a replay leaves the status as told.
+    told: Option<AgentStatus>,
     /// The item it said last, and whether that is a thought. Its whole text
     /// may yet come where its rows are not held.
     last_item: Option<(String, bool)>,
@@ -587,15 +589,13 @@ impl SubjectState {
             bytes: 0,
             serials: 0,
             authors: BTreeMap::new(),
-            seen: BTreeSet::new(),
-            seen_order: VecDeque::new(),
-            retracted: BTreeSet::new(),
-            retracted_order: VecDeque::new(),
+            seen: Ids::default(),
+            retracted: Ids::default(),
             timings: HashMap::new(),
             status: AgentStatus::Unknown,
             fresh: false,
             busy: false,
-            went_on: false,
+            told: None,
             last_item: None,
             coverage: TranscriptCoverage::Unavailable,
             last_outcome: None,
@@ -630,22 +630,14 @@ impl SubjectState {
         before.or(start).unwrap_or_default()
     }
 
-    fn remember(&mut self, id: String, limit: usize) -> bool {
-        if !self.seen.insert(id.clone()) {
-            return false;
-        }
-        self.seen_order.push_back(id);
-        while self.seen_order.len() > limit.max(1) {
-            if let Some(old) = self.seen_order.pop_front() {
-                self.seen.remove(&old);
-            }
-        }
-        true
+    fn tell(&mut self, status: AgentStatus) {
+        self.status = status;
+        self.told = Some(status);
     }
 
     /// It goes on: its turn, if settled, runs again.
     fn goes_on(&mut self, status: AgentStatus, live: bool) {
-        self.went_on = true;
+        self.told = None;
         if live {
             self.status = status;
             self.busy = true;
@@ -713,23 +705,21 @@ impl SubjectState {
                 }
             }
             Input::Event(SessionEvent::TurnEnded { outcome, .. }) => {
-                self.went_on = false;
-                self.status = match outcome {
+                self.tell(match outcome {
                     TurnOutcome::Completed => AgentStatus::Idle,
                     TurnOutcome::Interrupted => AgentStatus::Interrupted,
                     TurnOutcome::Error(_) => AgentStatus::Failed,
-                };
+                });
                 self.last_outcome = Some(outcome.clone());
                 self.busy = false;
                 self.stop_timings(at, Timings::Foreground);
             }
             Input::Event(SessionEvent::RunState { state }) => {
-                self.went_on = false;
-                self.status = match state {
+                self.tell(match state {
                     crate::RunState::Running => AgentStatus::Working,
                     crate::RunState::RequiresAction => AgentStatus::Waiting,
                     crate::RunState::Idle => AgentStatus::Idle,
-                };
+                });
                 self.busy = live && !matches!(state, crate::RunState::Idle);
             }
             Input::Event(SessionEvent::DecisionRequested { decision }) => {
@@ -738,8 +728,7 @@ impl SubjectState {
                 }
             }
             Input::Event(SessionEvent::Closed { .. }) => {
-                self.status = AgentStatus::Unknown;
-                self.went_on = false;
+                self.tell(AgentStatus::Unknown);
                 self.fresh = false;
                 self.busy = false;
                 self.stop_timings(at, Timings::All);
@@ -982,14 +971,7 @@ impl SubjectState {
 
     fn retract(&mut self, ids: &[String], limits: ActivityLimits) -> transcript::Update {
         for id in ids {
-            if self.retracted.insert(id.clone()) {
-                self.retracted_order.push_back(id.clone());
-            }
-        }
-        while self.retracted_order.len() > limits.dedup_ids_per_subject.max(1) {
-            if let Some(old) = self.retracted_order.pop_front() {
-                self.retracted.remove(&old);
-            }
+            self.retracted.insert(id, limits.dedup_ids_per_subject);
         }
         let before = self.records.len();
         self.records.retain(|record| {
@@ -1417,7 +1399,7 @@ struct RuntimeState {
     fresh: bool,
     busy: bool,
     #[serde(default)]
-    went_on: bool,
+    told: Option<AgentStatus>,
     #[serde(default)]
     last_item: Option<(String, bool)>,
     outcome: Option<TurnOutcome>,
@@ -1430,7 +1412,7 @@ impl RuntimeState {
             status: state.status,
             fresh: state.fresh,
             busy: state.busy,
-            went_on: state.went_on,
+            told: state.told,
             last_item: state.last_item.clone(),
             outcome: state.last_outcome.clone(),
             timings: state.timings.clone(),
@@ -1441,7 +1423,7 @@ impl RuntimeState {
         state.status = self.status;
         state.fresh = self.fresh;
         state.busy = self.busy;
-        state.went_on = self.went_on;
+        state.told = self.told;
         state.last_item = self.last_item;
         state.last_outcome = self.outcome;
         state.timings = self.timings;
@@ -1799,8 +1781,7 @@ impl Activity {
         agent.state.retained = true;
         agent.state.rehydrated = true;
         agent.state.truncated = false;
-        agent.state.seen.clear();
-        agent.state.seen_order.clear();
+        agent.state.seen = Ids::default();
         agent.state.coverage = TranscriptCoverage::Partial;
         update.changed.push(Subject::Subagent(key));
         update
@@ -1821,8 +1802,7 @@ impl Activity {
         };
         agent.state.records.clear();
         agent.state.bytes = 0;
-        agent.state.seen.clear();
-        agent.state.seen_order.clear();
+        agent.state.seen = Ids::default();
         agent.state.retained = false;
         // Keep only clocks that began before eviction and are still running.
         // Release the completed entries and their table allocation with history.
@@ -2039,9 +2019,8 @@ impl Activity {
                 }
                 let subject = Subject::Subagent(key.clone());
                 let agent = self.agents.get_mut(&key).expect("ensured child");
-                let settled = agent.state.status == *state && !agent.state.went_on;
-                agent.state.status = *state;
-                agent.state.went_on = false;
+                let settled = agent.state.told == Some(*state);
+                agent.state.tell(*state);
                 agent.state.fresh = live && *state != AgentStatus::NotLoaded;
                 agent.state.busy =
                     live && matches!(state, AgentStatus::Working | AgentStatus::Pending);
@@ -2073,7 +2052,7 @@ impl Activity {
                             self.limits,
                         );
                         // Keep provider distinctions after the Transcript consumes the outcome.
-                        agent.state.status = *state;
+                        agent.state.tell(*state);
                         update.blocks.push((subject.clone(), blocks));
                     }
                 }
@@ -2390,7 +2369,7 @@ impl Activity {
             };
         }
         if let Some(delivery) = delivery_id(&event, id.as_deref()) {
-            if !state.remember(delivery, limits.dedup_ids_per_subject) {
+            if !state.seen.insert(&delivery, limits.dedup_ids_per_subject) {
                 return ActivityUpdate {
                     rejected: true,
                     ..ActivityUpdate::default()
@@ -2751,10 +2730,9 @@ impl Activity {
                 if target.state.coverage == TranscriptCoverage::Unavailable {
                     target.state.coverage = source.state.coverage;
                 }
-                for delivery in source.state.seen_order.drain(..) {
-                    target
-                        .state
-                        .remember(delivery, self.limits.dedup_ids_per_subject);
+                for delivery in source.state.seen.iter() {
+                    let most = self.limits.dedup_ids_per_subject;
+                    target.state.seen.insert(delivery, most);
                 }
                 if target.info.name.is_none() {
                     target.info.name = source.info.name;

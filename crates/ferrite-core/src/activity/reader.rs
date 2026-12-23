@@ -159,7 +159,12 @@ impl Reader {
         let held = self.shown.iter().map(|(subject, shown)| {
             let newest = shown.read.zip(self.starts_at(subject));
             let view = self.activity.view().subject(subject);
-            let rows = view.map_or(0, |view| view.transcript().blocks().len());
+            // Where a call is still being written no page has its row, so the
+            // one it is on stays.
+            let long = view.is_some_and(|view| {
+                let transcript = view.transcript();
+                transcript.blocks().len() > self.most && transcript.drafts().is_empty()
+            });
             Held {
                 subject: subject.clone(),
                 newest: newest.map(|(read, start)| Span {
@@ -167,7 +172,7 @@ impl Reader {
                     end: None,
                     read,
                 }),
-                long: rows > self.most,
+                long,
                 older: shown.older.iter().map(|rows| rows.span).collect(),
                 more: shown.more,
             }

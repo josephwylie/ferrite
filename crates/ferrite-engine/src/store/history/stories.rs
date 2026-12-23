@@ -1,7 +1,7 @@
 //! Threads that live on after they were opened (`lived`), told step by step:
 //! what once went wrong.
 
-use ferrite_core::activity::{ActivityEvent, AgentKey, ExecutionEvent};
+use ferrite_core::activity::{ActivityEvent, AgentKey, AgentStatus, ExecutionEvent};
 use ferrite_core::provider::Provider;
 use ferrite_core::thread_log::LogRecord;
 use ferrite_core::transcript::Input;
@@ -255,5 +255,49 @@ fn a_call_told_to_run_from_a_page_not_loaded_names_no_row() {
         .main(None, started("long"))
         .turns(20)
         .then([Step::Look, Step::Running])
+        .lives();
+}
+
+#[test]
+fn a_prompt_after_a_question_was_withdrawn_joins_the_turn_that_runs() {
+    Story::new()
+        .then([Step::Open, Step::Connect])
+        .prompt("ask")
+        .then([
+            Step::Ask(0, DecisionDelivery::Blocking),
+            Step::Answer(None),
+        ])
+        .prompt("more")
+        .lives();
+}
+
+#[test]
+fn a_subagent_told_twice_to_have_stopped_stops_once_though_it_asks_between() {
+    let stopped = || ActivityEvent::Status {
+        key: named("agent"),
+        state: AgentStatus::Interrupted,
+    };
+    Story::new()
+        .prompt("ask")
+        .then([Step::Open, Step::Connect])
+        .agent(None, started("call"))
+        .activity(stopped())
+        .then([Step::Ask(1, DecisionDelivery::Blocking)])
+        .activity(stopped())
+        .lives();
+}
+
+#[test]
+fn a_call_still_being_written_stays_in_sight_as_its_page_grows_long() {
+    let draft = Input::Event(SessionEvent::ToolDraft {
+        id: "page".into(),
+        name: "mcp__ferrite__show_visual".into(),
+        input: serde_json::json!({ "title": "t", "html": "<p>" }),
+    });
+    Story::new()
+        .prompt("ask")
+        .then([Step::Open, Step::Connect, Step::Hear(draft)])
+        .turns(20)
+        .then([Step::Look])
         .lives();
 }
