@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::activity::{ActivityEvent, ExecutionEvent, Subject};
+use crate::activity::{ActivityEvent, AgentKey, ExecutionEvent, Subject};
 use crate::checkout::WorkspaceBinding;
 use crate::header::{ThreadMeta, ThreadSummary};
 use crate::project::ProjectId;
@@ -375,10 +375,14 @@ pub enum Record {
     ContentBoundary {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         over: Option<Over>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        stopped: Vec<StoppedCall>,
     },
     /// Schema 9: a durable attributed fact, never a pending request handle.
     Activity {
         observation: PersistedActivity,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        stopped: Vec<StoppedCall>,
     },
     Init {
         session_id: String,
@@ -458,10 +462,14 @@ pub enum Record {
     /// Schema 18: the provider refused this call by its permission mode.
     ToolDenied {
         id: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        stopped: Vec<StoppedCall>,
     },
     TurnEnded {
         outcome: Outcome,
         cost_usd: Option<f64>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        stopped: Vec<StoppedCall>,
     },
     RunState {
         state: StoredRunState,
@@ -520,6 +528,8 @@ pub enum Record {
     },
     Closed {
         reason: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        stopped: Vec<StoppedCall>,
     },
     /// The Thread moved to another provider after its first prompt (schema
     /// 8+). Everything before this line was said to `from`; the Session
@@ -559,6 +569,17 @@ pub enum Record {
     },
 }
 
+/// A call that the line it is on ended with no result, and how long it had
+/// run. A Ferrite from before it reads past these, and shows no time.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StoppedCall {
+    /// Whose call; absent for Main's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    agent: Option<String>,
+    call: String,
+    ms: u64,
+}
+
 /// What a Session that is gone left running.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -571,7 +592,10 @@ pub enum Over {
 
 impl Record {
     fn over(over: Over) -> Self {
-        Self::ContentBoundary { over: Some(over) }
+        Self::ContentBoundary {
+            over: Some(over),
+            stopped: Vec::new(),
+        }
     }
 
     /// `event` in Main's conversation, which no provider said.
@@ -579,6 +603,7 @@ impl Record {
         let event = ActivityEvent::MainContent { id: None, event };
         Self::Activity {
             observation: PersistedActivity::from_live(&event, None).expect("content is kept"),
+            stopped: Vec::new(),
         }
     }
 
@@ -591,10 +616,56 @@ impl Record {
         }
     }
 
-    /// How long the call this record settles ran, and whose call it is.
-    pub fn tool_duration(&self) -> Option<(Subject, String, Duration)> {
+    /// The calls this line ends with no result, on a line that can end any.
+    fn stopped(&self) -> &[StoppedCall] {
         match self {
-            Record::Activity { observation } => observation.tool_duration(),
+            Record::ContentBoundary { stopped, .. }
+            | Record::Activity { stopped, .. }
+            | Record::ToolDenied { stopped, .. }
+            | Record::TurnEnded { stopped, .. }
+            | Record::Closed { stopped, .. } => stopped,
+            _ => &[],
+        }
+    }
+
+    /// Say that this ended `calls`, if it is a line that can.
+    pub fn stop(&mut self, calls: &[(Subject, String, Duration)]) -> bool {
+        let (Record::ContentBoundary { stopped, .. }
+        | Record::Activity { stopped, .. }
+        | Record::ToolDenied { stopped, .. }
+        | Record::TurnEnded { stopped, .. }
+        | Record::Closed { stopped, .. }) = self
+        else {
+            return false;
+        };
+        stopped.extend(calls.iter().map(|(subject, call, ran)| StoppedCall {
+            agent: match subject {
+                Subject::Main => None,
+                Subject::Subagent(key) => Some(key.as_str().into()),
+            },
+            call: call.clone(),
+            ms: ran.as_millis() as u64,
+        }));
+        true
+    }
+
+    /// How long each call that this record ends ran, and whose it is.
+    pub fn durations(&self) -> impl Iterator<Item = (Subject, String, Duration)> + '_ {
+        let stopped = self.stopped().iter().map(|stopped| {
+            let agent = stopped.agent.clone().map(AgentKey::from_stored);
+            (
+                agent.map_or(Subject::Main, Subject::Subagent),
+                stopped.call.clone(),
+                Duration::from_millis(stopped.ms),
+            )
+        });
+        self.tool_duration().into_iter().chain(stopped)
+    }
+
+    /// How long the call this record settles ran, and whose call it is.
+    fn tool_duration(&self) -> Option<(Subject, String, Duration)> {
+        match self {
+            Record::Activity { observation, .. } => observation.tool_duration(),
             Record::ToolCompleted {
                 id,
                 duration_ms: Some(ms),
@@ -688,9 +759,9 @@ impl LogRecord {
         }
     }
 
-    /// How long the call this line settles ran, and whose call it is.
-    pub fn tool_duration(&self) -> Option<(Subject, String, Duration)> {
-        self.0.tool_duration()
+    /// How long each call that this line ends ran, and whose it is.
+    pub fn durations(&self) -> impl Iterator<Item = (Subject, String, Duration)> + '_ {
+        self.0.durations()
     }
 
     /// What this line replays as; `None` for the store's own bookkeeping
@@ -1334,9 +1405,13 @@ impl Record {
                 turn_id: turn_id.clone(),
                 diff: diff.clone(),
             },
-            SessionEvent::ContentBoundary => Record::ContentBoundary { over: None },
+            SessionEvent::ContentBoundary => Record::ContentBoundary {
+                over: None,
+                stopped: Vec::new(),
+            },
             SessionEvent::Activity(observation) => Record::Activity {
                 observation: PersistedActivity::from_live(observation, duration)?,
+                stopped: Vec::new(),
             },
             SessionEvent::Init { session_id, model } => Record::Init {
                 session_id: session_id.clone(),
@@ -1371,7 +1446,10 @@ impl Record {
                 ids: ids.clone(),
                 summary: summary.clone(),
             },
-            SessionEvent::ToolDenied { id } => Record::ToolDenied { id: id.clone() },
+            SessionEvent::ToolDenied { id } => Record::ToolDenied {
+                id: id.clone(),
+                stopped: Vec::new(),
+            },
             SessionEvent::TurnEnded { outcome, cost_usd } => Record::TurnEnded {
                 outcome: match outcome {
                     crate::TurnOutcome::Completed => Outcome::Completed,
@@ -1379,12 +1457,14 @@ impl Record {
                     crate::TurnOutcome::Error(message) => Outcome::Error(message.clone()),
                 },
                 cost_usd: *cost_usd,
+                stopped: Vec::new(),
             },
             SessionEvent::RunState { state } => Record::RunState {
                 state: StoredRunState::from_live(*state),
             },
             SessionEvent::Closed { reason } => Record::Closed {
                 reason: reason.clone(),
+                stopped: Vec::new(),
             },
             SessionEvent::ReasoningSummaryDelta {
                 text,
@@ -1491,10 +1571,16 @@ impl Record {
                 turn_id: turn_id.clone(),
                 diff: diff.clone(),
             }),
-            Record::ContentBoundary { over: None } => Input::Event(SessionEvent::ContentBoundary),
-            Record::ContentBoundary { over: Some(Over::Session) } => Input::Retired,
-            Record::ContentBoundary { over: Some(Over::Turn) } => Input::Revived,
-            Record::Activity { observation } => {
+            Record::ContentBoundary { over: None, .. } => Input::Event(SessionEvent::ContentBoundary),
+            Record::ContentBoundary {
+                over: Some(Over::Session),
+                ..
+            } => Input::Retired,
+            Record::ContentBoundary {
+                over: Some(Over::Turn),
+                ..
+            } => Input::Revived,
+            Record::Activity { observation, .. } => {
                 Input::Event(SessionEvent::Activity(observation.live()))
             }
             Record::Init { session_id, model } => Input::Event(SessionEvent::Init {
@@ -1548,8 +1634,10 @@ impl Record {
                 ids: ids.clone(),
                 summary: summary.clone(),
             }),
-            Record::ToolDenied { id } => Input::Event(SessionEvent::ToolDenied { id: id.clone() }),
-            Record::TurnEnded { outcome, cost_usd } => Input::Event(SessionEvent::TurnEnded {
+            Record::ToolDenied { id, .. } => Input::Event(SessionEvent::ToolDenied { id: id.clone() }),
+            Record::TurnEnded {
+                outcome, cost_usd, ..
+            } => Input::Event(SessionEvent::TurnEnded {
                 outcome: match outcome {
                     Outcome::Completed => crate::TurnOutcome::Completed,
                     Outcome::Interrupted => crate::TurnOutcome::Interrupted,
@@ -1617,7 +1705,7 @@ impl Record {
             Record::ContextDetails { details } => Input::Event(SessionEvent::ContextDetails {
                 details: details.clone(),
             }),
-            Record::Closed { reason } => Input::Event(SessionEvent::Closed {
+            Record::Closed { reason, .. } => Input::Event(SessionEvent::Closed {
                 reason: reason.clone(),
             }),
             Record::Handover { to, model, .. } => {
@@ -1638,7 +1726,7 @@ impl Record {
     /// the operator sent, and the Session it went to: a quiet tool call can
     /// be the last record for an hour, and a crash must cost neither.
     pub fn is_boundary(&self) -> bool {
-        matches!(self, Record::Activity { observation } if observation.is_boundary())
+        matches!(self, Record::Activity { observation, .. } if observation.is_boundary())
             || matches!(
                 self,
                 Record::Prompt { .. }
@@ -1776,6 +1864,16 @@ mod tests {
             let again = LogRecord::of(&read.input().unwrap(), None);
             assert_eq!(again, Some(read), "{line}");
         }
+
+        let agent = Subject::Subagent(AgentKey::from_stored("a".into()));
+        let ran = Duration::from_millis(7);
+        let stopped = [(Subject::Main, "b".into(), ran), (agent, "c".into(), ran)];
+        let mut line = Record::over(Over::Session);
+        assert!(line.stop(&stopped));
+        let line = serde_json::to_string(&line).unwrap();
+        assert_eq!(serde_json::from_str::<Older>(&line).unwrap(), Older::ContentBoundary);
+        let read: LogRecord = serde_json::from_str(&line).unwrap();
+        assert!(read.durations().eq(stopped));
     }
 
     #[test]

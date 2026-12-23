@@ -267,6 +267,7 @@ impl Reports {
                         event: Execution::Progress { event },
                         ..
                     },
+                ..
             } => Some(event),
             _ => None,
         };
@@ -285,9 +286,9 @@ impl Reports {
             | Record::Closed { .. }
             | Record::RunState { .. }
             | Record::Rewind { .. }
-            | Record::ContentBoundary { over: Some(_) }
+            | Record::ContentBoundary { over: Some(_), .. }
             | Record::ConversationReset { .. } => Self::Matter,
-            Record::Activity { observation } => match observation {
+            Record::Activity { observation, .. } => match observation {
                 PersistedActivity::BackgroundTurnEnded { .. }
                 | PersistedActivity::Status { .. }
                 | PersistedActivity::Detached { .. }
@@ -322,6 +323,7 @@ impl Record {
                         event: Execution::Progress { event },
                         ..
                     },
+                ..
             } => event,
             _ => return false,
         };
@@ -336,9 +338,12 @@ impl Record {
 
     fn join(&mut self, next: &Record) -> bool {
         match (self, next) {
-            (Record::Activity { observation }, Record::Activity { observation: next }) => {
-                observation.coalesce(next)
-            }
+            (
+                Record::Activity { observation, .. },
+                Record::Activity {
+                    observation: next, ..
+                },
+            ) => observation.coalesce(next),
             (record, next) => record.coalesce(next),
         }
     }

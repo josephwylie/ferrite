@@ -82,12 +82,12 @@ fn classify(record: &Record) -> Carry {
         Record::TurnEnded { .. } => latest("turn_ended"),
         Record::TurnDiff { .. } => latest("turn_diff"),
         Record::Closed { .. } => latest("closed"),
-        Record::ContentBoundary { over: Some(_) } => latest("session_over"),
+        Record::ContentBoundary { over: Some(_), .. } => latest("session_over"),
         Record::ResumeAt { .. } => latest("resume_at"),
         Record::Progress { event } => progress(event),
         Record::Prompt { .. } => Carry::Prompt,
         Record::Rewind { dropped, .. } => Carry::Rewind(*dropped),
-        Record::Activity { observation } => match observation {
+        Record::Activity { observation, .. } => match observation {
             PersistedActivity::MainContent { event, .. } => match event {
                 Execution::Progress { event } => progress(event),
                 event => execution(event).map_or(Carry::None, latest),
@@ -124,7 +124,7 @@ fn classify(record: &Record) -> Carry {
 pub(super) fn main_cost(record: &Record) -> u64 {
     let input = match record {
         Record::Facts { .. } | Record::Mark { .. } | Record::ResumeAt { .. } => return 0,
-        Record::Activity { observation } => match observation {
+        Record::Activity { observation, .. } => match observation {
             // A retraction removes content; it adds none.
             PersistedActivity::MainContent {
                 event: Execution::Retract { .. },
@@ -213,7 +213,7 @@ impl Tracker {
             Record::Prompt { .. } => self.busy = true,
             Record::TurnEnded { .. }
             | Record::Closed { .. }
-            | Record::ContentBoundary { over: Some(_) }
+            | Record::ContentBoundary { over: Some(_), .. }
             | Record::ConversationReset { .. } => self.busy = false,
             Record::Activity {
                 observation:
@@ -221,6 +221,7 @@ impl Tracker {
                         event: Execution::TurnEnded { .. },
                         ..
                     },
+                ..
             } => self.busy = false,
             // Every turn start so far may be one it dropped.
             Record::Rewind { .. } => self.candidates.clear(),

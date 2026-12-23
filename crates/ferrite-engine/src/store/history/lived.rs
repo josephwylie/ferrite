@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
+use std::rc::Rc;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::time::{Duration, Instant};
 
@@ -90,7 +91,7 @@ pub(super) struct Lived {
 
 /// What becomes of what a Reader is sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Link {
+pub(super) enum Link {
     /// It comes in its turn, this many messages behind.
     InTurn(usize),
     /// As `InTurn`, but for the answers: they overtake what was sent before
@@ -98,7 +99,10 @@ enum Link {
     Astray(usize),
 }
 
-const LINKS: [Link; 5] = [
+/// Those that lose no answer: each has to be taken.
+pub(super) const IN_TURN: [Link; 3] = [Link::InTurn(0), Link::InTurn(3), Link::InTurn(17)];
+
+pub(super) const LINKS: [Link; 5] = [
     Link::InTurn(0),
     Link::Astray(0),
     Link::InTurn(3),
@@ -107,7 +111,8 @@ const LINKS: [Link; 5] = [
 ];
 
 enum Sent {
-    Heard(Option<Place>, ActivityInput),
+    /// When it was said, which is what a clock reads as it is heard.
+    Heard(Duration, Option<Place>, ActivityInput),
     Answered(Answer),
 }
 
@@ -123,6 +128,7 @@ struct Paged {
     cuts: Cuts,
     most: usize,
     link: Link,
+    clock: Rc<ThreadFixture>,
     history: History,
     reader: Reader,
     window: Window,
@@ -146,6 +152,7 @@ impl Paged {
         store: &Store,
         id: ThreadId,
         writer: &ThreadWriter,
+        clock: &Rc<ThreadFixture>,
         (cuts, most): (Cuts, usize),
         link: Link,
     ) -> Self {
@@ -156,6 +163,7 @@ impl Paged {
             cuts,
             most,
             link,
+            clock: clock.clone(),
             history,
             reader,
             window: BTreeMap::new(),
@@ -185,7 +193,8 @@ impl Paged {
 
     /// Its Thread heard `input`, whose line stands at `place`.
     fn hear(&mut self, place: Option<Place>, input: ActivityInput) -> Result<(), String> {
-        self.sent.push_back(Sent::Heard(place, input));
+        let said = self.clock.elapsed();
+        self.sent.push_back(Sent::Heard(said, place, input));
         self.ask();
         let (Link::InTurn(behind) | Link::Astray(behind)) = self.link;
         while self.sent.len() > behind {
@@ -228,8 +237,11 @@ impl Paged {
     fn receive(&mut self) -> Result<(), String> {
         let update = match self.sent.pop_front() {
             None => return Ok(()),
-            Some(Sent::Heard(place, input)) => {
+            Some(Sent::Heard(said, place, input)) => {
+                let now = self.clock.elapsed();
+                self.clock.turn_to(said);
                 let update = self.reader.hear(place, input);
+                self.clock.turn_to(now);
                 self.sent.extend(self.late.take().map(Sent::Answered));
                 update
             }
@@ -338,10 +350,7 @@ impl Paged {
     /// Compare it with `whole`, which lived through the same, and with
     /// `reloaded`, a replay of the log.
     fn compare(&mut self, whole: &Activity, reloaded: &Activity) -> Report {
-        let mut report = Report {
-            behind: self.link != Link::InTurn(0),
-            ..Report::default()
-        };
+        let mut report = Report::default();
         let reader = &self.reader;
         report.states("roster", roster(whole.view()), roster(reader.view()));
         for subject in subjects(whole.view()) {
@@ -389,13 +398,13 @@ struct Lives {
     writer: ThreadWriter,
     whole: Activity,
     paged: Vec<Paged>,
-    clock: ThreadFixture,
+    clock: Rc<ThreadFixture>,
 }
 
 impl Lives {
     /// `log`: the lines it has when it opens, its header the first.
-    fn open(log: String) -> Self {
-        let clock = ThreadFixture::install(chrono::Local::now());
+    fn open(log: String, links: &[Link]) -> Self {
+        let clock = Rc::new(ThreadFixture::install(chrono::Local::now()));
         let dir = scratch("lived");
         let id = ThreadId::new(1);
         // Only a boundary and `Step::Flush` write what was logged.
@@ -404,7 +413,7 @@ impl Lives {
         let length = log.len();
         std::fs::write(store.log_path(id), log).unwrap();
         let writer = store.writer(id).unwrap();
-        let links = LINKS.iter().cycle().skip(length % LINKS.len());
+        let links = links.iter().cycle().skip(length % links.len());
         let ways = WAYS.iter().flat_map(|&(piece, page)| {
             let few = (page == 1).then_some(12);
             [usize::MAX]
@@ -412,7 +421,7 @@ impl Lives {
                 .chain(few)
                 .map(move |most| (Cuts { page, piece }, most))
         });
-        let open = |(cuts, link): (_, &Link)| Paged::open(&store, id, &writer, cuts, *link);
+        let open = |(cuts, link): (_, &Link)| Paged::open(&store, id, &writer, &clock, cuts, *link);
         let paged: Vec<_> = ways.zip(links).map(open).collect();
         Self {
             whole: whole(&paged[0].history),
@@ -632,16 +641,16 @@ fn decision(waiting: usize, delivery: DecisionDelivery) -> Decision {
     }
 }
 
-/// Live through `steps` in every way, then load all there is. `steps` start
-/// with the log's header.
-pub(super) fn live(steps: &[Step]) -> Result<Lived, Differs> {
+/// Live through `steps` in every way, over `links`, then load all there is.
+/// `steps` start with the log's header.
+pub(super) fn live(steps: &[Step], links: &[Link]) -> Result<Lived, Differs> {
     let open = steps.iter().position(|step| matches!(step, Step::Open));
     let open = open.expect("a Thread that opens");
     let lines = steps[..open].iter().filter_map(|step| match step {
         Step::Line(line) => Some(&line[..]),
         _ => None,
     });
-    let mut lives = Lives::open(lines.collect());
+    let mut lives = Lives::open(lines.collect(), links);
     lives.look("as it opens")?;
     for (at, step) in steps.iter().enumerate().skip(open + 1) {
         let whence = format!("after step {at}, {step}");
@@ -672,8 +681,8 @@ pub(super) fn live(steps: &[Step]) -> Result<Lived, Differs> {
 }
 
 /// `live`, with a panic as one more way to differ.
-pub(super) fn outcome(steps: &[Step]) -> Result<Lived, Differs> {
-    catch_unwind(AssertUnwindSafe(|| live(steps))).unwrap_or_else(|panic| {
+pub(super) fn outcome(steps: &[Step], links: &[Link]) -> Result<Lived, Differs> {
+    catch_unwind(AssertUnwindSafe(|| live(steps, links))).unwrap_or_else(|panic| {
         let text = panic.downcast_ref::<String>().cloned();
         let text = text.or_else(|| panic.downcast_ref::<&str>().map(|it| it.to_string()));
         Err(Differs {
@@ -685,7 +694,7 @@ pub(super) fn outcome(steps: &[Step]) -> Result<Lived, Differs> {
 
 /// The fewest of `steps` that still differ in `what`, as far as a short while
 /// finds them.
-pub(super) fn shrink(mut steps: Vec<Step>, what: &str) -> Vec<Step> {
+pub(super) fn shrink(mut steps: Vec<Step>, links: &[Link], what: &str) -> Vec<Step> {
     let until = Instant::now() + Duration::from_secs(15);
     let mut size = steps.len() / 2;
     while size > 0 {
@@ -697,7 +706,7 @@ pub(super) fn shrink(mut steps: Vec<Step>, what: &str) -> Vec<Step> {
             let mut fewer = steps.clone();
             fewer.drain(at..(at + size).min(steps.len()));
             let opens = fewer.iter().any(|step| matches!(step, Step::Open));
-            if opens && outcome(&fewer).is_err_and(|it| it.what == what) {
+            if opens && outcome(&fewer, links).is_err_and(|it| it.what == what) {
                 steps = fewer;
             } else {
                 at += size;

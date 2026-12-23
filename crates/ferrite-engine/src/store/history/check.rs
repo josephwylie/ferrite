@@ -28,14 +28,21 @@ fn on_row(
     block: &Block,
     timing: impl Fn(&str) -> Option<ToolTiming>,
 ) -> Option<(Option<String>, bool)> {
-    let Body::Tool(tool) = &block.body else {
-        return None;
-    };
-    let took = timing(&tool.call).map(|took| match took {
+    let took = timing(call_of(block)?).map(|took| match took {
         ToolTiming::Running(since) => format!("since {}", clock(since)),
         ToolTiming::Done(took) => format!("{took:?}"),
     });
+    let Body::Tool(tool) = &block.body else {
+        return None;
+    };
     Some((took, tool.in_background()))
+}
+
+fn call_of(block: &Block) -> Option<&str> {
+    match &block.body {
+        Body::Tool(tool) => Some(&tool.call),
+        _ => None,
+    }
 }
 
 /// When something began. Only a test holds the clock still, so that two folds
@@ -215,9 +222,6 @@ pub struct Report {
     /// What opening the Thread costs, once it is indexed.
     pub read: Duration,
     pub folded: Duration,
-    /// The Reader hears its Thread behind the whole one, and starts the turn's
-    /// clock as it does.
-    pub(super) behind: bool,
     pub differences: Vec<Difference>,
 }
 
@@ -312,6 +316,18 @@ impl Report {
         if names != shown_names {
             return self.differ(format!("{who}: row names"), names, shown_names);
         }
+        let ended = |timing: Option<ToolTiming>| match timing {
+            Some(ToolTiming::Done(took)) => Some(took),
+            _ => None,
+        };
+        for call in shown.iter().filter_map(|(_, row)| call_of((*row)?)) {
+            let whole = ended(view.timings().get(call).copied());
+            let now = ended(reader.timing(subject, call));
+            if whole != now {
+                let what = format!("{who}: how long a call ran, reloaded");
+                self.differ(what, whole, now);
+            }
+        }
         for ((_, reloaded), (_, shown)) in all[left..].iter().zip(&shown) {
             if shown.is_some() && shown != reloaded {
                 self.differ(
@@ -383,8 +399,7 @@ impl Report {
             self.differ(format!("{who}: how many"), &whole, &paged);
         }
         for ((name, whole), (_, paged)) in whole.into_iter().zip(paged) {
-            let late = self.behind && name == "turn_started";
-            if whole != paged && !late {
+            if whole != paged {
                 self.differ(format!("{who}: {name}"), whole, paged);
             }
         }
@@ -479,7 +494,7 @@ impl History {
         let mut inputs = vec![(None, ActivityInput::Disconnect)];
         let mut timed = Vec::new();
         self.each(|line, record| {
-            timed.extend(record.tool_duration());
+            timed.extend(record.durations());
             if !record.is_bookkeeping() && !matches!(record, Record::ResumeAt { .. }) {
                 let place = Some(Place::at(line.at));
                 inputs.push((place, ActivityInput::Replay(record.input())));

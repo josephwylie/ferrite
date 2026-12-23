@@ -383,9 +383,19 @@ impl ThreadFixture {
 
     /// Step this thread's clock forward by `by`.
     pub fn advance(&self, by: Duration) {
+        self.turn_to(self.elapsed() + by);
+    }
+
+    /// How far this thread's clock stepped so far.
+    pub fn elapsed(&self) -> Duration {
+        HERE.with(|here| here.borrow().as_ref().map_or(Duration::ZERO, |it| it.offset))
+    }
+
+    /// Have this thread's clock read what it did after `elapsed`.
+    pub fn turn_to(&self, elapsed: Duration) {
         HERE.with(|here| {
             if let Some(fixed) = here.borrow_mut().as_mut() {
-                fixed.offset += by;
+                fixed.offset = elapsed;
             }
         });
     }

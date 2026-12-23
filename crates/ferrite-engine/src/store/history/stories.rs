@@ -8,7 +8,7 @@ use ferrite_core::thread_log::LogRecord;
 use ferrite_core::transcript::{Input, Status};
 use ferrite_core::{DecisionDelivery, RunState, SessionControl, SessionEvent, TurnOutcome};
 
-use super::lived::{live, Lived, Step};
+use super::lived::{live, Lived, Step, LINKS};
 use crate::store::compat_tests::scratch;
 use crate::store::Store;
 
@@ -87,7 +87,7 @@ impl Story {
 
     #[track_caller]
     fn lived(self) -> Lived {
-        match live(&self.0) {
+        match live(&self.0, &LINKS) {
             Ok(lived) => lived,
             Err(differs) => panic!("{}: {}", differs.what, differs.detail),
         }
@@ -176,6 +176,26 @@ fn a_message_that_a_rewind_dropped_unloaded_shows_when_told_again() {
         .prompt("again")
         .main(Some("answer 3"), ExecutionEvent::TextSnapshot { text })
         .lives();
+}
+
+/// As a turn that is stopped, or a Session that goes, ends a call.
+#[test]
+fn a_call_that_ended_with_no_result_keeps_its_time() {
+    let stopped = ExecutionEvent::TurnEnded {
+        outcome: TurnOutcome::Interrupted,
+        cost_usd: None,
+    };
+    let runs = || {
+        let story = Story::new().prompt("ask").then([Step::Open, Step::Connect]);
+        let story = story.main(None, started("call"));
+        story.agent(None, started("its call")).then([Step::Running])
+    };
+    runs().main(None, stopped).then([Step::Disconnect]).lives();
+    runs().then([Step::Disconnect]).turns(3).lives();
+    let closed = SessionEvent::Closed {
+        reason: "exited".into(),
+    };
+    runs().input(Input::Event(closed)).lives();
 }
 
 #[test]

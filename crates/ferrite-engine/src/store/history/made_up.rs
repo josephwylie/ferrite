@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use ferrite_core::transcript::Input;
 use ferrite_core::{DecisionDelivery, RunState, SessionControl, SessionEvent};
 
-use super::lived::{outcome, shrink, Answers, Lived, Step};
+use super::lived::{outcome, shrink, Answers, Link, Lived, Step, IN_TURN, LINKS};
 use super::world::World;
 use crate::store::compat_tests::scratch;
 use crate::store::revive_tests::Rng;
@@ -121,13 +121,13 @@ fn meanwhile(rng: &mut Rng) -> Vec<Step> {
 
 /// Live through each seed's Thread. Each kind of difference is told once, by
 /// the fewest steps that still show it.
-fn every_seed_lives(seeds: std::ops::Range<u64>) {
+fn every_seed_lives(seeds: std::ops::Range<u64>, links: &[Link]) -> Answers {
     let mut kinds: BTreeMap<String, (usize, u64)> = BTreeMap::new();
     let mut all = Answers::default();
     let hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(|_| {}));
     for seed in seeds {
-        match outcome(&made_up(seed)) {
+        match outcome(&made_up(seed), links) {
             Ok(Lived { answers, .. }) => {
                 all.taken += answers.taken;
                 all.dropped += answers.dropped;
@@ -138,8 +138,8 @@ fn every_seed_lives(seeds: std::ops::Range<u64>) {
     let told: Vec<String> = kinds
         .iter()
         .map(|(what, (seeds, first))| {
-            let steps = shrink(made_up(*first), what);
-            let detail = outcome(&steps).err().map(|it| it.detail);
+            let steps = shrink(made_up(*first), links, what);
+            let detail = outcome(&steps, links).err().map(|it| it.detail);
             let steps: Vec<_> = steps.iter().map(Step::to_string).collect();
             format!(
                 "==== {what}: {seeds} seeds, the first {first}\n{}\n{}",
@@ -150,17 +150,25 @@ fn every_seed_lives(seeds: std::ops::Range<u64>) {
         .collect();
     std::panic::set_hook(hook);
     assert!(told.is_empty(), "{}", told.join("\n\n"));
-    assert!(all.dropped > 0, "no answer came out of its turn: {all:?}");
+    all
 }
 
 #[test]
 fn a_thread_opened_from_pages_lives_as_one_replayed_whole() {
-    every_seed_lives(0..10);
+    let all = every_seed_lives(0..10, &LINKS);
+    assert!(all.dropped > 0, "no answer came out of its turn: {all:?}");
 }
 
 /// The same property over more seeds, for rarer interleavings.
 #[test]
 #[ignore = "soak: the full seed sweep"]
 fn a_thread_opened_from_pages_lives_as_one_replayed_whole_across_many_seeds() {
-    every_seed_lives(0..500);
+    every_seed_lives(0..500, &LINKS);
+}
+
+/// The same where no answer is lost, and so none may be dropped.
+#[test]
+#[ignore = "soak: the full seed sweep"]
+fn a_thread_whose_answers_come_in_turn_takes_each_across_many_seeds() {
+    every_seed_lives(0..500, &IN_TURN);
 }

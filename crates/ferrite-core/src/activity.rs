@@ -333,6 +333,16 @@ impl ToolTiming {
             Self::Done(total) => *total,
         }
     }
+
+    /// The call ends at `at`, if it runs: how long it ran.
+    fn stop(&mut self, at: Instant) -> Option<Duration> {
+        let Self::Running(since) = *self else {
+            return None;
+        };
+        let ran = at.saturating_duration_since(since);
+        *self = Self::Done(ran);
+        Some(ran)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -420,6 +430,9 @@ pub struct ActivityUpdate {
     /// Duration of this input's accepted live tool completion, for persistence.
     /// It survives removal of the completed clock from the transcript cache.
     pub completed_tool_duration: Option<Duration>,
+    /// The calls this ended with no result, whose they are and how long each
+    /// ran, for persistence too.
+    pub stopped: Vec<(Subject, String, Duration)>,
     pub main_turn_ended: bool,
     /// A live Main turn ended this frame and settled Main — the root
     /// signal, or an autonomous turn's end that was not undone by a
@@ -523,6 +536,9 @@ struct SubjectState {
     /// The items taken back.
     retracted: Ids,
     timings: HashMap<String, ToolTiming>,
+    /// The calls that just ended with no result, and how long each ran, until
+    /// an update says so.
+    stopped: Vec<(String, Duration)>,
     status: AgentStatus,
     fresh: bool,
     busy: bool,
@@ -572,6 +588,7 @@ impl SubjectState {
             seen: Ids::default(),
             retracted: Ids::default(),
             timings: HashMap::new(),
+            stopped: Vec::new(),
             status: AgentStatus::Unknown,
             fresh: false,
             busy: false,
@@ -702,6 +719,10 @@ impl SubjectState {
                 self.busy = false;
                 self.stop_timings(at, Timings::Foreground);
             }
+            Input::Event(SessionEvent::ToolDenied { id }) => {
+                let ran = self.timings.get_mut(id).and_then(|it| it.stop(at));
+                self.stopped.extend(ran.map(|ran| (id.clone(), ran)));
+            }
             Input::Event(SessionEvent::RunState { state }) => {
                 self.tell(match state {
                     crate::RunState::Running => AgentStatus::Working,
@@ -777,10 +798,6 @@ impl SubjectState {
     }
 
     fn stop_timings(&mut self, at: Instant, stop: Timings) {
-        if !self.retained {
-            self.timings = HashMap::new();
-            return;
-        }
         let background: Vec<String> = match stop {
             Timings::Foreground => self
                 .transcript
@@ -794,9 +811,11 @@ impl SubjectState {
             if background.contains(call) {
                 continue;
             }
-            if let ToolTiming::Running(since) = timing {
-                *timing = ToolTiming::Done(at.saturating_duration_since(*since));
-            }
+            let ran = timing.stop(at);
+            self.stopped.extend(ran.map(|ran| (call.clone(), ran)));
+        }
+        if !self.retained {
+            self.timings = HashMap::new();
         }
     }
 
@@ -1613,6 +1632,18 @@ impl Activity {
 
     /// Take `input`, which `sequence` orders among all others.
     fn take(&mut self, input: ActivityInput) -> ActivityUpdate {
+        let mut update = self.take_in(input);
+        for subject in update.changed.clone() {
+            if let Some(state) = self.state_mut(&subject) {
+                let stopped = std::mem::take(&mut state.stopped).into_iter();
+                let stopped = stopped.map(|(call, ran)| (subject.clone(), call, ran));
+                update.stopped.extend(stopped);
+            }
+        }
+        update
+    }
+
+    fn take_in(&mut self, input: ActivityInput) -> ActivityUpdate {
         let mut update = match input {
             ActivityInput::Main { input, at } => self.main_input(input, at, true),
             ActivityInput::Observe {
@@ -1633,11 +1664,11 @@ impl Activity {
             ActivityInput::Connect { generation } => {
                 self.generation = generation;
                 self.connected = true;
-                self.session_over(Input::Retired, true)
+                self.session_over(Input::Retired, crate::clock::instant(), true)
             }
             ActivityInput::Disconnect => {
                 self.connected = false;
-                self.session_over(Input::Retired, true)
+                self.session_over(Input::Retired, crate::clock::instant(), true)
             }
             ActivityInput::Prompted(subject) => {
                 if let Some(state) = self.state_mut(&subject) {
@@ -1836,21 +1867,20 @@ impl Activity {
     }
 
     /// Nothing of the last Session runs any more, as `over` says.
-    fn session_over(&mut self, over: Input, live: bool) -> ActivityUpdate {
+    fn session_over(&mut self, over: Input, at: Instant, live: bool) -> ActivityUpdate {
         let mut changed = vec![Subject::Main];
-        let at = crate::clock::instant();
         self.main.fresh = false;
         self.main.busy = false;
         self.main.stop_timings(at, Timings::All);
         let main = self.main.retire(over.clone(), self.sequence);
-        let mut ended = main.ended;
+        let mut ended = main.ended || !self.main.stopped.is_empty();
         let mut blocks = vec![(Subject::Main, main.update)];
         for (key, agent) in &mut self.agents {
             agent.state.fresh = false;
             agent.state.busy = false;
             agent.state.stop_timings(at, Timings::All);
             let retired = agent.state.retire(Input::Retired, self.sequence);
-            ended |= retired.ended;
+            ended |= retired.ended || !agent.state.stopped.is_empty();
             blocks.push((Subject::Subagent(key.clone()), retired.update));
             changed.push(Subject::Subagent(key.clone()));
         }
@@ -1870,7 +1900,7 @@ impl Activity {
             return self.conversation_reset(session_id, at, live);
         }
         if matches!(input, Input::Retired | Input::Revived) {
-            return self.session_over(input, live);
+            return self.session_over(input, at, live);
         }
         if let Input::Rewind { prompt, dropped } = input {
             let blocks = self.main.rewind(prompt, dropped, self.sequence);
@@ -1936,7 +1966,7 @@ impl Activity {
         // is still running, so a mid-turn close ends that turn as failed.
         // A replay hears the close too, and nothing runs on after it either.
         if closed && self.is_now(live) {
-            let invalid = self.session_over(Input::Retired, false);
+            let invalid = self.session_over(Input::Retired, at, false);
             update.changed.extend(invalid.changed);
             update.blocks.extend(invalid.blocks);
             update.attention_changed |= invalid.attention_changed;

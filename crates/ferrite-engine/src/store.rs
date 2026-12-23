@@ -573,7 +573,7 @@ fn read_from(
         if record.is_bookkeeping() || *at >= base.at {
             return Ok(None);
         }
-        if let Record::Activity { observation } = &record {
+        if let Record::Activity { observation, .. } = &record {
             evict.extend(observation.children().map(str::to_string));
         }
         tracker.seed(*at, &record);
@@ -2776,6 +2776,7 @@ impl ThreadSnapshot {
                 }
                 Record::Activity {
                     observation: PersistedActivity::MainContent { id, event, .. },
+                    ..
                 } => {
                     if matches!(event, PersistedExecution::Retract { .. }) {
                         for (_, answer) in &mut exchanges {
@@ -2803,6 +2804,7 @@ impl ThreadSnapshot {
             .filter_map(|record| match record {
                 Record::Activity {
                     observation: PersistedActivity::BackgroundTurnEnded { outcome, cost_usd },
+                    ..
                 } => Some(Input::Event(SessionEvent::TurnEnded {
                     outcome: outcome.live(),
                     cost_usd: *cost_usd,
@@ -2823,7 +2825,7 @@ impl ThreadSnapshot {
             .iter()
             .filter(|record| !matches!(record, Record::ResumeAt { .. }))
             .map(|record| match record {
-                Record::Activity { observation } => ActivityInput::ReplayEvent(observation.live()),
+                Record::Activity { observation, .. } => ActivityInput::ReplayEvent(observation.live()),
                 _ => ActivityInput::Replay(record.input()),
             })
             .collect();
@@ -2833,7 +2835,7 @@ impl ThreadSnapshot {
         > = std::collections::BTreeMap::new();
         let aliases = activity::Aliases::new(&self.records);
         for record in &self.records {
-            if let Some((subject, id, duration)) = record.tool_duration() {
+            for (subject, id, duration) in record.durations() {
                 timings
                     .entry(aliases.subject(subject))
                     .or_default()
@@ -2974,10 +2976,14 @@ impl ThreadWriter {
         let accepted = applied.accepted.iter().cloned();
         let accepted = accepted.map(|event| Input::Event(SessionEvent::Activity(event)));
         let inputs = applied.over.iter().chain(heard).cloned().chain(accepted);
-        let lines: Vec<Record> = inputs
+        let mut lines: Vec<Record> = inputs
             .filter_map(|input| LogRecord::of(&input, applied.completed_tool_duration))
             .map(Record::from)
             .collect();
+        if !applied.stopped.is_empty() {
+            let said = lines.iter_mut().any(|line| line.stop(&applied.stopped));
+            debug_assert!(said, "the line that ended them: {input:?}");
+        }
         let mut log = self.lock();
         let taken = lines
             .iter()
