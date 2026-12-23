@@ -7,12 +7,12 @@
 //! but the kind of the row there and the day. What stands before the seam
 //! joins the stretch above. A page with no seam joins it whole.
 
-use std::{borrow::Cow, ops::Range, sync::Arc};
+use std::{ops::Range, sync::Arc};
 
 use ferrite_core::transcript::{Block, Body};
 
 use super::rows::RowShape;
-use super::runs::{draws_nothing, run_at, stand};
+use super::runs::{draws_nothing, run_at};
 
 /// What a page does to the turn around it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,8 +62,15 @@ impl Page {
         }
     }
 
-    /// `pages` read, those `known` already as they were.
+    /// `pages` read, those `known` already as they were. A row is named by its
+    /// Block, whatever page that is in, so no two Blocks have one id.
     pub(super) fn read(pages: Vec<Arc<[Block]>>, known: &[Page]) -> Vec<Page> {
+        #[cfg(debug_assertions)]
+        {
+            let mut ids = std::collections::HashSet::new();
+            let twice = pages.iter().flat_map(|page| page.iter()).find(|block| !ids.insert(block.id));
+            assert!(twice.is_none(), "two Blocks are named {:?}", twice.map(|block| block.id));
+        }
         pages
             .into_iter()
             .map(|blocks| {
@@ -137,23 +144,19 @@ impl PartialEq for Source {
         self.0.len() == other.0.len()
             && self.0.iter().zip(&other.0).all(|((page, range), (other, other_range))| {
                 (Arc::ptr_eq(page, other) && range == other_range)
-                    || page[range.clone()] == other[other_range.clone()]
+                    // From the end: what streams is there.
+                    || page[range.clone()].iter().rev().eq(other[other_range.clone()].iter().rev())
             })
     }
 }
 
 impl Source {
-    /// Its Blocks as the rows read them (`stand`). The newest page stands
-    /// already.
-    pub(super) fn blocks(&self, shape: &RowShape, newest: &Arc<[Block]>) -> Cow<'_, [Block]> {
-        if let [(page, range)] = self.0.as_slice() {
-            if Arc::ptr_eq(page, newest) {
-                return Cow::Borrowed(&page[range.clone()]);
-            }
-        }
-        let mut blocks: Vec<Block> = self.iter().cloned().collect();
-        blocks.iter_mut().for_each(|block| stand(block, shape));
-        Cow::Owned(blocks)
+    /// Its Blocks, each with whether its page is one of `pages`.
+    pub(super) fn within<'a>(&'a self, pages: &'a [Page]) -> impl Iterator<Item = (&'a Block, bool)> {
+        self.0.iter().flat_map(|(page, range)| {
+            let within = pages.iter().any(|held| Arc::ptr_eq(&held.blocks, page));
+            page[range.clone()].iter().map(move |block| (block, within))
+        })
     }
 
     pub(super) fn iter(&self) -> impl DoubleEndedIterator<Item = &Block> {

@@ -426,9 +426,9 @@ impl TranscriptScroll {
     /// where it is once the rows are `after`: an item, and how far its top
     /// is below the viewport's. It is held by the first row in view that is
     /// still there, so what was pressed stays under the pointer; or, when
-    /// older history came above, by the one the reader reads, as a turn
-    /// that history opens draws its work closer together. What heads the
-    /// rows moves with the history over it.
+    /// older history came above, by the one the reader reads, as that history
+    /// can put a fold under a steer in view. What heads the rows moves with
+    /// the history over it.
     fn place_kept(&self, before: &TranscriptRows, after: &TranscriptRows) -> Option<(usize, Pixels)> {
         let top = self.list.viewport_bounds().top();
         let read = match before.oldest() == after.oldest() {

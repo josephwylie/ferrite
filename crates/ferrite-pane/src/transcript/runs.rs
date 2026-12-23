@@ -77,7 +77,7 @@ pub(super) fn draws_nothing(block: &Block, shape: &RowShape) -> bool {
 /// The call a pending Decision gates waits in the Decision itself; it
 /// shows once answered.
 fn is_gated(tool: &ToolBlock, shape: &RowShape) -> bool {
-    tool.state == ToolState::Running
+    shape.agents.running(tool)
         && shape
             .pending_call
             .as_deref()
@@ -90,20 +90,25 @@ pub fn gated(call: &str, pending: &str) -> bool {
     call == pending || call.ends_with(&format!("\"{pending}\"]"))
 }
 
-/// Whether `stand` changes `block`.
-pub(super) fn stands_otherwise(block: &Block, shape: &RowShape) -> bool {
-    matches!(&block.body, Body::Tool(tool) if shape.agents.get(&tool.call).is_some()
-        || shape.workspace.as_deref().is_some_and(|root| super::relative_argument(tool, root).is_some()))
+/// `block` as the rows are decided from it, where that is not as it was
+/// said: an agent's call, with its agent's standing.
+pub(super) fn stood(block: &Block, shape: &RowShape) -> Option<Block> {
+    let Body::Tool(tool) = &block.body else {
+        return None;
+    };
+    shape.agents.get(&tool.call)?;
+    let mut block = block.clone();
+    if let Body::Tool(tool) = &mut block.body {
+        shape.agents.stand(tool);
+    }
+    Some(block)
 }
 
-/// `block` as its rows read it: an agent's call with its agent's standing,
-/// a path under the checkout relative to it.
-pub(super) fn stand(block: &mut Block, shape: &RowShape) {
-    let Body::Tool(tool) = &mut block.body else {
-        return;
-    };
-    shape.agents.stand(tool);
-    if let Some(root) = &shape.workspace {
+/// `block` as its row draws it: a path under the checkout relative to it.
+pub(super) fn drawn(block: &Block, shape: &RowShape) -> Block {
+    let mut block = block.clone();
+    if let (Body::Tool(tool), Some(root)) = (&mut block.body, &shape.workspace) {
         super::relative_call(tool, root);
     }
+    block
 }

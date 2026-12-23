@@ -1,0 +1,382 @@
+//! Older history coming above what is read: the rows are projected again, and
+//! what is read stays where it is.
+
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use ferrite_core::transcript::{Block, BlockId};
+use gpui::Context;
+
+use super::rows::{RowId, TranscriptRows};
+use super::{Runway, TranscriptEvent, TranscriptView};
+use crate::pane::DisclosureId;
+
+impl TranscriptView {
+    /// Project the rows of the pages they hold again, the view's own state
+    /// having changed.
+    pub(super) fn reproject(&mut self, cx: &mut Context<Self>) {
+        self.project(self.rows.pages(), true, cx);
+    }
+
+    /// Project the rows of `pages` from the input and the view's own state;
+    /// `continues` whether they are more of the history drawn until now. The
+    /// rows that changed, when one of them is in view and none came or went.
+    pub(super) fn project(&mut self, pages: Vec<Arc<[Block]>>, continues: bool, cx: &mut Context<Self>) -> Option<Vec<usize>> {
+        let before = self.rows.clone();
+        let mut delta = self.rows.reconcile(pages.clone(), &self.row_shape(), self.grid().size);
+        let folds = if continues { self.folds_over_view(&before) } else { Vec::new() };
+        if !folds.is_empty() {
+            self.input.expanded.extend(folds.iter().cloned());
+            self.held_open.extend(folds.iter().cloned());
+            folds.into_iter().for_each(|fold| cx.emit(TranscriptEvent::HoldOpen(fold)));
+            self.rows = before.clone();
+            delta = self.rows.reconcile(pages, &self.row_shape(), self.grid().size);
+        }
+        // Rows above the one a prompt jump sizes its room from move it.
+        let runway = self.runway.get();
+        if let Some(index) = before.get(runway.index).and_then(|row| self.rows.position(row.id())) {
+            self.runway.set(Runway { index, ..runway });
+        }
+        let in_view = delta.remeasure.iter().any(|&index| self.row_in_view(index));
+        self.scroll.reconcile(&delta, &before, &self.rows);
+        (in_view && delta.splices.is_empty()).then_some(delta.remeasure)
+    }
+
+    /// The folds older pages just brought that would shut over work in view: a
+    /// turn's, whose prompt came, and those of the steers held under it.
+    fn folds_over_view(&self, before: &TranscriptRows) -> Vec<DisclosureId> {
+        // History over what was held, all of which still is. A rewind
+        // shows older Blocks too, as the newest go.
+        let holds = |id: Option<BlockId>| id.is_some_and(|id| self.rows.blocks().any(|block| block.id == id));
+        let newest = before.blocks().next_back().map(|block| block.id);
+        if before.oldest() == self.rows.oldest() || !holds(before.oldest()) || !holds(newest) {
+            return Vec::new();
+        }
+        let in_view = self.scroll.rows_in_view(before);
+        let read: HashSet<BlockId> = in_view.flat_map(|(_, row)| row.blocks()).map(|block| block.id).collect();
+        // A turn that ran until now folds because it ended.
+        let ran = before.running().and_then(|prompt| before.position(&RowId::Block(prompt)));
+        let ended = |prompt| ran.zip(before.position(&RowId::Block(prompt))).is_some_and(|(ran, at)| at >= ran);
+        self.rows
+            .folds()
+            .filter(|fold| fold.hidden.iter().any(|block| read.contains(block)))
+            .map(|fold| fold.prompt)
+            .filter(|prompt| before.position(&RowId::TurnFold(*prompt)).is_none() && !ended(*prompt))
+            .map(DisclosureId::Turn)
+            .filter(|fold| !self.input.expanded.contains(fold))
+            .collect()
+    }
+
+    /// The Blocks of the pages over the newest, which core does not hold.
+    pub fn older_blocks(&self) -> impl Iterator<Item = &Block> {
+        self.rows.older_blocks()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::transcript::tests::{finish, linking_view, read, say};
+    use crate::transcript::{Earlier, ScrollTarget, TranscriptBody, TranscriptPresentation};
+    use crate::pane::{AgentFace, AgentRun};
+    use ferrite_core::transcript::{Body, Input, Transcript};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    /// Show `pages` of older history over the newest, and say whether more
+    /// stands over them.
+    fn show_pages(
+        view: &gpui::Entity<TranscriptView>,
+        pages: &[std::sync::Arc<[Block]>],
+        more: bool,
+        cx: &mut gpui::VisualTestContext,
+    ) {
+        view.update(cx, |view, cx| {
+            let (revision, _) = view.input.presentation.content_revision;
+            let presentation = TranscriptPresentation {
+                content_revision: (revision + 1, 0),
+                earlier: more.then_some(Earlier { copyable: true }),
+                ..view.input.presentation.clone()
+            };
+            let body = TranscriptBody {
+                pages: pages.to_vec(),
+                preview: view.input.preview.clone(),
+                expanded: view.input.expanded.clone(),
+                target: None,
+            };
+            view.reconcile(presentation, || body, crate::select::TranscriptText::default(), cx);
+        });
+    }
+
+    /// Where each row in view ends, by its last Block: more of a row coming
+    /// above does not move its end.
+    fn ends_in_view(view: &gpui::Entity<TranscriptView>, cx: &mut gpui::VisualTestContext) -> Vec<(BlockId, gpui::Bounds<gpui::Pixels>)> {
+        view.read_with(cx, |view, _| {
+            let rows = view.scroll.rows_in_view(&view.rows);
+            rows.filter_map(|(bounds, row)| Some((row.blocks().last()?.id, bounds))).collect()
+        })
+    }
+
+    /// Every row of `before` ends `by` lower than it did, or has left the
+    /// view.
+    fn assert_ends(
+        view: &gpui::Entity<TranscriptView>,
+        before: &[(BlockId, gpui::Bounds<gpui::Pixels>)],
+        by: f32,
+        case: &str,
+        cx: &mut gpui::VisualTestContext,
+    ) {
+        assert!(!before.is_empty(), "{case}: no content row in view");
+        view.read_with(cx, |view, _| {
+            let list = view.scroll.list_state();
+            for (block, was) in before {
+                let at = crate::transcript::reply::row_of(&view.rows, *block);
+                let now = at.and_then(|at| list.bounds_for_item(at));
+                let expected = was.bottom() + gpui::px(by);
+                match now {
+                    Some(now) => {
+                        let off = now.bottom() - expected;
+                        assert!(off.abs() < gpui::px(0.01), "{case}: {block:?} is {off} off");
+                    }
+                    None => assert!(expected - was.size.height >= gpui::px(600.), "{case}: {block:?} left the view"),
+                }
+            }
+        });
+    }
+
+    fn wheel_up(by: f32, cx: &mut gpui::VisualTestContext) {
+        cx.simulate_event(gpui::ScrollWheelEvent {
+            position: gpui::point(gpui::px(400.), gpui::px(300.)),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(by))),
+            ..Default::default()
+        });
+    }
+
+    /// Older pages come above, at rest or between a wheel event and its
+    /// frame: what the reader sees moves by the wheel and no more. The page's
+    /// edge may fall between turns, inside a group of calls, inside an
+    /// answer or inside a settled turn, and the reader may be at the very
+    /// top, on the row that says there is more.
+    #[gpui::test]
+    fn a_page_added_above_leaves_what_is_read_where_it_is(cx: &mut gpui::TestAppContext) {
+        let history = |edge: &str| {
+            let mut transcript = Transcript::default();
+            for turn in 0..36 {
+                transcript.apply(Input::Prompt(format!("Step {turn}")));
+                match edge {
+                    "turns" => say(&mut transcript, "Done.\n\nAs asked."),
+                    "group" => {
+                        for call in 0..8 {
+                            read(&mut transcript, &format!("read-{turn}-{call}"), "src/nav.rs");
+                        }
+                        say(&mut transcript, "Read.\n\n");
+                    }
+                    "answer" => {
+                        for point in 0..8 {
+                            say(&mut transcript, &format!("## Point {point}\n\nAbout it.\n\n"));
+                        }
+                    }
+                    _ => {
+                        for step in 0..8 {
+                            say(&mut transcript, &format!("Now step {step}.\n\n"));
+                            read(&mut transcript, &format!("read-{turn}-{step}"), "src/nav.rs");
+                        }
+                        say(&mut transcript, "Done.");
+                    }
+                }
+                finish(&mut transcript);
+            }
+            transcript.blocks().to_vec()
+        };
+        for edge in ["turns", "group", "answer", "settled turn"] {
+            for at_top in [false, true] {
+                for (wheel, added_first) in [(0., false), (37., false), (37., true), (420., false), (420., true)] {
+                    let case = format!("edge in {edge}, at top {at_top}, wheel {wheel}, added first {added_first}");
+                    let (view, cx) = linking_view("paged-transcript", cx);
+                    let blocks = history(edge);
+                    // Off the turns' own length, so an edge falls inside one.
+                    let turn = blocks.len() / 36;
+                    let page = if edge == "turns" { turn * 12 } else { turn * 11 + 5 };
+                    let mut pages: Vec<std::sync::Arc<[Block]>> = blocks.rchunks(page).map(Into::into).collect();
+                    pages.reverse();
+                    let newest = pages.len() - 1;
+                    show_pages(&view, &pages[newest..], true, cx);
+                    cx.run_until_parked();
+                    view.update(cx, |view, cx| {
+                        view.scroll_to(ScrollTarget::Top, cx);
+                        if !at_top {
+                            view.scroll.list_state().scroll_by(gpui::px(90.));
+                        }
+                    });
+                    cx.run_until_parked();
+                    for from in (0..newest).rev() {
+                        let mut expected = ends_in_view(&view, cx);
+                        if !added_first && wheel > 0. {
+                            wheel_up(wheel, cx);
+                            expected = ends_in_view(&view, cx);
+                        }
+                        show_pages(&view, &pages[from..], from > 0, cx);
+                        if added_first && wheel > 0. {
+                            wheel_up(wheel, cx);
+                        }
+                        cx.run_until_parked();
+                        let by = if added_first { wheel } else { 0. };
+                        assert_ends(&view, &expected, by, &format!("{case}, page {from}"), cx);
+                    }
+                }
+            }
+        }
+    }
+
+    /// One turn, steered: the work before the steer, the steer, the work
+    /// after it, an answer. The page's edge is under the turn's prompt.
+    fn steered() -> (Transcript, BlockId, BlockId) {
+        let mut transcript = Transcript::default();
+        for turn in 0..4 {
+            transcript.apply(Input::Prompt(format!("Step {turn}")));
+            say(&mut transcript, "Done.");
+            finish(&mut transcript);
+        }
+        let work = |transcript: &mut Transcript, name: &str| {
+            for step in 0..30 {
+                say(transcript, &format!("Now {name} {step}.\n\n"));
+                read(transcript, &format!("{name}-{step}"), "src/nav.rs");
+            }
+        };
+        transcript.apply(Input::Prompt("Go".into()));
+        work(&mut transcript, "before");
+        transcript.apply(Input::Prompt("And the docs".into()));
+        work(&mut transcript, "after");
+        say(&mut transcript, "All done.");
+        finish(&mut transcript);
+        let mut prompts = transcript.blocks().iter().filter(|block| matches!(block.body, Body::Prompt(_))).rev();
+        let steer = prompts.next().expect("the steer");
+        assert!(steer.steer);
+        let (steer, prompt) = (steer.id, prompts.next().expect("the prompt").id);
+        (transcript, prompt, steer)
+    }
+
+    fn at(blocks: &[Block], id: BlockId) -> usize {
+        blocks.iter().position(|block| block.id == id).expect("a Block held")
+    }
+
+    /// A steered turn's work is under two folds, its prompt's and its
+    /// steer's, and both come with the prompt's page. Those over what is read
+    /// stand open.
+    #[gpui::test]
+    fn a_page_that_brings_a_steered_turns_prompt_shuts_nothing_that_is_read(cx: &mut gpui::TestAppContext) {
+        let (transcript, prompt, steer) = steered();
+        let blocks = transcript.blocks();
+        let edge = at(blocks, prompt) + 1;
+        let pages: [Arc<[Block]>; 2] = [blocks[..edge].into(), blocks[edge..].into()];
+        let (prompt, steer) = (DisclosureId::Turn(prompt), DisclosureId::Turn(steer));
+        for (from, held) in [(20, vec![&prompt]), (50, vec![&prompt, &steer]), (90, vec![&steer])] {
+            let case = format!("read from Block {from} of the page");
+            let (view, cx) = linking_view("steered-transcript", cx);
+            let events = Rc::new(RefCell::new(Vec::new()));
+            cx.update(|_, cx| {
+                let events = events.clone();
+                cx.subscribe(&view, move |_, event, _| {
+                    if let TranscriptEvent::HoldOpen(fold) = event {
+                        events.borrow_mut().push(fold.clone());
+                    }
+                })
+                .detach();
+            });
+            show_pages(&view, &pages[1..], true, cx);
+            cx.run_until_parked();
+            view.update(cx, |view, cx| {
+                let row = crate::transcript::reply::row_of(&view.rows, pages[1][from].id).expect("its row");
+                view.scroll.list_state().scroll_to(gpui::ListOffset { item_ix: row, offset_in_item: gpui::px(0.) });
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let before = ends_in_view(&view, cx);
+            show_pages(&view, &pages, false, cx);
+            cx.run_until_parked();
+            // The steer's own fold row comes under it, and moves what is
+            // below: so that case holds the rows, not their place.
+            if held.len() == 1 {
+                assert_ends(&view, &before, 0., &case, cx);
+            }
+            view.read_with(cx, |view, _| {
+                for (block, _) in &before {
+                    assert!(crate::transcript::reply::row_of(&view.rows, *block).is_some(), "{case}: {block:?} was hidden");
+                }
+            });
+            assert_eq!(events.borrow().iter().collect::<Vec<_>>(), held, "{case}");
+        }
+    }
+
+    /// A rewind drops the newest Blocks, so the window reaches further back:
+    /// that is no page of history coming above what is read, and the folds it
+    /// brings are shut like any other.
+    #[gpui::test]
+    fn a_rewind_holds_no_fold_open(cx: &mut gpui::TestAppContext) {
+        let (mut transcript, prompt, _) = steered();
+        let edge = at(transcript.blocks(), prompt) + 1;
+        let (view, cx) = linking_view("rewound-transcript", cx);
+        let left = transcript.blocks().to_vec();
+        transcript.apply(Input::Prompt("Later".into()));
+        show_pages(&view, &[transcript.blocks()[edge..].into()], true, cx);
+        cx.run_until_parked();
+        view.update(cx, |view, cx| view.scroll_to(ScrollTarget::Top, cx));
+        cx.run_until_parked();
+        show_pages(&view, &[left.into()], false, cx);
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.input.expanded, HashSet::new());
+            assert!(view.rows.position(&RowId::TurnFold(prompt)).is_some(), "the turn has its fold");
+        });
+    }
+
+    /// Texts are collected again for the rows a change reaches, however many
+    /// pages are held.
+    #[gpui::test]
+    fn a_change_collects_the_texts_of_the_rows_it_reaches(cx: &mut gpui::TestAppContext) {
+        let (mut transcript, ..) = steered();
+        let settled = transcript.blocks().len();
+        transcript.apply(Input::Event(ferrite_core::SessionEvent::ToolStarted {
+            id: "atlas".into(),
+            name: "Agent".into(),
+            input: serde_json::json!({ "description": "Atlas" }),
+        }));
+        let blocks = transcript.blocks();
+        let pages = [0..70, 70..settled, settled..blocks.len()].map(|page| Arc::<[Block]>::from(&blocks[page]));
+        let (view, cx) = linking_view("collected-transcript", cx);
+        show_pages(&view, &pages, false, cx);
+        cx.run_until_parked();
+
+        let collected = |cx: &mut gpui::VisualTestContext, change: &dyn Fn(&mut TranscriptPresentation, &mut TranscriptBody)| {
+            let before = crate::transcript::texts::collected();
+            view.update(cx, |view, cx| {
+                let mut presentation = view.input.presentation.clone();
+                presentation.display_revision += 1;
+                let mut body = TranscriptBody {
+                    pages: pages.to_vec(),
+                    preview: view.input.preview.clone(),
+                    expanded: view.input.expanded.clone(),
+                    target: None,
+                };
+                change(&mut presentation, &mut body);
+                view.reconcile(presentation, || body, crate::select::TranscriptText::default(), cx);
+            });
+            crate::transcript::texts::collected() - before
+        };
+        let progress = collected(cx, &|presentation, _| {
+            let face = AgentFace {
+                run: AgentRun::Running,
+                summary: Some("Reading".into()),
+                result: None,
+                clock: None,
+                on: None,
+            };
+            presentation.agents.insert("atlas".into(), face);
+        });
+        assert_eq!(progress, 1, "a Subagent's progress line");
+        let opened = collected(cx, &|_, body| {
+            body.expanded.insert(DisclosureId::Tool("atlas".into()));
+        });
+        assert_eq!(opened, 1, "a call opened");
+    }
+}

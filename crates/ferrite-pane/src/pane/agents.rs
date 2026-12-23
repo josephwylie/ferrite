@@ -150,6 +150,15 @@ impl AgentFaces {
         gone.chain(changed.map(|(call, _)| call)).map(String::as_str)
     }
 
+    /// Whether the agent `tool` started still works; without one, whether
+    /// `tool` does. As `stand` leaves it, before or after.
+    pub(crate) fn running(&self, tool: &ToolBlock) -> bool {
+        match self.0.get(&tool.call) {
+            Some(face) => matches!(face.run, AgentRun::Running | AgentRun::Waiting),
+            None => tool.state == ToolState::Running,
+        }
+    }
+
     /// An agent's call takes on its agent's standing, so a group's tense and
     /// counts read it: running while the agent runs or waits; failed or
     /// stopped as it ended; settled once it is done.

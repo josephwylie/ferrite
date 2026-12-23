@@ -9,8 +9,11 @@ pub(crate) mod divider;
 mod fold_away;
 mod message_menu;
 mod find;
+mod named;
+mod older;
 mod pages;
 mod pill;
+mod project;
 mod render_row;
 mod reply;
 mod row_view;
@@ -43,6 +46,7 @@ use self::{
     arrival::Arrival,
     rows::{Open, RowId, RowKind, RowShape, TranscriptRow, TranscriptRows},
     scroll::{EaseStep, EaseTarget, Settled},
+    texts::TextChange,
 };
 pub use self::scroll::TranscriptScroll;
 pub(crate) use self::texts::Texts;
@@ -381,6 +385,7 @@ impl TranscriptInput {
             parent: self.presentation.parent.clone(),
             agents: self.presentation.agents.clone(),
             workspace: self.presentation.workspace.clone(),
+            held_open: Default::default(),
             spent: Default::default(),
         }
     }
@@ -389,8 +394,8 @@ impl TranscriptInput {
 #[derive(Clone, Debug)]
 pub enum TranscriptEvent {
     ToggleDisclosure(DisclosureId),
-    /// An older page brought the prompt of a turn whose work is being read:
-    /// its fold stands open, where a new one is shut.
+    /// An older page brought a fold over the work being read: it stands
+    /// open, where a new one is shut.
     HoldOpen(DisclosureId),
     /// ⌘-click on a path target: open it in a reader pane beside the
     /// Thread (`CockpitView::open_beside`).
@@ -443,6 +448,9 @@ pub struct TranscriptView {
     /// history window growing at its head and a row scrolled back into view
     /// never do.
     arrivals: HashMap<RowId, Arrival>,
+    /// The folds that stand open because older pages brought them over work
+    /// being read (`older`).
+    held_open: HashSet<DisclosureId>,
     /// A turn's work folding away under its fold at its end.
     fold_away: Option<fold_away::FoldAway>,
     /// When the streaming answer last grew: its new words fade in by the
@@ -581,6 +589,7 @@ impl TranscriptView {
             input,
             rows,
             arrivals: HashMap::new(),
+            held_open: HashSet::new(),
             fold_away: None,
             streamed_at: None,
             landed_at: None,
@@ -615,7 +624,7 @@ impl TranscriptView {
             row_views: HashMap::new(),
         };
         view.register_scope(cx);
-        view.sync_texts(true, cx);
+        view.sync_texts(&TextChange::every(), cx);
         let owner = cx.entity_id();
         cx.on_release(move |view: &mut Self, cx| view.forget_namespace(owner, cx))
             .detach();
@@ -693,13 +702,7 @@ impl TranscriptView {
             || before.content_revision != after.content_revision
             || before.agents != after.agents
             || before.skills != after.skills;
-        let expanded_changed = self.input.expanded != input.expanded;
-        let disclosure_changed = expanded_changed || self.input.target != input.target;
-        // What the texts of a row are collected with besides the row.
-        let texts_changed = namespace_changed
-            || expanded_changed
-            || before.agents != after.agents
-            || before.skills != after.skills;
+        let disclosure_changed = self.input.expanded != input.expanded || self.input.target != input.target;
         let reading_changed = before.reading_size != after.reading_size;
         // The answer above the working row drops its actions row while the
         // turn runs: its height changes when the turn starts or ends.
@@ -718,7 +721,8 @@ impl TranscriptView {
         if namespace_changed {
             self.forget_namespace(cx.entity_id(), cx);
         }
-        self.input = input;
+        let before = std::mem::replace(&mut self.input, input);
+        self.held_open.retain(|fold| self.input.expanded.contains(fold));
         self.selection_source = selection_source;
         if namespace_changed {
             self.register_scope(cx);
@@ -793,7 +797,7 @@ impl TranscriptView {
             }
             self.document.set_scope(self.selection_scope(), cx);
             if content_changed || disclosure_changed || shape_changed {
-                self.sync_texts(texts_changed, cx);
+                self.sync_texts(&TextChange::between(&before, &self.input), cx);
             }
             if content_changed {
                 let rows = &self.rows;
@@ -1196,53 +1200,9 @@ impl TranscriptView {
         if let (Some(fold), Open::These(open)) = (&self.fold_away, &mut shape.open) {
             open.insert(DisclosureId::Turn(fold.prompt));
         }
+        shape.held_open = self.held_open.clone();
         shape.spent = self.used_steps.clone();
         shape
-    }
-
-    /// Project the rows of the pages they hold again, the view's own state
-    /// having changed.
-    fn reproject(&mut self, cx: &mut Context<Self>) {
-        self.project(self.rows.pages(), true, cx);
-    }
-
-    /// Project the rows of `pages` from the input and the view's own state;
-    /// `continues` whether they are more of the history drawn until now. The
-    /// rows that changed, when one of them is in view and none came or went.
-    fn project(&mut self, pages: Vec<Arc<[Block]>>, continues: bool, cx: &mut Context<Self>) -> Option<Vec<usize>> {
-        let before = self.rows.clone();
-        let mut delta = self.rows.reconcile(pages.clone(), &self.row_shape(), self.grid().size);
-        if let Some(fold) = continues.then(|| self.fold_over_view(&before)).flatten() {
-            let fold = DisclosureId::Turn(fold);
-            self.input.expanded.insert(fold.clone());
-            cx.emit(TranscriptEvent::HoldOpen(fold));
-            self.rows = before.clone();
-            delta = self.rows.reconcile(pages, &self.row_shape(), self.grid().size);
-        }
-        // Rows above the one a prompt jump sizes its room from move it.
-        let runway = self.runway.get();
-        if let Some(index) = before.get(runway.index).and_then(|row| self.rows.position(row.id())) {
-            self.runway.set(Runway { index, ..runway });
-        }
-        let in_view = delta.remeasure.iter().any(|&index| self.row_in_view(index));
-        self.scroll.reconcile(&delta, &before, &self.rows);
-        (in_view && delta.splices.is_empty()).then_some(delta.remeasure)
-    }
-
-    /// The turn an older page just brought the prompt of, when its fold
-    /// would shut over work in view.
-    fn fold_over_view(&self, before: &TranscriptRows) -> Option<BlockId> {
-        if before.oldest() == self.rows.oldest() {
-            return None;
-        }
-        let in_view = self.scroll.rows_in_view(before);
-        let read: HashSet<BlockId> = in_view.flat_map(|(_, row)| row.blocks()).map(|block| block.id).collect();
-        self.rows.rows().iter().find_map(|row| {
-            let prompt = row.fold()?.prompt;
-            let brought = before.position(&RowId::Block(prompt)).is_none();
-            let hides = || self.rows.folded_under(prompt).iter().any(|block| read.contains(block));
-            (brought && !self.input.expanded.contains(&DisclosureId::Turn(prompt)) && hides()).then_some(prompt)
-        })
     }
 
     /// A visual's page changed height: the list re-measures its row (off
@@ -1609,7 +1569,7 @@ impl Render for TranscriptView {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::time::Duration;
 
     #[gpui::test]
@@ -1749,7 +1709,7 @@ mod tests {
     use ferrite_core::SessionEvent;
 
     /// A transcript in a window, showing nothing yet.
-    fn linking_view<'a>(
+    pub(super) fn linking_view<'a>(
         namespace: &'static str,
         cx: &'a mut gpui::TestAppContext,
     ) -> (gpui::Entity<super::TranscriptView>, &'a mut gpui::VisualTestContext) {
@@ -1810,11 +1770,11 @@ mod tests {
         })
     }
 
-    fn say(transcript: &mut Transcript, text: &str) {
+    pub(super) fn say(transcript: &mut Transcript, text: &str) {
         transcript.apply(Input::Event(SessionEvent::TextDelta { text: text.into() }));
     }
 
-    fn read(transcript: &mut Transcript, call: &str, path: &str) {
+    pub(super) fn read(transcript: &mut Transcript, call: &str, path: &str) {
         transcript.apply(Input::Event(SessionEvent::ToolStarted {
             id: call.into(),
             name: "Read".into(),
@@ -2052,7 +2012,7 @@ mod tests {
         assert!(drawn(cx).len() > 1, "the turn's end reaches the other answers");
     }
 
-    fn finish(transcript: &mut Transcript) {
+    pub(super) fn finish(transcript: &mut Transcript) {
         transcript.apply(Input::Event(SessionEvent::TurnEnded {
             outcome: ferrite_core::TurnOutcome::Completed,
             cost_usd: None,
@@ -2064,131 +2024,5 @@ mod tests {
             output_tokens: None,
             account: None,
         });
-    }
-
-    /// Show `pages` of older history over the newest, and say whether more
-    /// stands over them.
-    fn show_pages(
-        view: &gpui::Entity<super::TranscriptView>,
-        pages: &[std::sync::Arc<[super::Block]>],
-        more: bool,
-        cx: &mut gpui::VisualTestContext,
-    ) {
-        view.update(cx, |view, cx| {
-            let (revision, _) = view.input.presentation.content_revision;
-            let presentation = super::TranscriptPresentation {
-                content_revision: (revision + 1, 0),
-                earlier: more.then_some(super::Earlier { copyable: true }),
-                ..view.input.presentation.clone()
-            };
-            let body = super::TranscriptBody {
-                pages: pages.to_vec(),
-                preview: view.input.preview.clone(),
-                expanded: view.input.expanded.clone(),
-                target: None,
-            };
-            view.reconcile(presentation, || body, crate::select::TranscriptText::default(), cx);
-        });
-    }
-
-    fn wheel_up(by: f32, cx: &mut gpui::VisualTestContext) {
-        cx.simulate_event(gpui::ScrollWheelEvent {
-            position: gpui::point(gpui::px(400.), gpui::px(300.)),
-            delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(by))),
-            ..Default::default()
-        });
-    }
-
-    /// Older pages come above, at rest or between a wheel event and its
-    /// frame: what the reader sees moves by the wheel and no more. The page's
-    /// edge may fall between turns, inside a group of calls, inside an
-    /// answer or inside a settled turn, and the reader may be at the very
-    /// top, on the row that says there is more.
-    #[gpui::test]
-    fn a_page_added_above_leaves_what_is_read_where_it_is(cx: &mut gpui::TestAppContext) {
-        let history = |edge: &str| {
-            let mut transcript = Transcript::default();
-            for turn in 0..36 {
-                transcript.apply(Input::Prompt(format!("Step {turn}")));
-                match edge {
-                    "turns" => say(&mut transcript, "Done.\n\nAs asked."),
-                    "group" => {
-                        for call in 0..8 {
-                            read(&mut transcript, &format!("read-{turn}-{call}"), "src/nav.rs");
-                        }
-                        say(&mut transcript, "Read.\n\n");
-                    }
-                    "answer" => {
-                        for point in 0..8 {
-                            say(&mut transcript, &format!("## Point {point}\n\nAbout it.\n\n"));
-                        }
-                    }
-                    _ => {
-                        for step in 0..8 {
-                            say(&mut transcript, &format!("Now step {step}.\n\n"));
-                            read(&mut transcript, &format!("read-{turn}-{step}"), "src/nav.rs");
-                        }
-                        say(&mut transcript, "Done.");
-                    }
-                }
-                finish(&mut transcript);
-            }
-            transcript.blocks().to_vec()
-        };
-        for edge in ["turns", "group", "answer", "settled turn"] {
-            for at_top in [false, true] {
-                for (wheel, added_first) in [(0., false), (37., false), (37., true), (420., false), (420., true)] {
-                    let case = format!("edge in {edge}, at top {at_top}, wheel {wheel}, added first {added_first}");
-                    let (view, cx) = linking_view("paged-transcript", cx);
-                    let blocks = history(edge);
-                    // Off the turns' own length, so an edge falls inside one.
-                    let turn = blocks.len() / 36;
-                    let page = if edge == "turns" { turn * 12 } else { turn * 11 + 5 };
-                    let mut pages: Vec<std::sync::Arc<[super::Block]>> = blocks.rchunks(page).map(Into::into).collect();
-                    pages.reverse();
-                    let newest = pages.len() - 1;
-                    show_pages(&view, &pages[newest..], true, cx);
-                    cx.run_until_parked();
-                    view.update(cx, |view, cx| {
-                        view.scroll_to(super::ScrollTarget::Top, cx);
-                        if !at_top {
-                            view.scroll.list_state().scroll_by(gpui::px(90.));
-                        }
-                    });
-                    cx.run_until_parked();
-                    for from in (0..newest).rev() {
-                        // The end of the row a third of the way down, which
-                        // more of that row coming above does not move.
-                        let (eye, end) = view.read_with(cx, |view, _| {
-                            let rows = view.scroll.rows_in_view(&view.rows);
-                            let mut rows = rows.filter_map(|(bounds, row)| Some((row.blocks().last()?.id, bounds.bottom())));
-                            rows.find(|(_, end)| *end > gpui::px(200.)).expect("a content row in view")
-                        });
-                        let now = |cx: &mut gpui::VisualTestContext| {
-                            view.read_with(cx, |view, _| {
-                                let at = super::reply::row_of(&view.rows, eye)?;
-                                Some(view.scroll.list_state().bounds_for_item(at)?.bottom())
-                            })
-                        };
-                        let mut expected = end;
-                        if !added_first && wheel > 0. {
-                            wheel_up(wheel, cx);
-                            expected = now(cx).expect("the row, wheeled");
-                        }
-                        show_pages(&view, &pages[from..], from > 0, cx);
-                        if added_first && wheel > 0. {
-                            wheel_up(wheel, cx);
-                            expected += gpui::px(wheel);
-                        }
-                        cx.run_until_parked();
-                        let Some(stands) = now(cx) else {
-                            assert!(expected > gpui::px(800.), "{case}: the row left the view");
-                            continue;
-                        };
-                        assert!((stands - expected).abs() < gpui::px(0.01), "{case}, page {from}: {expected} to {stands}");
-                    }
-                }
-            }
-        }
     }
 }

@@ -14,12 +14,12 @@ use std::{
 use ferrite_core::transcript::{Block, BlockId, Body};
 use gpui::SharedString;
 
-use super::pages::{self, Page};
-use super::runs::{stand, stands_otherwise};
+use super::project::Projected;
 use super::splice::RowDelta;
-use super::stretch::{seams, working_agent_above, Assembly, Facts, LastTurn, Live, Loose, ShapeChange, Stretch};
+use super::stretch::Live;
 use super::turns::Fold;
 use super::{ParentLink, TranscriptTail, Unread};
+use crate::file_links::Linked;
 use crate::pane::{AgentFaces, DisclosureId, TurnHeading, WorkingTail};
 
 /// A stable semantic-row identity.
@@ -191,6 +191,10 @@ pub(crate) struct RowShape {
     /// starting line.
     pub live: Option<WorkingTail>,
     pub open: Open,
+    /// The folds in `open` that opened by themselves, over work being read as
+    /// their turn's prompt came: the work keeps the spacing it had without
+    /// one.
+    pub held_open: HashSet<DisclosureId>,
     /// The messages on their way to the agent, oldest first: under the
     /// running turn that is to take them, over a line that says an agent is
     /// starting.
@@ -253,7 +257,7 @@ pub(crate) struct TranscriptRow {
     pub(super) source: Option<Rc<str>>,
     /// An answer's `source` with its path targets made links
     /// (`file_links::link_targets`).
-    pub(super) linked: Option<SharedString>,
+    pub(super) linked: Option<Linked>,
     /// When the turn an answer ends finished, when core observed it.
     pub(super) finished: Option<String>,
     pub(super) kind: RowKind,
@@ -278,7 +282,7 @@ pub(crate) enum Held {
 }
 
 impl TranscriptRow {
-    pub(super) fn new(id: RowId, blocks: Vec<Block>, kind: RowKind) -> Self {
+    pub(super) fn new(id: RowId, blocks: impl Into<Rc<[Block]>>, kind: RowKind) -> Self {
         Self {
             id,
             blocks: blocks.into(),
@@ -296,7 +300,7 @@ impl TranscriptRow {
     pub(super) fn added(id: RowId, kind: RowKind, held: Held) -> Self {
         Self {
             held: Some(held),
-            ..Self::new(id, Vec::new(), kind)
+            ..Self::new(id, [], kind)
         }
     }
 
@@ -321,7 +325,7 @@ impl TranscriptRow {
 
     /// The answer's source as its row draws it and copy reads it.
     pub(crate) fn linked(&self) -> Option<&SharedString> {
-        self.linked.as_ref()
+        self.linked.as_ref().map(|linked| &linked.text)
     }
 
     /// The time among an answer's actions (`7:31 pm`).
@@ -357,18 +361,6 @@ pub(crate) struct TranscriptRows {
     /// The indices of the visual rows, for the per-layout reach pass.
     visuals: Rc<[usize]>,
     pub(super) projected: Rc<Projected>,
-}
-
-/// What the rows were projected from, and the stretches of it they came in,
-/// top down (`pages`).
-#[derive(Debug, Default)]
-pub(super) struct Projected {
-    pages: Vec<Page>,
-    shape: RowShape,
-    reading: f32,
-    pub(super) stretches: Vec<Rc<Stretch>>,
-    /// The running turn's prompt, when it is held.
-    running: Option<BlockId>,
 }
 
 impl TranscriptRows {
@@ -413,6 +405,12 @@ impl TranscriptRows {
         self.projected.pages.iter().flat_map(|page| page.blocks.iter())
     }
 
+    /// The Blocks of every page but the newest.
+    pub(crate) fn older_blocks(&self) -> impl Iterator<Item = &Block> {
+        let older = self.projected.pages.split_last().map_or(&[][..], |(_, older)| older);
+        older.iter().flat_map(|page| page.blocks.iter())
+    }
+
     pub(crate) fn oldest(&self) -> Option<BlockId> {
         self.blocks().next().map(|block| block.id)
     }
@@ -437,17 +435,16 @@ impl TranscriptRows {
         self.projected.stretches.last()?.live.as_ref()
     }
 
-    /// The Blocks the fold under `prompt` hides while shut.
-    pub(crate) fn folded_under(&self, prompt: BlockId) -> &[BlockId] {
-        let mut folds = self.projected.stretches.iter().flat_map(|stretch| &stretch.folds);
-        folds.find(|fold| fold.prompt == prompt).map_or(&[], |fold| &fold.hidden)
+    /// Every fold, top down, with the Blocks it hides while shut.
+    pub(crate) fn folds(&self) -> impl Iterator<Item = &Fold> {
+        self.projected.stretches.iter().flat_map(|stretch| &stretch.folds)
     }
 
     /// The disclosure that hides each block while shut: its turn's fold, or
     /// the running turn's live row. What a find opens to show a hit in it.
     pub(crate) fn hidden_by(&self) -> HashMap<BlockId, DisclosureId> {
-        let folds = self.projected.stretches.iter().flat_map(|stretch| &stretch.folds);
-        let mut hidden: HashMap<BlockId, DisclosureId> = folds
+        let mut hidden: HashMap<BlockId, DisclosureId> = self
+            .folds()
             .flat_map(|fold| fold.hidden.iter().map(|block| (*block, DisclosureId::Turn(fold.prompt))))
             .collect();
         if let Some(Live { work, anchor: Some(anchor) }) = self.live() {
@@ -464,84 +461,11 @@ impl TranscriptRows {
     /// rows whose content changed are named in their final indices for lazy
     /// height invalidation.
     pub(crate) fn reconcile(&mut self, pages: impl Pages, shape: &RowShape, reading: f32) -> RowDelta {
-        let before = self.projected.clone();
-        let mut pages = pages.into_pages();
-        if let Some(newest) = pages.last_mut().filter(|newest| newest.iter().any(|block| stands_otherwise(block, shape))) {
-            Arc::make_mut(newest).iter_mut().for_each(|block| stand(block, shape));
-        }
-        let pages = Page::read(pages, &before.pages);
-        let newest = pages.last().map(|page| page.blocks.clone()).unwrap_or_default();
-        let sources = pages::stretches(&pages, shape);
-
-        // The last stretch is always projected: what streams is there.
-        let (_, settled) = sources.split_last().expect("there is always a stretch");
-        let mut kept: Vec<Option<Rc<Stretch>>> = settled
-            .iter()
-            .map(|source| before.stretches.iter().find(|old| old.source == *source).cloned())
-            .chain([None])
-            .collect();
-        let facts: Vec<Facts> = sources
-            .iter()
-            .zip(&kept)
-            .map(|(source, old)| old.as_ref().map_or_else(|| Facts::of(source), |old| old.facts.clone()))
-            .collect();
-        let running = shape.working.as_ref().and_then(|_| {
-            match facts.iter().rev().find_map(|facts| facts.turn)? {
-                LastTurn::Open(prompt) => Some(prompt),
-                LastTurn::Ended => None,
-            }
-        });
-        let seams = seams(&facts, shape, running);
-
-        // Kept: the same Blocks, between the same neighbours, under a shape
-        // that differs in nothing they hold.
-        let change = ShapeChange::between(&before.shape, shape);
-        for ((old, seam), facts) in kept.iter_mut().zip(&seams).zip(&facts) {
-            let stands = |old: &Rc<Stretch>| {
-                before.reading == reading
-                    && old.seam.stands_for(seam, facts)
-                    && !change.reaches(&old.source)
-            };
-            *old = old.take().filter(stands);
-        }
-        let mut loose = Loose::default();
-        for old in &before.stretches {
-            if !kept.iter().flatten().any(|kept| Rc::ptr_eq(kept, old)) {
-                loose.add(&old.rows, Some(&old.context));
-            }
-        }
-        let heads = |row: &&Rc<TranscriptRow>| matches!(row.kind, RowKind::Boundary | RowKind::Parent | RowKind::Working);
-        loose.add(self.rows.iter().take_while(heads), None);
-        loose.add(self.rows.iter().rev().take_while(|row| row.kind.trails()), None);
-
-        let mut rows = Assembly { rows: Vec::new(), shape, reading, loose: &loose };
-        rows.head(running);
-        let mut visuals = Vec::new();
-        let mut stretches: Vec<Rc<Stretch>> = Vec::with_capacity(sources.len());
-        for (((source, mut seam), facts), kept) in sources.into_iter().zip(seams).zip(facts).zip(kept) {
-            if seam.last && !matches!(facts.turn, Some(LastTurn::Open(_))) {
-                seam.agent_above = working_agent_above(&stretches);
-            }
-            let mut stretch = kept.unwrap_or_else(|| {
-                Rc::new(Stretch::project(source, seam, facts, shape, reading, &newest, &loose))
-            });
-            visuals.extend(stretch.visuals.iter().map(|at| rows.rows.len() + at));
-            rows.stretch(&mut stretch);
-            stretches.push(stretch);
-        }
-        rows.tail(stretches.last().map_or(&[], |last| last.live_blocks()));
-
-        let next = rows.rows;
+        let (projected, next) = self.projected.again(pages.into_pages(), shape, reading, &self.rows);
         let delta = RowDelta::between(&self.rows, &next);
+        self.visuals = (0..next.len()).filter(|at| next[*at].kind == RowKind::Visual).collect();
         self.rows = next.into();
-        self.visuals = visuals.into();
-        self.projected = Rc::new(Projected {
-            pages,
-            shape: shape.clone(),
-            reading,
-            stretches,
-            running,
-        });
+        self.projected = Rc::new(projected);
         delta
     }
 }

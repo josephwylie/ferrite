@@ -3739,9 +3739,10 @@ pub fn final_answer(blocks: &[Block]) -> Option<Range<usize>> {
 /// back from it across its sections and what it reads across, up to the
 /// first block that is neither (a call that draws a row, a prompt, a page,
 /// a notice).
-pub fn answer_run(blocks: &[Block], last: usize) -> Range<usize> {
+pub fn answer_run(blocks: &[impl std::borrow::Borrow<Block>], last: usize) -> Range<usize> {
     let start = blocks[..last]
         .iter()
+        .map(|block| block.borrow())
         .rposition(|block| block.markdown.is_none() && !answer_reads_across(block))
         .map_or(0, |at| at + 1);
     start..last + 1

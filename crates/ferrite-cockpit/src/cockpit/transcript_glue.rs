@@ -527,23 +527,6 @@ pub(super) enum Reader {
     List(ListState),
 }
 
-/// Move `list` up by `height`, or by as much of it as is measured: a row never
-/// laid out counts as no height, and `scroll_by` would pass over any number.
-fn page_up(list: &ListState, height: Pixels) {
-    let mut top = list.logical_scroll_top();
-    let mut left = height - top.offset_in_item;
-    while left > px(0.) && top.item_ix > 0 {
-        let above = ListOffset { item_ix: top.item_ix - 1, offset_in_item: px(0.) };
-        list.scroll_to(above);
-        let Some(row) = list.bounds_for_item(above.item_ix) else {
-            break;
-        };
-        top = above;
-        left -= row.size.height;
-    }
-    list.scroll_to(ListOffset { offset_in_item: (-left).max(px(0.)), ..top });
-}
-
 impl CockpitView {
     /// Compare a visible Subject's key every root render, and only then copy
     /// its bounded blocks and timings into its retained entity — with its
@@ -793,7 +776,7 @@ impl CockpitView {
                 return match page {
                     Page::Top => list.scroll_to(ListOffset::default()),
                     Page::Bottom => list.scroll_to_end(),
-                    Page::Up => page_up(list, height),
+                    Page::Up => list.scroll_by(-height),
                     Page::Down => list.scroll_by(height),
                 };
             }
@@ -871,7 +854,7 @@ impl CockpitView {
                 cx.notify();
             }
             ferrite_pane::transcript::TranscriptEvent::HoldOpen(fold) => {
-                self.panes[index].update(cx, |pane, _| pane.toggle_tool(fold));
+                self.panes[index].update(cx, |pane, _| pane.open_tool(fold));
                 cx.notify();
             }
             ferrite_pane::transcript::TranscriptEvent::OpenReader { path, line } => {
@@ -966,54 +949,42 @@ impl CockpitView {
         }
     }
 
-    /// Transcript membership changes only through the pump. Prune stale
-    /// expanded call ids here once per changed Thread, never per frame.
+    /// Transcript membership changes only through the pump. Forget the
+    /// disclosures nothing names any more here, once per changed Thread,
+    /// never per frame.
     pub(super) fn prune_tool_disclosures(&mut self, thread: ThreadKey, cx: &mut gpui::App) {
         let Some(index) = self.pane_for(thread) else {
             return;
         };
-        let mut valid: std::collections::HashSet<_> = self
-            .cockpit
-            .read(cx)
-            .thread(thread)
-            .into_iter()
-            .flat_map(|open| open.queue())
-            .map(|item| item.id.as_str().into())
-            .chain(self.sends.landing(thread).into_iter().map(|landing| landing.id))
-            .map(pane::DisclosureId::Unread)
-            .collect();
+        let pane = self.panes[index].read(cx);
+        let mut gone = pane.held_tools();
+        if gone.is_empty() {
+            return;
+        }
+        let open = self.cockpit.read(cx).thread(thread);
+        let subject = open.and_then(|open| open.activity().subject(&pane.selected));
+        let newest = subject.into_iter().flat_map(|subject| subject.transcript().blocks());
+        // The transcript can hold older pages, which core does not.
+        let older = pane.transcript().into_iter().flat_map(|transcript| transcript.read(cx).older_blocks());
         let mut read = Vec::new();
-        if let Some(transcript) = self
-            .cockpit
-            .read(cx)
-            .thread(thread)
-            .and_then(|open| open.activity().subject(&self.panes[index].read(cx).selected))
-            .map(|subject| subject.transcript())
-        {
-            for block in transcript.blocks() {
-                match &block.body {
-                    ferrite_core::transcript::Body::Tool(tool) => {
-                        valid.insert(pane::DisclosureId::Tool(tool.call.clone()));
-                        valid.insert(pane::DisclosureId::Group(tool.call.clone()));
-                    }
-                    ferrite_core::transcript::Body::Thinking(_) => {
-                        valid.insert(pane::DisclosureId::Reasoning(block.id));
-                        valid.insert(pane::DisclosureId::Live(block.id));
-                    }
-                    // A turn's fold, or a steer's, by its prompt. A steer
-                    // stays inside its turn, whose card spans all of it.
-                    ferrite_core::transcript::Body::Prompt(_) => {
-                        valid.insert(pane::DisclosureId::Turn(block.id));
-                        valid.insert(pane::DisclosureId::Prompt(block.id));
-                        if let Some(id) = &block.prompt_id {
-                            read.push((id.as_str().into(), block.id));
-                        }
-                    }
-                    _ => {}
+        for block in newest.chain(older) {
+            if gone.is_empty() {
+                break;
+            }
+            gone.retain(|id| !id.named_by(block));
+            if let Some(id) = &block.prompt_id {
+                let id: std::rc::Rc<str> = id.as_str().into();
+                if gone.contains(&pane::DisclosureId::Unread(id.clone())) {
+                    read.push((id, block.id));
                 }
             }
         }
-        self.panes[index].update(cx, |pane, _| pane.prune_tools(&valid, read));
+        let queued = open.into_iter().flat_map(|open| open.queue()).map(|item| item.id.as_str().into());
+        let landing = self.sends.landing(thread).into_iter().map(|landing| landing.id);
+        for waiting in queued.chain(landing).map(pane::DisclosureId::Unread) {
+            gone.retain(|id| *id != waiting);
+        }
+        self.panes[index].update(cx, |pane, _| pane.prune_tools(&gone, read));
     }
 
     /// The Panes on screen, as indices into the mirror — the roster's

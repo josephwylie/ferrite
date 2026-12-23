@@ -201,6 +201,18 @@ pub enum DisclosureId {
     /// The clamp of a long message not read yet, by its id in the queue.
     Unread(std::rc::Rc<str>),
 }
+impl DisclosureId {
+    /// Whether it is named by `block`, and so is gone once `block` is.
+    pub fn named_by(&self, block: &Block) -> bool {
+        match (self, &block.body) {
+            (Self::Tool(call) | Self::Group(call), Body::Tool(tool)) => *call == tool.call,
+            (Self::Reasoning(id) | Self::Live(id), Body::Thinking(_))
+            | (Self::Turn(id) | Self::Prompt(id), Body::Prompt(_)) => *id == block.id,
+            _ => false,
+        }
+    }
+}
+
 impl From<&str> for DisclosureId {
     fn from(call: &str) -> Self {
         Self::Tool(call.to_owned())
@@ -513,6 +525,13 @@ impl PaneView {
         self.disclosure_revision = self.disclosure_revision.wrapping_add(1);
     }
 
+    /// Open `call`, or leave it open.
+    pub fn open_tool(&mut self, call: &DisclosureId) {
+        if self.disclosure.expanded.insert(call.clone()) {
+            self.disclosure_revision = self.disclosure_revision.wrapping_add(1);
+        }
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn tool_state(&self, call: impl Into<DisclosureId>) -> DisclosureState {
         if self.disclosure.expanded.contains(&call.into()) {
@@ -572,26 +591,26 @@ impl PaneView {
         self.disclosure.target.as_ref()
     }
 
-    /// Forget every disclosure but `calls`. A message opened while it was
-    /// unread stays open as the prompt it became, which `read` names.
-    pub fn prune_tools(&mut self, calls: &HashSet<DisclosureId>, read: Vec<(std::rc::Rc<str>, BlockId)>) {
-        let expanded = self.disclosure.expanded.clone();
-        let target = self.disclosure.target.clone();
+    /// The disclosures held, open or targeted.
+    pub fn held_tools(&self) -> Vec<DisclosureId> {
+        self.disclosure.expanded.iter().chain(&self.disclosure.target).cloned().collect()
+    }
+
+    /// Forget the disclosures `gone`. A message opened while it was unread
+    /// stays open as the prompt it became, which `read` names.
+    pub fn prune_tools(&mut self, gone: &[DisclosureId], read: Vec<(std::rc::Rc<str>, BlockId)>) {
+        let ToolDisclosure { expanded, target, .. } = &mut self.disclosure;
+        let mut changed = false;
         for (unread, prompt) in read {
-            if self.disclosure.expanded.remove(&DisclosureId::Unread(unread)) {
-                self.disclosure.expanded.insert(DisclosureId::Prompt(prompt));
+            if expanded.remove(&DisclosureId::Unread(unread)) {
+                changed |= expanded.insert(DisclosureId::Prompt(prompt));
             }
         }
-        self.disclosure.expanded.retain(|call| calls.contains(call));
-        if self
-            .disclosure
-            .target
-            .as_ref()
-            .is_some_and(|call| !calls.contains(call))
-        {
-            self.disclosure.target = None;
+        for id in gone {
+            changed |= expanded.remove(id);
         }
-        if self.disclosure.expanded != expanded || self.disclosure.target != target {
+        changed |= target.take_if(|target| gone.contains(target)).is_some();
+        if changed {
             self.disclosure_revision = self.disclosure_revision.wrapping_add(1);
         }
     }

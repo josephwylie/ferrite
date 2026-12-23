@@ -1,13 +1,15 @@
 //! The texts of the rows, which copy and find read laid out or not.
 
 use std::cell::{Ref, RefCell};
+use std::collections::HashSet;
+use std::ops::Range;
 use std::rc::Rc;
 
 use ferrite_core::transcript::Body;
 use gpui::Context;
 
 use super::rows::{RowKind, TranscriptRow};
-use super::TranscriptView;
+use super::{TranscriptInput, TranscriptView};
 use crate::pane::{self, DisclosureId, DisclosureState};
 use crate::select::{RunText, TextRuns};
 
@@ -34,6 +36,47 @@ impl Texts {
     }
 }
 
+/// What changed of what a row's texts are collected with besides the row.
+#[derive(Default)]
+pub(super) struct TextChange {
+    /// Every text is named anew.
+    every: bool,
+    /// The commands a sent prompt's `/name` is read against.
+    skills: bool,
+    disclosures: HashSet<DisclosureId>,
+    /// The calls whose agent stands otherwise.
+    agents: HashSet<String>,
+}
+
+impl TextChange {
+    pub(super) fn every() -> Self {
+        Self { every: true, ..Self::default() }
+    }
+
+    pub(super) fn between(before: &TranscriptInput, after: &TranscriptInput) -> Self {
+        let (was, is) = (&before.presentation, &after.presentation);
+        Self {
+            every: was.namespace != is.namespace,
+            skills: was.skills != is.skills,
+            disclosures: before.expanded.symmetric_difference(&after.expanded).cloned().collect(),
+            agents: was.agents.differ(&is.agents).map(str::to_owned).collect(),
+        }
+    }
+
+    fn reaches(&self, row: &TranscriptRow) -> bool {
+        if self.every || (self.skills && row.kind() == RowKind::Prompt) {
+            return true;
+        }
+        let disclosed = row.blocks().iter().any(|block| self.disclosures.iter().any(|id| id.named_by(block)));
+        disclosed
+            || !self.agents.is_empty()
+                && row
+                    .blocks()
+                    .iter()
+                    .any(|block| matches!(&block.body, Body::Tool(tool) if self.agents.contains(tool.call.as_str())))
+    }
+}
+
 impl TranscriptView {
     pub(super) fn text_runs(&self) -> TextRuns {
         TextRuns::new(self.input.presentation.namespace.clone(), self.rich.clone())
@@ -41,27 +84,53 @@ impl TranscriptView {
             .with_find(self.find_marks())
     }
 
-    /// Collect the texts of the rows that changed, or of `every` row when
-    /// what changed is what they read besides themselves, and give copy
-    /// theirs.
+    /// Collect the texts of the rows that changed, and of those that read
+    /// `change`, and give copy theirs.
     /// This runs outside a draw, including while the window is occluded.
     /// Never construct elements here: GPUI's fallback element arena retains
     /// them indefinitely. Only plain text wrappers may be made and dropped.
-    pub(super) fn sync_texts(&mut self, every: bool, cx: &mut Context<Self>) {
-        let selection = self.text_runs();
+    pub(super) fn sync_texts(&mut self, change: &TextChange, cx: &mut Context<Self>) {
         let rows = self.rows.rows();
-        let mut held = self.texts.0.borrow_mut();
-        let same = |(held, row): &(&RowTexts, &Rc<TranscriptRow>)| !every && Rc::ptr_eq(&held.row, row);
+        let held = self.texts.rows();
+        let same = |(held, row): &(&RowTexts, &Rc<TranscriptRow>)| Rc::ptr_eq(&held.row, row);
         let start = held.iter().zip(rows).take_while(same).count();
         let end = held[start..].iter().rev().zip(rows[start..].iter().rev()).take_while(same).count();
         let (old, new) = (start..held.len() - end, start..rows.len() - end);
-        let count = |rows: &[RowTexts]| rows.iter().map(|row| row.members).sum::<usize>();
-        let from = count(&held[..start]);
-        let replaced = from..from + count(&held[old.clone()]);
+        let named = |(held, row): (&RowTexts, &Rc<TranscriptRow>)| held.row.id() == row.id();
+        let in_place = old.len() == new.len() && held[old.clone()].iter().zip(&rows[new.clone()]).all(named);
+        // Rows that came and went may hand a text on to one another, so they
+        // are replaced together.
+        let replaced = if in_place { new.start..new.start } else { new.clone() };
+        let reads = |at: usize| {
+            let changed = in_place && new.contains(&at) && !Rc::ptr_eq(&held[at].row, &rows[at]);
+            changed || (!replaced.contains(&at) && change.reaches(&rows[at]))
+        };
+        let stale: Vec<usize> = (0..rows.len()).filter(|&at| reads(at)).collect();
+        drop(held);
+        if !in_place {
+            self.collect_texts(old, new, cx);
+        }
+        for run in stale.chunk_by(|a, b| a + 1 == *b) {
+            let run = run[0]..run[0] + run.len();
+            self.collect_texts(run.clone(), run, cx);
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        self.selection_source.register(self.input.presentation.thread, &self.texts);
+        if let Some(find) = self.find.as_mut() {
+            find.stale = true;
+            self.refind(cx);
+        }
+    }
+
+    /// Put the texts of the rows at `new` in place of those held at `old`.
+    fn collect_texts(&self, old: Range<usize>, new: Range<usize>, cx: &mut Context<Self>) {
+        let selection = self.text_runs();
         let mut members = Vec::new();
-        let changed: Vec<RowTexts> = rows[new]
+        let texts: Vec<RowTexts> = self.rows.rows()[new]
             .iter()
             .map(|row| {
+                #[cfg(test)]
+                COLLECTED.with(|collected| collected.set(collected.get() + 1));
                 let (copied, texts) = selection.capture_members(|| {
                     selection.begin_row();
                     self.collect_row_text(row, &selection, false);
@@ -75,15 +144,13 @@ impl TranscriptView {
                 texts
             })
             .collect();
-        held.splice(old, changed);
+        let mut held = self.texts.0.borrow_mut();
+        let count = |rows: &[RowTexts]| rows.iter().map(|row| row.members).sum::<usize>();
+        let from = count(&held[..old.start]);
+        let replaced = from..from + count(&held[old.clone()]);
+        held.splice(old, texts);
         drop(held);
-        #[cfg(any(test, feature = "test-support"))]
-        self.selection_source.register(self.input.presentation.thread, &self.texts);
         self.document.splice_members(replaced, members, cx);
-        if let Some(find) = self.find.as_mut() {
-            find.stale = true;
-            self.refind(cx);
-        }
     }
 
     /// One row's copy fragments, as it draws them; `open`, as it would with
@@ -160,4 +227,15 @@ impl TranscriptView {
         }
         assert_eq!(logical.len(), self.rows.len());
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    static COLLECTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many rows' texts have been collected on this thread.
+#[cfg(test)]
+pub(super) fn collected() -> usize {
+    COLLECTED.with(std::cell::Cell::get)
 }
