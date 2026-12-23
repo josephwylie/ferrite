@@ -2104,6 +2104,52 @@ mod tests {
         assert!(view.read_with(cx, |view, _| view.is_following_tail()), "its work is followed");
     }
 
+    /// The agent takes back something it said, which makes the history anew
+    /// and draws every answer afresh, a long one some frames after its row.
+    /// A reader who had scrolled up stays at what they were reading.
+    #[gpui::test]
+    fn a_reader_stays_put_when_the_history_is_made_anew(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = linking_view("reader-1", cx);
+        cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(700.)));
+        let mut transcript = Transcript::default();
+        for answer in 0..3 {
+            transcript.apply(Input::Prompt(format!("question {answer}")));
+            for line in 0..100 {
+                say(&mut transcript, &format!("Paragraph {line} about tides, harbours and ropes, which pads it out.\n\n"));
+            }
+        }
+        show(&view, &transcript, 1, None, cx);
+        settle(cx);
+        let scroll = view.read_with(cx, |view, _| view.scroll.clone());
+        cx.simulate_event(gpui::ScrollWheelEvent {
+            position: scroll.bounds().center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(900.))),
+            ..Default::default()
+        });
+        settle(cx);
+        assert!(!scroll.is_following_tail(), "the premise: scrolled up");
+        let reading = scroll.list_state().logical_scroll_top();
+
+        view.update(cx, |view, cx| {
+            let presentation = super::TranscriptPresentation {
+                namespace: "reader-2".into(),
+                ..view.input.presentation.clone()
+            };
+            let body = super::TranscriptBody {
+                blocks: transcript.blocks().to_vec(),
+                preview: view.input.body.preview.clone(),
+                expanded: Default::default(),
+                target: None,
+            };
+            view.reconcile(presentation, || body, crate::select::TranscriptText::default(), cx);
+        });
+        settle(cx);
+        assert!(!scroll.is_following_tail(), "not taken to the end");
+        let now = scroll.list_state().logical_scroll_top();
+        assert_eq!(now.item_ix, reading.item_ix);
+        assert!((now.offset_in_item - reading.offset_in_item).abs() < gpui::px(1.), "{reading:?} -> {now:?}");
+    }
+
     /// A turn's end folds its work away: the call on screen stays, shutting
     /// under the new `Worked for` (which rises in) over `motion::FOLD_AWAY`;
     /// then its row goes and nothing asks for frames.
