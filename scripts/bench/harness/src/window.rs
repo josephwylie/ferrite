@@ -223,6 +223,16 @@ impl Window {
             .any(|line| line.contains(words))
     }
 
+    /// Press `keys`, spelt as a key binding is.
+    pub fn press(&mut self, keys: &str) {
+        let keystroke = gpui::Keystroke::parse(keys).expect("a keystroke");
+        self.cx
+            .update_window(self.window, |_, window, cx| {
+                window.dispatch_keystroke(keystroke, cx);
+            })
+            .expect("the off-screen window stands");
+    }
+
     pub fn click(&mut self, selector: &str) -> bool {
         let Some(bounds) = self
             .cx

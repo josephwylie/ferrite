@@ -333,6 +333,100 @@ pub fn switch(kept: PathBuf, before: Before) -> Sample {
     sample
 }
 
+/// How soon after the last a key is typed.
+const TYPING_PACE: Duration = Duration::from_millis(120);
+
+/// Step `window` until `done` or a minute passes: how long that took, and
+/// the longest step.
+fn until(window: &mut Window, mut done: impl FnMut(&mut Window) -> bool) -> Option<(Duration, Duration)> {
+    let (started, mut longest) = (Instant::now(), Duration::ZERO);
+    while started.elapsed() < Duration::from_secs(60) {
+        longest = longest.max(window.step().busy());
+        if done(window) {
+            return Some((started.elapsed(), longest));
+        }
+        std::thread::sleep(Duration::from_micros(500));
+    }
+    None
+}
+
+pub fn search(kept: PathBuf) -> Sample {
+    let built = Built::load(&kept);
+    let log_bytes: u64 = built.threads.iter().map(|(_, _, bytes)| bytes).sum();
+    let (long, ..) = *built.threads.last().unwrap();
+    let store = fixture::scratch("search").join("threads");
+    fixture::copy_dir(&kept.join("threads"), &store);
+    let server = ServerProcess::start(&store);
+    let mut core = window::attach(&store);
+    let shown = core
+        .open(core.first_machine(), Provider::Claude, WorkspaceChoice::Main { checkout: fixture::checkout() })
+        .expect("open the shown Thread");
+    core.focus_thread(shown);
+    let mut other = window::attach(&store);
+    let mut window = Window::open(core);
+    window.run_for(Duration::from_millis(1_500));
+    let mut sample = Sample::default();
+    sample.set("server_before_ws_mb", server.working_set_mb("WorkingSet64"));
+    // What only the long Thread's middle says.
+    let words = fixture::marker(100).to_lowercase();
+    let lists = |window: &mut Window| !window.text("palette-section-messages").is_empty();
+
+    window.press(if cfg!(target_os = "macos") { "cmd-k" } else { "ctrl-k" });
+    window.run_for(Duration::from_millis(300));
+    window.press(&words[..1]);
+    window.press(&words[1..2]);
+    let Some((first, mut longest)) = until(&mut window, lists) else {
+        eprintln!("bench: the first search listed nothing");
+        sample.errors += 1;
+        return sample;
+    };
+    sample.set("first_answer_ms", ms(first));
+    sample.set("first_longest_step_ms", ms(longest));
+    window.shot("search-first");
+
+    // Each later key, as a window typing sees it and as another client's ask
+    // of the same words does.
+    let mut answers = Vec::new();
+    for at in 2..words.len() {
+        window.press(&words[at..=at]);
+        let typed = Instant::now();
+        while typed.elapsed() < TYPING_PACE {
+            longest = longest.max(window.step().busy());
+            std::thread::sleep(Duration::from_micros(500));
+        }
+        let asked = Instant::now();
+        let request = ferrite_core::search::Request::Find { query: words[..=at].into() };
+        let mut ask = other.search(other.first_machine(), request);
+        ferrite_core::doorbell::until("a search was never answered", || {
+            other.pump();
+            ask.answer().is_some_and(|answer| {
+                answer.expect("an answer");
+                true
+            })
+        });
+        answers.push(ms(asked.elapsed()));
+    }
+    sample.set("later_answer_ms", crate::median(&answers));
+    sample.set("later_worst_answer_ms", answers.iter().copied().fold(0., f64::max));
+    sample.set("typing_longest_step_ms", ms(longest));
+    window.shot("search-typed");
+    sample.set("server_after_ws_mb", server.working_set_mb("WorkingSet64"));
+
+    window.press("enter");
+    let landed = until(&mut window, |window| window.answer_shows(&fixture::marker(100)));
+    match landed {
+        Some((landed, longest)) => {
+            sample.set("jump_ms", ms(landed));
+            sample.set("jump_longest_step_ms", ms(longest));
+        }
+        None => sample.errors += 1,
+    }
+    window.run_for(Duration::from_millis(500));
+    window.shot("search-landed");
+    sample.work = format!("{} Threads, {log_bytes} bytes, {} keys, went to {words} in Thread {long}", built.threads.len(), words.len());
+    sample
+}
+
 /// When the Server first tells `witness` of `thread` as an open Thread: its
 /// log is read and replayed by then.
 fn first_open(witness: ferrite_core::link::Attached, thread: ferrite_core::ThreadId) -> Option<Instant> {

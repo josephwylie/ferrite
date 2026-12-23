@@ -189,6 +189,15 @@ const METRICS: &[Metric] = &[
         ],
     },
     Metric {
+        name: "search",
+        what: "words typed into the palette to the messages that say them, and the jump to one",
+        cases: &[Case {
+            name: "400mb",
+            what: "`switch child180mb`'s Thread and 200 parked ones, 400 MB of logs; the Server just started",
+            run: || scenarios::search(fixture::many_histories()),
+        }],
+    },
+    Metric {
         name: "provider-lines",
         what: "a provider CLI's line to the events its Session sends, on the reader thread",
         cases: &[

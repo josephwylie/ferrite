@@ -728,6 +728,21 @@ pub fn delegating_history() -> PathBuf {
     })
 }
 
+/// `delegating_history`'s Thread after 200 of 1.1 MB, all parked.
+pub fn many_histories() -> PathBuf {
+    kept("many-400mb", |dir| {
+        let plan = || Planned { log_bytes: 1_050_000, parked: true };
+        build_store(dir, solo_turn, &std::iter::repeat_with(plan).take(200).collect::<Vec<_>>());
+        let long = delegating_history();
+        let (thread, marker, bytes) = Built::load(&long).threads.remove(0);
+        let mut built = Built::load(dir);
+        let after = ThreadId::new(built.threads.iter().map(|(thread, ..)| thread.get()).max().unwrap() + 1);
+        copy_dir(&long.join("threads").join(thread.to_string()), &dir.join("threads").join(after.to_string()));
+        built.threads.push((after, marker, bytes));
+        built.save(dir);
+    })
+}
+
 /// `delegating_history`, its Thread open.
 pub fn open_delegating_history() -> PathBuf {
     kept("delegating-180mb-open", |dir| {
