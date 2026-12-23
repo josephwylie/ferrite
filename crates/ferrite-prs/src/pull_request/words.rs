@@ -52,14 +52,17 @@ struct Draft {
 }
 
 struct Field {
+    /// Around the line and its buttons: never focused itself.
+    card: FocusHandle,
     line: Entity<Composer>,
     /// Its buttons', in the order they are drawn.
     buttons: [FocusHandle; 3],
 }
 
 impl Field {
+    /// Whether the line or a button of it has the keyboard, and is drawn.
     fn has_keyboard(&self, window: &Window, cx: &App) -> bool {
-        self.line.focus_handle(cx).is_focused(window) || self.buttons.iter().any(|button| button.is_focused(window))
+        self.card.contains_focused(window, cx)
     }
 }
 
@@ -120,7 +123,7 @@ fn field(cx: &mut Context<PullRequestView>) -> Field {
         line
     });
     cx.observe(&line, |_, _, cx| cx.notify()).detach();
-    Field { line, buttons: std::array::from_fn(|_| cx.focus_handle()) }
+    Field { card: cx.focus_handle(), line, buttons: std::array::from_fn(|_| cx.focus_handle()) }
 }
 
 impl PullRequestView {
@@ -224,7 +227,8 @@ impl PullRequestView {
         .detach();
     }
 
-    /// Whether a field for words, or a button of one, has the keyboard.
+    /// Whether a field for words, or a button of one, has the keyboard. Not
+    /// once it is off the screen, when the keyboard is the window's to place.
     pub fn words_hold_keyboard(&self, window: &Window, cx: &App) -> bool {
         let mut fields = self.words.0.values().filter_map(|draft| draft.field.as_ref());
         fields.any(|field| field.has_keyboard(window, cx))
@@ -390,7 +394,8 @@ impl PullRequestView {
         };
         let (next, previous) = (step(1), step(walk.len() - 1));
         let refused = self.refused(target, &spot);
-        Some(
+        let card = div().track_focus(&field.card);
+        Some(card.child(
             div()
                 .debug_selector(move || selector.into())
                 .flex()
@@ -413,7 +418,7 @@ impl PullRequestView {
                 .child(ferrite_ui::field::hinted(line, hint, empty))
                 .children(refused)
                 .child(div().flex().justify_end().gap(px(S2)).children(buttons)),
-        )
+        ))
     }
 
     /// The field at `spot`: what the tests type in.

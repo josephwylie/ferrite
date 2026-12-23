@@ -698,6 +698,26 @@ fn a_reply_goes_to_its_thread(cx: &mut TestAppContext) {
     assert_eq!(words_at(&view, target, &spot, cx), None);
 }
 
+/// The field, or its button, goes off the screen with the keyboard: the
+/// prompt has it then, and the words are kept.
+#[gpui::test]
+fn the_keyboard_of_a_field_that_goes_is_the_prompts(cx: &mut TestAppContext) {
+    let (view, target, cx) = on_timeline("pr-words-gone", snapshot(WirePrState::Open), cx);
+    for (keys, typed) in [("", "a"), ("tab", "ab")] {
+        let line = cx.debug_bounds("pr-say").unwrap().origin + gpui::point(px(40.), px(18.));
+        cx.simulate_click(line, gpui::Modifiers::none());
+        cx.simulate_input("w");
+        cx.simulate_keystrokes(keys);
+        tick(cx);
+        click("pr-tab-Summary", cx);
+        cx.simulate_input(&typed[typed.len() - 1..]);
+        tick(cx);
+        assert_eq!(composer_text(&view, cx), typed);
+        click("pr-tab-Timeline", cx);
+    }
+    assert_eq!(words_at(&view, target, &Spot::Pr, cx).as_deref(), Some("ww"));
+}
+
 /// Refused words are back in the field over those typed since.
 #[gpui::test]
 fn refused_words_come_back_over_what_was_typed_since(cx: &mut TestAppContext) {
