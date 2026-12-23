@@ -145,7 +145,7 @@ impl Roster {
                 ran: known.ran,
             };
             activity.agents.insert(key.clone(), agent);
-            activity.show(known.rest, []);
+            activity.show(known.rest, Vec::new());
             let agent = activity.agents.get_mut(&key).expect("just met");
             agent.state.hidden = true;
         }
@@ -156,7 +156,7 @@ impl Page {
     /// The rows this page draws and how long their calls took: a function of
     /// the lines in it alone.
     pub(crate) fn rows(self) -> (Vec<Block>, HashMap<String, ToolTiming>) {
-        let (mut state, shown) = Activity::alone(self);
+        let Alone { mut state, shown, .. } = Activity::alone(self, Vec::new());
         while let Ok(answer) = state.highlights.try_recv() {
             state.transcript.apply(answer);
         }
@@ -167,6 +167,15 @@ impl Page {
         timings.retain(|call, _| calls.contains(call));
         (blocks, timings)
     }
+}
+
+/// A page folded by itself.
+pub(super) struct Alone {
+    pub state: SubjectState,
+    /// How many Blocks its own lines draw.
+    shown: usize,
+    /// Whether a line after it reaches back to before it.
+    back: bool,
 }
 
 /// How many rows a Subagent nobody reads may draw before they are cut away.
@@ -189,7 +198,7 @@ impl Activity {
         activity.paged = true;
         activity.said = newest.span.read.offset();
         roster.seat(&mut activity);
-        activity.show(newest, []);
+        activity.show(newest, Vec::new());
         activity.sequence = activity.unsaid();
         if let Some(live) = live {
             activity.take_up(live);
@@ -240,17 +249,15 @@ impl Activity {
 
     /// Live on from `page`, the newest of its Subject, and from `since`, the
     /// lines of it that this heard after that page was read. Whatever rows it
-    /// had go. How it stands it knows: it heard all of them.
-    pub(super) fn show(
-        &mut self,
-        mut page: Page,
-        since: impl IntoIterator<Item = Line>,
-    ) -> Option<crate::transcript::Update> {
+    /// had go. How it stands it knows: it heard all of them. Answers whether
+    /// one of `since` reaches back to a page before (`reaches_back`), and
+    /// `None` where it does not know the Subject.
+    pub(super) fn show(&mut self, page: Page, since: Vec<Line>) -> Option<bool> {
         let subject = self.resolve_subject(&page.subject);
         let limits = self.limits;
-        page.stretch.lines.extend(since);
-        let (page, _) = Self::alone(page);
-        Some(self.state_mut(&subject)?.adopt(page, limits))
+        let Alone { state, back, .. } = Self::alone(page, since);
+        self.state_mut(&subject)?.adopt(state, limits);
+        Some(back)
     }
 
     /// Whether the rows here of `effect`'s Subject may not be what it leaves:
@@ -357,9 +364,9 @@ impl Activity {
         }
     }
 
-    /// Fold `page` by itself, answering how many Blocks its own lines draw.
-    /// It is only as long as its reader made it, so nothing limits it here.
-    pub(super) fn alone(page: Page) -> (SubjectState, usize) {
+    /// Fold `page` by itself, then `since`, which came after it was read. It
+    /// is only as long as its reader made it, so nothing limits it here.
+    pub(super) fn alone(page: Page, since: Vec<Line>) -> Alone {
         let goes_on = page.goes_on();
         let mut alone = Self::placed(ActivityLimits::NONE);
         let Stretch {
@@ -396,11 +403,17 @@ impl Activity {
         for line in owed {
             alone.line(line);
         }
+        let mut back = false;
+        for line in since {
+            let effect = line.record.input().and_then(|input| alone.effect(input));
+            back |= effect.is_some_and(|effect| alone.reaches_back(&effect));
+            alone.line(line);
+        }
         let state = match alone.resolve_subject(&page.known_as) {
             Subject::Main => alone.main,
             Subject::Subagent(key) => alone.agents.remove(&key).expect(known).state,
         };
-        (state, shown)
+        Alone { state, shown, back }
     }
 
     pub(super) fn line(&mut self, line: Line) -> ActivityUpdate {
@@ -421,11 +434,7 @@ impl Activity {
 
 impl SubjectState {
     /// Have the rows of `page`, this Subject's newest, and no others.
-    pub(super) fn adopt(
-        &mut self,
-        page: SubjectState,
-        limits: ActivityLimits,
-    ) -> crate::transcript::Update {
+    pub(super) fn adopt(&mut self, page: SubjectState, limits: ActivityLimits) {
         let was = std::mem::replace(self, page);
         let mut runtime = RuntimeState::capture(&was);
         runtime.transcript.run_calls_of(&self.transcript);
@@ -435,25 +444,9 @@ impl SubjectState {
         self.seen = was.seen;
         self.retracted = was.retracted;
         self.revision = was.revision.wrapping_add(1);
-        let evicted: Vec<_> = was
-            .transcript
-            .blocks()
-            .iter()
-            .map(|block| block.id)
-            .collect();
         self.redraw(was.records, was.transcript.drafts(), limits);
         self.transcript
             .set_earlier_dropped(self.truncated || self.start.is_some());
-        crate::transcript::Update {
-            dirty: self
-                .transcript
-                .blocks()
-                .iter()
-                .map(|block| block.id)
-                .collect(),
-            evicted,
-            ..Default::default()
-        }
     }
 
     /// Draw again the calls still being written, `drafts` among `records`,

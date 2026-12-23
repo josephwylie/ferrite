@@ -172,14 +172,15 @@ fn agent() -> Subject {
 }
 
 fn agent_says(text: &str) -> Input {
+    let id = Some("words".into());
+    agent_does(id, ExecutionEvent::TextDelta { text: text.into() })
+}
+
+fn agent_does(id: Option<String>, event: ExecutionEvent) -> Input {
     let Subject::Subagent(key) = agent() else {
         unreachable!()
     };
-    Input::Event(SessionEvent::Activity(ActivityEvent::Content {
-        key,
-        id: Some("words".into()),
-        event: ExecutionEvent::TextDelta { text: text.into() },
-    }))
+    Input::Event(SessionEvent::Activity(ActivityEvent::Content { key, id, event }))
 }
 
 #[test]
@@ -213,6 +214,47 @@ fn an_answer_to_an_older_question_is_dropped() {
     assert_eq!(thread.says(&agent()), ["part"]);
     assert!(thread.reader.take(new).is_none(), "it came twice");
     assert_eq!(thread.says(&agent()), ["part"]);
+}
+
+#[test]
+fn a_line_that_reaches_back_past_the_page_on_its_way_is_asked_about() {
+    let _still = ThreadFixture::install(chrono::Local::now());
+    let mut thread = Thread::of(1, 1);
+    let edits = vec![ferrite_core::FileEdit {
+        path: "src/lib.rs".into(),
+        hunks: Vec::new(),
+    }];
+    let id = String::from("call");
+    let starts = ExecutionEvent::ToolStarted {
+        id: id.clone(),
+        name: "Edit".into(),
+        input: serde_json::json!({}),
+    };
+    let ends = ExecutionEvent::ToolCompleted {
+        id: id.clone(),
+        output: String::new(),
+        is_error: false,
+        result: Default::default(),
+    };
+    thread.hear(agent_does(None, starts));
+    thread.reader.show(&agent());
+    thread.serve();
+    thread.hear(agent_does(None, ends));
+    let text = "go on".into();
+    thread.hear(agent_does(None, ExecutionEvent::Prompt { text }));
+    // The page it holds has the call. The one its other name has it ask for
+    // starts after that.
+    let Subject::Subagent(from) = agent() else {
+        unreachable!()
+    };
+    let to = AgentKey::new(Provider::Claude, "root", "another");
+    thread.hear(Input::Event(SessionEvent::Activity(ActivityEvent::Alias { from, to })));
+    let question = thread.reader.ask().unwrap();
+    let answer = thread.answer(&question);
+    thread.hear(agent_does(None, ExecutionEvent::FileChanges { id, edits }));
+    thread.reader.take(answer).unwrap();
+    thread.serve();
+    thread.reloads();
 }
 
 #[test]

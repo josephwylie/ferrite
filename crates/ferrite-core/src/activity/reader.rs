@@ -484,7 +484,7 @@ impl Reader {
         }
         if let Some(page) = lacked.newest {
             shown.read = Some(read);
-            self.activity.show(page, since)?;
+            self.due |= self.activity.show(page, since)?;
             dirty.extend(self.activity.here(&subject).iter().map(|row| row.id));
         }
         let oldest = self.shown[&subject].older.last().map(|page| page.span.start);

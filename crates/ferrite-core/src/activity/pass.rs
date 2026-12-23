@@ -202,9 +202,9 @@ impl Pass {
     pub fn resume(&mut self, page: Page) {
         let limits = self.0.limits;
         let subject = self.0.resolve_subject(&page.subject);
-        let (page, _) = Activity::alone(page);
+        let page = Activity::alone(page, Vec::new());
         if let Some(state) = self.0.state_mut(&subject) {
-            state.adopt(page, limits);
+            state.adopt(page.state, limits);
             // The lines of the page landed when they were first heard.
             state.transcript.landed();
         }
