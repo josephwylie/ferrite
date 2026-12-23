@@ -191,3 +191,19 @@ impl ReadThread {
         self.activity.view()
     }
 }
+
+/// What a read back applies to a Thread's Activity: its log's `inputs`,
+/// then what the last Session announced still stands (ADR 0032).
+pub(super) fn read_back_inputs(
+    inputs: Vec<ActivityInput>,
+    servers: Vec<ferrite_core::McpServer>,
+    at: Instant,
+) -> impl Iterator<Item = ActivityInput> {
+    let main = move |input| ActivityInput::Main { input, at };
+    let announced = (!servers.is_empty())
+        .then(|| main(Input::Event(SessionEvent::McpServers { servers })));
+    std::iter::once(ActivityInput::disconnect())
+        .chain(inputs)
+        .chain(std::iter::once(main(Input::Revived)))
+        .chain(announced)
+}

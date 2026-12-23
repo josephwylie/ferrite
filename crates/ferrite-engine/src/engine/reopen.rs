@@ -8,6 +8,7 @@
 use std::sync::mpsc::{Receiver, TryRecvError};
 
 use super::*;
+use super::read_back::read_back_inputs;
 use crate::store::{LogAt, ResumePoint, Revival};
 
 pub type Reading = Receiver<Result<Reopened, LoadError>>;
