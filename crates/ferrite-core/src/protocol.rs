@@ -605,6 +605,10 @@ pub enum Op {
     ReviewPullRequestDiff {
         path: PathBuf,
         number: u64,
+        /// That pull request's address, which names its repository: a
+        /// fork's clone has two.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        url: Option<String>,
     },
     /// The branch's commits since its base at `path`, for a review's
     /// commits scope (ADR 0021). Replied `commits`.

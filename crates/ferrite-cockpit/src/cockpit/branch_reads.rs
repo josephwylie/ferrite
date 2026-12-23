@@ -1,16 +1,20 @@
-//! When the window reads the Threads' checkout labels from git: one read at
-//! a time, always off the UI thread, and git only for a Thread whose
-//! checkouts' files moved since its labels were last read
-//! (`checkouts_stamp`), so an idle window starts none.
+//! What the window reads of the open Threads' checkouts, one read at a
+//! time, always off the UI thread, and each checkout once however many
+//! Threads share it: the branch each is on, the worktrees its repo lists,
+//! and, for a Thread whose Details card shows it, the lines its work adds
+//! and removes. Git runs only for one that moved, so an idle window starts
+//! none.
 //!
-//! What the labels say is the Facts' (`set_branches`); this keeps what
-//! decides whether git runs at all.
+//! It is asked on the sweep because no event says a branch moved: a watcher
+//! on each open checkout's git dir would cost more than the small file read
+//! that answers, and hears nothing on a network folder.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::path::PathBuf;
-use std::sync::Arc;
 
-use ferrite_core::checkout::BranchStatus;
+use ferrite_core::checkout::BranchDiff;
+use ferrite_core::git_read::{self, CheckoutWatch};
 use ferrite_core::ThreadKey;
 use gpui::SharedString;
 
@@ -21,41 +25,47 @@ pub(super) struct BranchReads {
     /// A moment that must not be skipped (a turn ended) asked for a read
     /// while one was under way: another follows it.
     queued: bool,
-    /// What each Thread's checkouts said (`checkouts_stamp`) when its
-    /// labels were last read: a read runs git for a Thread only once they
-    /// say something else.
-    stamps: HashMap<ThreadKey, u64>,
-    /// The files git tracks in each Thread's checkout (by its cwd) though
-    /// an ignore rule matches them, as git last listed them
-    /// (`git_read::tracked_ignored`): its stamp reads them by name.
-    tracked_ignored: HashMap<PathBuf, Arc<[PathBuf]>>,
+    /// The worktree lists are wanted again whatever the files say.
+    relist: bool,
+    /// What the last read saw; away with the read under way.
+    seen: Seen,
 }
 
-/// A Thread whose labels a read may ask git for: its cwd, each of its
-/// Project's directories by label (the first one read at the cwd), and the
-/// repo whose worktrees are listed.
+/// What git last said, and what decides whether it is asked again.
+#[derive(Default)]
+struct Seen {
+    /// Each checkout's branch, and what its `HEAD` said as it was named.
+    branches: HashMap<PathBuf, (Option<String>, Option<SharedString>)>,
+    /// The names of the worktrees each Thread's repo had as they were
+    /// last listed for it.
+    listed: HashMap<ThreadKey, (PathBuf, Option<Vec<OsString>>)>,
+    /// The checkouts whose work is shown, each with its last count.
+    work: HashMap<PathBuf, (CheckoutWatch, Option<BranchDiff>)>,
+}
+
+/// A Thread to read for: its cwd, the repo whose worktrees are listed, and
+/// whether its checkout's work is on show.
 pub(super) struct Target {
     pub(super) thread: ThreadKey,
     pub(super) cwd: PathBuf,
-    pub(super) directories: Vec<(SharedString, PathBuf)>,
     pub(super) repo: Option<PathBuf>,
+    pub(super) work_shown: bool,
 }
 
-/// What git was asked, ready to run off the UI thread.
+/// What is to be read, ready to run off the UI thread.
 pub(super) struct Read {
     targets: Vec<Target>,
-    known: HashMap<ThreadKey, u64>,
-    tracked_ignored: HashMap<PathBuf, Arc<[PathBuf]>>,
     listing_wanted: bool,
+    seen: Seen,
 }
 
-/// What git said: each read Thread's stamp, branch status and its Project
-/// directories' branches; each repo's worktrees; the tracked-ignored files
-/// learned on the way.
+/// What was read: every Thread's branch, the work of those that show it,
+/// and the worktrees of each repo listed again.
 pub(super) struct Said {
-    pub(super) branches: Vec<(ThreadKey, u64, Option<BranchStatus>, Vec<(SharedString, SharedString)>)>,
+    pub(super) branches: Vec<(ThreadKey, Option<SharedString>)>,
+    pub(super) work: Vec<(ThreadKey, Option<BranchDiff>)>,
     pub(super) listings: Vec<(ThreadKey, Vec<PathBuf>)>,
-    learned: HashMap<PathBuf, Arc<[PathBuf]>>,
+    seen: Seen,
 }
 
 impl BranchReads {
@@ -80,115 +90,105 @@ impl BranchReads {
         std::mem::take(&mut self.queued)
     }
 
-    /// Start reading `targets`: what is kept of a Thread or a checkout no
-    /// longer among them goes, and the read is under way until `landed`.
-    /// `listing_wanted` reads every Thread whatever its stamp says (a
-    /// worktree a Main just made is named only by a listing taken after
-    /// it). `None`, with nothing under way, when there is nothing to read.
+    /// A Server started over and knows no worktree: the next read lists
+    /// them all.
+    pub(super) fn relist(&mut self) {
+        self.relist = true;
+    }
+
+    /// Start reading `targets`: the read is under way until `landed`.
+    /// `listing_wanted` lists every Thread's worktrees whatever the files
+    /// say (a worktree a Main just made is named only by a listing taken
+    /// after it). `None`, with nothing under way, when there is nothing to
+    /// read.
     pub(super) fn begin(&mut self, targets: Vec<Target>, listing_wanted: bool) -> Option<Read> {
-        self.stamps
-            .retain(|thread, _| targets.iter().any(|target| target.thread == *thread));
-        self.tracked_ignored
-            .retain(|checkout, _| targets.iter().any(|target| target.cwd == *checkout));
         if targets.is_empty() {
+            self.seen = Seen::default();
             return None;
         }
         self.reading = true;
         Some(Read {
             targets,
-            known: self.stamps.clone(),
-            tracked_ignored: self.tracked_ignored.clone(),
-            listing_wanted,
+            listing_wanted: std::mem::take(&mut self.relist) || listing_wanted,
+            seen: std::mem::take(&mut self.seen),
         })
     }
 
-    /// A read landed: nothing is under way, and its stamps and the
-    /// tracked-ignored files it learned are kept for the next.
+    /// A read landed: nothing is under way, and what it saw is kept for the
+    /// next.
     pub(super) fn landed(&mut self, said: &mut Said) {
         self.reading = false;
-        self.stamps
-            .extend(said.branches.iter().map(|(thread, stamp, ..)| (*thread, *stamp)));
-        self.tracked_ignored.extend(std::mem::take(&mut said.learned));
+        self.seen = std::mem::take(&mut said.seen);
     }
 }
 
 impl Read {
-    /// Ask git, blocking: one `git worktree list` per repo, and one status
-    /// per checkout, however many Threads share them.
+    /// Read the files, and ask git about what moved, blocking. What was
+    /// seen of a Thread or a checkout no longer read for goes.
     pub(super) fn run(self) -> Said {
         let Read {
             targets,
-            known,
-            tracked_ignored,
             listing_wanted,
+            seen: mut last,
         } = self;
-        let mut listed: HashMap<PathBuf, Option<Vec<PathBuf>>> = HashMap::new();
-        let mut walked = HashMap::new();
-        let mut statuses = HashMap::new();
-        let mut learned = HashMap::new();
+        let mut seen = Seen::default();
         let mut listings = Vec::new();
-        let branches = targets
-            .into_iter()
-            .filter_map(|Target { thread, cwd, directories, repo }| {
-                // Before git reads: a write from here on moves the next
-                // stamp.
-                let checkout = *walked.entry(cwd.clone()).or_insert_with(|| {
-                    let listed = tracked_ignored.get(&cwd).map_or(&[][..], |files| files);
-                    ferrite_core::git_read::checkout_stamp(&cwd, listed)
-                });
-                let stamp = checkouts_stamp(checkout, &directories);
-                if !listing_wanted && known.get(&thread) == Some(&stamp) {
-                    return None;
+        let mut lists: HashMap<PathBuf, Option<Vec<PathBuf>>> = HashMap::new();
+        for Target { thread, cwd, repo, .. } in &targets {
+            if !seen.branches.contains_key(cwd) {
+                let head = git_read::head_of(cwd);
+                let known = last.branches.remove(cwd).filter(|(said, _)| *said == head);
+                let read = known.unwrap_or_else(|| (head, git_read::checkout_branch(cwd).map(SharedString::from)));
+                seen.branches.insert(cwd.clone(), read);
+            }
+            let Some(repo) = repo else {
+                continue;
+            };
+            let names = (repo.clone(), git_read::worktree_names(repo));
+            if listing_wanted || last.listed.get(thread) != Some(&names) {
+                let list = lists
+                    .entry(repo.clone())
+                    .or_insert_with(|| git_read::worktree_paths(repo).ok());
+                let failed = list.is_none() && names.1.is_some();
+                listings.extend(list.clone().map(|list| (*thread, list)));
+                if failed {
+                    continue;
                 }
-                if let Some(repo) = repo {
-                    let listing = listed
-                        .entry(repo.clone())
-                        .or_insert_with(|| ferrite_core::git_read::worktree_paths(&repo).ok())
-                        .clone();
-                    if let Some(listing) = listing {
-                        listings.push((thread, listing));
-                    }
-                }
-                // A list that changed moves the next stamp, which reads it:
-                // git runs once more, then rests.
-                let status = statuses
-                    .entry(cwd.clone())
-                    .or_insert_with(|| {
-                        let listed = ferrite_core::git_read::tracked_ignored(&cwd);
-                        learned.insert(cwd.clone(), listed.into());
-                        ferrite_core::git_read::branch_status(&cwd)
-                    })
-                    .clone();
-                let project_branches = directories
-                    .into_iter()
-                    .filter_map(|(label, directory)| {
-                        ferrite_core::git_read::checkout_branch(&directory)
-                            .map(|branch| (label, SharedString::from(branch)))
-                    })
-                    .collect();
-                Some((thread, stamp, status, project_branches))
-            })
-            .collect::<Vec<_>>();
+            }
+            seen.listed.insert(*thread, names);
+        }
+        let shown: HashSet<&PathBuf> = targets
+            .iter()
+            .filter(|target| target.work_shown)
+            .map(|target| &target.cwd)
+            .collect();
+        for cwd in shown {
+            let known = last.work.remove(cwd);
+            let Some((mut watch, mut work)) = known.or_else(|| Some((CheckoutWatch::open(cwd)?, None))) else {
+                continue;
+            };
+            if watch.moved() {
+                work = git_read::branch_diff(cwd);
+            }
+            seen.work.insert(cwd.clone(), (watch, work));
+        }
         Said {
-            branches,
+            branches: targets
+                .iter()
+                .map(|target| (target.thread, seen.branches[&target.cwd].1.clone()))
+                .collect(),
+            work: targets
+                .iter()
+                .filter(|target| target.work_shown)
+                .map(|target| {
+                    let work = seen.work.get(&target.cwd).and_then(|(_, work)| work.clone());
+                    (target.thread, work)
+                })
+                .collect(),
             listings,
-            learned,
+            seen,
         }
     }
-}
-
-/// What a Thread's checkouts say, read with no git process: its own
-/// checkout whole (`checkout`, its `git_read::checkout_stamp`), and the
-/// `HEAD` of each of its Project's directories, whose branch is all the
-/// Thread shows of them.
-fn checkouts_stamp(checkout: Option<u64>, directories: &[(SharedString, PathBuf)]) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::hash::DefaultHasher::new();
-    checkout.hash(&mut hasher);
-    for (_, directory) in directories {
-        ferrite_core::git_read::head_of(directory).hash(&mut hasher);
-    }
-    hasher.finish()
 }
 
 #[cfg(test)]
@@ -199,8 +199,8 @@ mod tests {
         Target {
             thread: ThreadKey::fixture(0, thread),
             cwd: PathBuf::from(format!("/nowhere/{thread}")),
-            directories: Vec::new(),
             repo: None,
+            work_shown: false,
         }
     }
 
@@ -221,20 +221,57 @@ mod tests {
         assert!(!reads.reading());
         assert!(reads.take_queued(), "the queued read follows the one that landed");
         assert!(!reads.take_queued(), "once");
+        assert!(reads.begin(Vec::new(), false).is_none());
+        assert!(!reads.reading(), "nothing to read starts nothing");
     }
 
-    /// Nothing to read starts nothing, and what is kept of a Thread no
-    /// longer read goes: its next read runs git whatever its stamp said.
+    /// A repo's worktrees are listed for a Thread once, and again when one
+    /// is made, when the Thread comes back, and when asked for.
     #[test]
-    fn a_thread_no_longer_read_is_forgotten() {
+    fn worktrees_are_listed_again_only_when_they_may_have_moved() {
+        let repo = std::env::temp_dir().join(format!("ferrite-branch-reads-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&repo);
+        std::fs::create_dir_all(&repo).unwrap();
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["-c", "user.name=o", "-c", "user.email=o@example.invalid", "commit", "-q", "--allow-empty", "-m", "root"],
+        ] {
+            git_read::git(&repo, args).unwrap();
+        }
         let mut reads = BranchReads::default();
-        let mut said = reads.begin(vec![target(1)], false).unwrap().run();
-        reads.landed(&mut said);
-        let thread = target(1).thread;
-        assert!(reads.stamps.contains_key(&thread), "a read Thread keeps its stamp");
+        let mut listed = |targets: &[u64], relist: bool| {
+            if relist {
+                reads.relist();
+            }
+            let targets = targets
+                .iter()
+                .map(|thread| Target {
+                    cwd: repo.clone(),
+                    repo: Some(repo.clone()),
+                    ..target(*thread)
+                })
+                .collect();
+            let mut said = reads.begin(targets, false)?.run();
+            reads.landed(&mut said);
+            assert!(said.branches.iter().all(|(_, branch)| branch.as_deref() == Some("main")));
+            Some(said.listings.into_iter().map(|(_, list)| list.len()).collect::<Vec<_>>())
+        };
+        assert_eq!(listed(&[1], false), Some(vec![1]));
+        assert_eq!(listed(&[1, 2], false), Some(vec![1]), "the second Thread's alone");
+        assert_eq!(listed(&[1, 2], false), Some(vec![]));
+        let tree = repo.join("tree").to_string_lossy().into_owned();
+        git_read::git(&repo, &["worktree", "add", "-q", "-b", "side", &tree]).unwrap();
+        assert_eq!(listed(&[1, 2], false), Some(vec![2, 2]));
+        assert_eq!(listed(&[2], false), Some(vec![]));
+        assert_eq!(listed(&[1, 2], false), Some(vec![2]), "back, the first is told again");
+        assert_eq!(listed(&[1, 2], true), Some(vec![2, 2]));
 
-        assert!(reads.begin(Vec::new(), false).is_none());
-        assert!(!reads.reading(), "nothing under way");
-        assert!(!reads.stamps.contains_key(&thread));
+        let config = repo.join(".git").join("config");
+        let good = std::fs::read(&config).unwrap();
+        std::fs::write(&config, "[").unwrap();
+        assert_eq!(listed(&[1], true), Some(vec![]), "git could not list them");
+        std::fs::write(&config, good).unwrap();
+        assert_eq!(listed(&[1], false), Some(vec![2]), "so it is asked again");
+        let _ = std::fs::remove_dir_all(&repo);
     }
 }

@@ -248,6 +248,8 @@ Patches (each change marked "Ferrite's patch"):
   view, so a kit button wears Ferrite's measured tooltip
   (`ferrite_ui::menu::tooltip`) rather than the kit's default. Upstream keeps
   the field but sets it only from `tooltip(text)`.
+- `notify` is the workspace's 9.0.0-rc.8 where upstream asks for 7
+  (`Cargo.toml`), so the tree holds one.
 
 Cargo applies them through the root `[patch.crates-io]`. Remove a patch when
 upstream lets an app set the card's motion, tell an operator's close from a

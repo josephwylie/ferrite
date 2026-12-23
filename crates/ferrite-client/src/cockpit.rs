@@ -1621,6 +1621,17 @@ impl Cockpit {
         self.held_mut(machine)?.link.set_file_staged(request)
     }
 
+    /// Where the checkout at `root` stands, to compare with the revision its
+    /// last `changes` said.
+    pub fn changes_revision(
+        &mut self,
+        machine: MachineId,
+        root: &Path,
+    ) -> io::Result<Receiver<io::Result<Option<String>>>> {
+        let request = ferrite_core::changes::Request::Revision { root: root.to_path_buf() };
+        self.held_mut(machine)?.link.changes_revision(request)
+    }
+
     /// Read or save Files content on the computer that owns the workspace.
     pub fn file_operation(
         &mut self,
@@ -1725,13 +1736,16 @@ impl Cockpit {
         self.held_mut(machine)?.link.read_review_file(path, file)
     }
 
+    /// The published diff of pull request `number`, the one at `url` where
+    /// that is known.
     pub fn review_pull_request_diff(
         &mut self,
         machine: MachineId,
         path: &Path,
         number: u64,
+        url: Option<&str>,
     ) -> io::Result<Receiver<io::Result<Vec<ferrite_reviewr::ferrite::FileSides>>>> {
-        self.held_mut(machine)?.link.review_pull_request_diff(path, number)
+        self.held_mut(machine)?.link.review_pull_request_diff(path, number, url)
     }
 
     /// The pull request of the branch checked out at `path`, whole, read by

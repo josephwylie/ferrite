@@ -173,18 +173,18 @@ const METRICS: &[Metric] = &[
         ],
     },
     Metric {
-        name: "stamp",
-        what: "one `checkout_stamp` of a checkout, on a warm cache",
+        name: "idle",
+        what: "10 s of a window nobody touches, its details card open, by its checkout's size",
         cases: &[
             Case {
                 name: "files100k",
                 what: "100k tracked files",
-                run: || scenarios::stamp(100_000),
+                run: || scenarios::idle(100_000),
             },
             Case {
                 name: "files10",
                 what: "10 tracked files",
-                run: || scenarios::stamp(10),
+                run: || scenarios::idle(10),
             },
         ],
     },

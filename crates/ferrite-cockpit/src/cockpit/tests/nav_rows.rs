@@ -55,13 +55,7 @@ fn a_row_title_takes_its_line_and_the_branch_stays_off_it(cx: &mut TestAppContex
             threads
                 .iter()
                 .map(|thread| {
-                    (
-                        *thread,
-                        Some(ferrite_core::checkout::BranchStatus {
-                            branch: Some(long_branch.into()),
-                            ..Default::default()
-                        }),
-                    )
+                    (*thread, Some(long_branch.into()))
                 })
                 .collect(),
         );

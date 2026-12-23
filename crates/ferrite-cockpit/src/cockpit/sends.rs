@@ -992,6 +992,10 @@ impl CockpitView {
         if self.leave_control(window, cx) {
             return;
         }
+        if self.diff_holds_focus(window, cx) {
+            self.leave_panel(window, cx);
+            return;
+        }
         if let Some(connections) = self
             .connections(cx)
             .filter(|connections| connections.read(cx).editing())

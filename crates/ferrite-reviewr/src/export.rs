@@ -84,6 +84,8 @@ mod tests {
             lines: lines.into(),
             text: text.into(),
             diff_anchored: true,
+            read: None,
+            now: None,
             rev: crate::model::Rev::Worktree,
             replies: Vec::new(),
         }

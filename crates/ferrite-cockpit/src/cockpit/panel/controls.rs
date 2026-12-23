@@ -41,6 +41,8 @@ use super::*;
 use ferrite_prs::PrTab;
 pub(crate) use ferrite_ui::stop::{button_stop, icon_stop, Semantics};
 
+gpui::actions!(cockpit, [PanelControlInto]);
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum PanelControl {
     Tab(SurfaceId),
@@ -418,6 +420,18 @@ impl CockpitView {
         );
     }
 
+    /// ↓ on a stop over a diff goes into its lines.
+    pub(in crate::cockpit) fn panel_control_into(
+        &mut self,
+        _: &PanelControlInto,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(diff) = self.shown_diff(cx) {
+            self.tools.changes.update(cx, |changes, cx| changes.enter(diff, window, cx));
+        }
+    }
+
     pub(in crate::cockpit) fn panel_control_first(
         &mut self,
         _: &PanelControlFirst,
@@ -449,7 +463,7 @@ impl CockpitView {
         };
         let held = self.panel_control_focused(window, cx)
             || self.panel_keys_held(window, cx)
-            || self.terminal_holds_focus(window, cx)
+            || self.tool_holds_focus(window, cx)
             || self.in_side_chat(cx);
         if !held {
             return false;

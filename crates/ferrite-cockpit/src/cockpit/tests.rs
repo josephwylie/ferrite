@@ -896,6 +896,20 @@ fn until(
     });
 }
 
+/// As `until`, for what only the sweep finds (a file watcher rings no
+/// doorbell): each look leaps past a sweep.
+fn until_swept(
+    cx: &mut gpui::VisualTestContext,
+    mut done: impl FnMut(&mut gpui::VisualTestContext) -> bool,
+) {
+    let started = std::time::Instant::now();
+    while !done(cx) {
+        assert!(started.elapsed() < Duration::from_secs(60), "no sweep found it");
+        std::thread::sleep(Duration::from_millis(10));
+        leap(cx, Duration::from_secs(2));
+    }
+}
+
 /// Pump past the alerts' delay: whatever still stands has rung (ADR
 /// 0017).
 fn ring(cx: &mut gpui::VisualTestContext) {
