@@ -614,12 +614,14 @@ pub fn open_subagent(kept: PathBuf) -> Sample {
     let Beside { mut window, server: _server, long, marker, log_bytes, .. } = beside(&kept, Before::Revived);
     let mut sample = Sample::default();
     let turn = fixture::turn_of(&marker);
-    let (row, report) = (format!("agent-row-{}", fixture::agent_call(turn, 0)), fixture::report(turn, 0));
+    let call = fixture::agent_call(turn, 0);
+    let row = format!("agent-row-{call}");
     let shown = Click::on(&mut window, &format!("nav-thread-{long}"), |window| window.answer_shows(&marker));
     window.run_for(Duration::from_millis(500));
+    let mut open = |selector: &str| window.scroll_to(selector) && window.click(selector);
     let found = shown.is_some()
-        && window.scroll_to("turn-fold-shut")
-        && window.click("turn-fold-shut")
+        && open("turn-fold-words")
+        && open(&format!("agent-step-{call}"))
         && window.scroll_to(&row);
     if !found {
         eprintln!("bench: no row of the last turn's Subagent");
@@ -628,12 +630,9 @@ pub fn open_subagent(kept: PathBuf) -> Sample {
         return sample;
     }
     window.shot("subagent-before");
-    let words: String = report.chars().take(40).collect();
-    let opened = |window: &mut Window| window.answer_shows(&words) && !window.answer_shows(&marker);
-    if opened(&mut window) {
-        eprintln!("bench: the Subagent was drawn before the click");
-        sample.errors += 1;
-    }
+    let report = fixture::report(turn, 0);
+    let words = report.split('`').next().expect("the report's first words");
+    let opened = |window: &mut Window| window.bounds(&row).is_none() && window.answer_shows(words);
     let Some(click) = Click::on(&mut window, &row, opened) else {
         sample.errors += 1;
         return sample;
@@ -653,6 +652,8 @@ pub fn open_subagent(kept: PathBuf) -> Sample {
 struct Carried {
     bytes: usize,
     messages: usize,
+    /// The deltas' own words.
+    said: String,
 }
 
 impl Carried {
@@ -660,9 +661,21 @@ impl Carried {
     fn hear(&mut self, link: &ferrite_core::link::Attached, patience: Duration) {
         while let Ok(message) = link.client.messages.recv_timeout(patience) {
             if matches!(message, ferrite_core::protocol::ServerMessage::Input { .. }) {
-                self.bytes += ferrite_core::protocol::encode(&message).len();
+                let line = ferrite_core::protocol::encode(&message);
+                self.bytes += line.len();
                 self.messages += 1;
+                self.read(&serde_json::from_slice(&line).expect("a message is JSON"));
             }
+        }
+    }
+}
+
+impl Carried {
+    fn read(&mut self, message: &serde_json::Value) {
+        let first = message.pointer("/input/record/observation/event/text");
+        let more = message["then"].as_array().into_iter().flatten().map(|more| &more[2]);
+        for words in first.into_iter().chain(more) {
+            self.said.push_str(words.as_str().unwrap_or_default());
         }
     }
 }
@@ -701,7 +714,10 @@ pub fn link_bytes(at_once: usize) -> Sample {
     }
     carried.hear(&link, Duration::from_millis(500));
     let mut sample = Sample::default();
-    sample.errors += u64::from(carried.messages == 0);
+    if carried.said != deltas[..DELTAS].concat() {
+        eprintln!("bench: the link carried other words: {} letters", carried.said.len());
+        sample.errors += 1;
+    }
     sample.set("link_bytes", carried.bytes as f64);
     sample.set("messages", carried.messages as f64);
     sample.work = format!("{DELTAS} deltas of 5 letters, {at_once} at a time");

@@ -267,15 +267,19 @@ impl Window {
     /// Scroll the transcript, a wheel's notch at a time, until it draws
     /// `selector` clear of its edges: up while it is not drawn at all.
     pub fn scroll_to(&mut self, selector: &str) -> bool {
+        self.run_for(Duration::from_millis(500));
         for _ in 0..200 {
             let seen = self.bounds(selector).map(|bounds| f32::from(bounds.center().y));
             let notch = match seen {
-                Some(y) if (100. ..700.).contains(&y) => return true,
+                Some(y) if (100. ..700.).contains(&y) => {
+                    self.run_for(Duration::from_millis(500));
+                    return true;
+                }
                 Some(y) if y >= 700. => -120.,
                 _ => 120.,
             };
             let wheel = ScrollWheelEvent {
-                position: gpui::point(gpui::px(900.), gpui::px(400.)),
+                position: gpui::point(gpui::px(500.), gpui::px(400.)),
                 delta: ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(notch))),
                 ..Default::default()
             };
