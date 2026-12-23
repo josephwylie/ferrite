@@ -41,6 +41,15 @@ impl Piece {
     }
 }
 
+/// What a later line does to a row of an older page.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Landing {
+    /// Its call says more and runs on: who lives on from a later page holds
+    /// that row and hears it there, so the page a reader has still does.
+    GoesOn,
+    Settles,
+}
+
 #[derive(Debug, Clone, Copy)]
 struct Call {
     /// The line that began it.
@@ -106,6 +115,12 @@ impl Track {
 
     /// Start a piece at `at`, before which the last one ends.
     pub fn cut(&mut self, at: u64, carried: Carried) {
+        self.pieces.push(self.piece_from(at, carried));
+        self.bytes = 0;
+    }
+
+    /// A piece with no line yet that starts at `at`, where the last ends.
+    pub fn piece_from(&self, at: u64, carried: Carried) -> Piece {
         let last = self.pieces.last().expect("never empty");
         let made = |line: &&Run| {
             let place = Place::at(line.at);
@@ -113,14 +128,13 @@ impl Track {
         };
         let lines = last.before.iter().chain(&last.lines);
         let before = lines.filter(made).copied().collect();
-        self.pieces.push(Piece {
+        Piece {
             start: at,
             standing: carried.standing,
             before,
             changed: at,
             ..Piece::default()
-        });
-        self.bytes = 0;
+        }
     }
 
     /// Make one piece of `home` and every one after it.
@@ -143,7 +157,7 @@ impl Track {
     }
 
     /// `line`, which speaks of `call` if of any, lands in piece `home`.
-    fn owe(&mut self, home: usize, line: Run, call: Option<Call>) {
+    fn owe(&mut self, home: usize, line: Run, call: Option<Call>, by: Landing) {
         // The call that replaces a visual there means nothing without its
         // start.
         let start = call.map(|call| call.start);
@@ -152,7 +166,9 @@ impl Track {
         let lines = start.into_iter().chain([line]);
         let owed = lines.map(|line| Owed { line, call });
         self.pieces[home].owed.extend(owed);
-        self.pieces[home].changed = line.at;
+        if by == Landing::Settles {
+            self.pieces[home].changed = line.at;
+        }
     }
 
     /// The call whose row `input` says something of.
@@ -237,14 +253,18 @@ impl Track {
         }
         let call = told.input.as_ref().and_then(|input| self.call_of(input));
         let call = call.map(|(_, call)| call);
+        let by = match &told.input {
+            Some(Input::Event(SessionEvent::ToolOutputDelta { .. })) => Landing::GoesOn,
+            _ => Landing::Settles,
+        };
         // Whether it ends a turn depends on how the Subject stood.
         let stood = self.stood.filter(|_| told.stands);
         for row in landed {
             let home = self.piece_of(row.offset());
             if let Some(stood) = stood {
-                self.owe(home, stood, None);
+                self.owe(home, stood, None, by);
             }
-            self.owe(home, line, call);
+            self.owe(home, line, call, by);
         }
         if told.stands {
             self.stood = Some(line);
@@ -257,7 +277,8 @@ impl Track {
     pub fn connected(&mut self, line: Run, landed: Vec<Place>) {
         self.take(line);
         for row in landed {
-            self.owe(self.piece_of(row.offset()), line, None);
+            let home = self.piece_of(row.offset());
+            self.owe(home, line, None, Landing::Settles);
         }
     }
 

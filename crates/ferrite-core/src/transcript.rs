@@ -16,7 +16,7 @@ mod standing;
 pub mod tools;
 pub use highlight::{language_for_path, tokens as highlight_tokens, Lexer};
 use markdown::OpenSection;
-pub(crate) use standing::Standing;
+pub(crate) use standing::{Open, Standing};
 pub use tools::display_tool_name;
 use tools::{result_summary, tool_summary};
 
@@ -1961,12 +1961,6 @@ impl Transcript {
         update
     }
 
-    /// Keep no more than `capacity` Blocks, now and from here on.
-    pub(crate) fn keep_at_most(&mut self, capacity: usize) -> Vec<BlockId> {
-        self.capacity = capacity;
-        self.evict()
-    }
-
     /// Whether a turn that has its prompt runs after `input`. `None`: it says
     /// nothing of that.
     fn prompts(&self, input: &Input) -> Option<bool> {
@@ -2103,6 +2097,25 @@ impl Transcript {
             .skip(hidden)
             .map(|block| block.id)
             .collect()
+    }
+
+    /// Take out the rows of `calls`, answering those that showed.
+    pub(crate) fn undraw(&mut self, calls: &[String]) -> Vec<BlockId> {
+        let of = |block: &Block| match &block.body {
+            Body::Tool(tool) => calls.contains(&tool.call),
+            Body::Visual(visual) => calls.contains(&visual.id),
+            _ => false,
+        };
+        let mut shown = Vec::new();
+        while let Some(at) = self.blocks.iter().rposition(of) {
+            shown.extend(self.drop_blocks(at..at + 1));
+        }
+        shown
+    }
+
+    /// The rows held unseen.
+    pub(crate) fn unseen(&self) -> &[Block] {
+        &self.blocks[..self.hidden]
     }
 
     /// Everything folded so far belongs to an older page: hold it unseen.
@@ -2944,13 +2957,15 @@ impl Transcript {
                 self.live.chars += input.to_string().chars().count() as u64;
                 self.status = Status::Streaming;
                 self.progress.phase(Phase::Working);
-                // Codex's patch item names its edit up front: its row (and
-                // an approval it waits on) shows the diff it would make.
+                // Its row (and an approval it waits on) shows the diff the
+                // edit would make, which Codex's patch item names up front.
                 let diffs = if name == "fileChange" {
                     crate::file_change::file_change_diffs(&input)
                         .into_iter()
                         .map(|(path, hunks)| Diff::new(path, hunks))
                         .collect()
+                } else if drafts_edit(&name) {
+                    draft_diffs(&name, &input)
                 } else {
                     Vec::new()
                 };

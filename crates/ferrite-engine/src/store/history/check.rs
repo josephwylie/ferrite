@@ -3,7 +3,7 @@
 //! report, which holds counts, sizes and the names of what differs, never
 //! what was said.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Seek};
@@ -11,14 +11,14 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use ferrite_core::activity::{
-    Activity, ActivityInput, ActivityLimits, Subject, SubjectView, ToolTiming,
+    Activity, ActivityInput, ActivityLimits, ActivityView, Reader, Subject, SubjectView, ToolTiming,
 };
 use ferrite_core::header::LoadError;
+use ferrite_core::thread_log::page::Place;
 use ferrite_core::thread_log::Record;
 use ferrite_core::transcript::{Block, Body};
 use ferrite_core::ThreadId;
 
-use super::reader::Reader;
 use super::track::Piece;
 use super::{History, Run, CUTS};
 
@@ -92,8 +92,7 @@ fn standing(subject: SubjectView) -> Vec<(&'static str, String)> {
 /// Who the Subagents are, in the order they list: the order they were
 /// discovered in. That number itself (`AgentView::discovered`) counts what
 /// this Activity heard, and only its order means anything.
-pub(super) fn roster(activity: &Activity) -> Vec<(&'static str, String)> {
-    let view = activity.view();
+pub(super) fn roster(view: ActivityView) -> Vec<(&'static str, String)> {
     let mut roster = vec![
         (
             "invocations",
@@ -145,6 +144,47 @@ fn shape(blocks: &[Block], at: usize) -> Block {
         }
     }
     block
+}
+
+/// The rows `reader` shows of `subject`, page by page, newest first. A Block's
+/// ids mean something in its own page alone.
+fn pages(reader: &Reader, subject: &Subject) -> Vec<Vec<Block>> {
+    let held = reader.held().into_iter();
+    let Some(held) = held.into_iter().find(|held| held.subject == *subject) else {
+        return Vec::new();
+    };
+    let mut rows = reader.rows(subject);
+    let starts = held.newest.iter().chain(&held.older).map(|span| span.start);
+    let pages = starts.map(|start| {
+        let at = rows.partition_point(|(key, _)| key.line() < start);
+        let page = rows.split_off(at).into_iter();
+        page.map(|(_, block)| block.clone()).collect()
+    });
+    let pages: Vec<Vec<Block>> = pages.collect();
+    assert!(rows.is_empty(), "{} rows of no page", rows.len());
+    pages
+}
+
+/// Whether it shows all there is of `subject`.
+fn reaches_back(reader: &Reader, subject: &Subject) -> bool {
+    let held = reader.held().into_iter();
+    let first = held.filter(|held| held.subject == *subject);
+    let mut first = first.filter_map(|held| held.older.last().copied().or(held.newest));
+    first.any(|span| span.start == Place::at(0))
+}
+
+fn who(subject: &Subject) -> &'static str {
+    match subject {
+        Subject::Main => "Main",
+        Subject::Subagent(_) => "Subagent",
+    }
+}
+
+/// Every Subject `view` lists, Main first.
+pub(super) fn subjects(view: ActivityView) -> Vec<Subject> {
+    let agents = view.invocations().map(|(_, agent)| agent.subject());
+    let agents: BTreeSet<_> = agents.collect();
+    [Subject::Main].into_iter().chain(agents).collect()
 }
 
 /// What differs between two Blocks that should be one.
@@ -246,34 +286,23 @@ impl Report {
         });
     }
 
-    /// Compare what `reader` draws of `subject`, the older pages above the
-    /// rows its Activity lives on with, with the end of what `whole` does.
-    pub(super) fn stitched(&mut self, whole: &Activity, reader: &Reader, subject: &Subject) {
-        let who = match subject {
-            Subject::Main => "Main",
-            Subject::Subagent(_) => "Subagent",
-        };
-        let views = [whole, &reader.activity].map(|activity| activity.view().subject(subject));
-        let [Some(whole), Some(live)] = views else {
-            let knows = views.map(|view| view.is_some());
-            return self.differ(format!("{who}: who knows it"), knows[0], knows[1]);
+    /// How `reader` says `subject` stands and what it shows of it, against
+    /// what `whole` says and the last of what it shows.
+    pub(super) fn subject(&mut self, whole: &Activity, reader: &Reader, subject: &Subject) {
+        let who = who(subject);
+        let [Some(whole), Some(live)] = [whole.view(), reader.view()].map(|it| it.subject(subject))
+        else {
+            return self.differ(format!("{who}: who knows it"), whole.keys(subject), "");
         };
         self.states(who, standing(whole), standing(live));
-        let Some(start) = reader.activity.starts_at(subject) else {
-            return;
-        };
         let coverage = [whole, live].map(|view| view.coverage());
         if coverage[0] != coverage[1] {
             self.differ(format!("{who}: coverage"), coverage[0], coverage[1]);
         }
-        let older = reader.older.get(subject).map_or(&[][..], Vec::as_slice);
         let all = whole.transcript().blocks();
         let mut left = all.len();
-        let parts = [live.transcript().blocks()];
-        let parts = parts
-            .into_iter()
-            .chain(older.iter().map(|rows| &rows.blocks[..]));
-        for (at, rows) in parts.enumerate() {
+        let pages = pages(reader, subject);
+        for (at, rows) in pages.iter().enumerate() {
             let Some(before) = left.checked_sub(rows.len()) else {
                 let what = format!("{who}: more Blocks than the log");
                 return self.differ(what, left, rows.len());
@@ -285,23 +314,48 @@ impl Report {
                 self.differ(format!("{who} {part} {what}"), whole, paged);
             }
         }
-        let begins = older.last().map_or(start, |rows| rows.start);
-        if begins.offset() == 0 && left > 0 {
+        if left > 0 && reaches_back(reader, subject) {
             self.differ(format!("{who}: fewer Blocks than the log"), all.len(), left);
         }
         let on_whole = on_rows(all[left..].iter(), |call| {
             whole.tool_timings().get(call).copied()
         });
-        let shown = older.iter().flat_map(|rows| &rows.blocks);
-        let shown = shown.chain(live.transcript().blocks());
-        let on_paged = on_rows(shown, |call| {
-            let held = live.tool_timings().get(call);
-            let read = || older.iter().find_map(|rows| rows.timings.get(call));
-            held.or_else(read)
-                .or_else(|| reader.took.get(call))
-                .copied()
-        });
+        let shown = pages.iter().rev().flatten();
+        let on_paged = on_rows(shown, |call| reader.timing(subject, call));
         self.states(who, on_whole.to_vec(), on_paged.to_vec());
+    }
+
+    /// The names of the rows `reader` shows of `subject`, against those a
+    /// replay of the log, `whole`, gives them.
+    pub(super) fn names(&mut self, whole: &Activity, reader: &Reader, subject: &Subject) {
+        let names = whole.keys(subject);
+        let shown: Vec<_> = reader.rows(subject).iter().map(|(key, _)| *key).collect();
+        let last = names.len().saturating_sub(shown.len());
+        if names[last..] != shown {
+            let what = format!("{}: row names", who(subject));
+            self.differ(what, &names[last..], shown);
+        }
+    }
+
+    /// What `reader` goes on from in `subject`, against what `whole` does.
+    /// `started`: the calls whose start the log has.
+    fn carries(
+        &mut self,
+        whole: &Activity,
+        reader: &Reader,
+        subject: &Subject,
+        started: &BTreeSet<String>,
+    ) {
+        let live = reader.activity();
+        // The row it went on writing is no concern of one that nobody reads.
+        let shown = reader.shown().contains(subject);
+        let of_a_row = |name| ["summary_index", "thinking_open", "open section"].contains(&name);
+        let [expected, carried] = [whole, live].map(|it| {
+            let mut carried = it.carried(subject, live, started);
+            carried.retain(|(name, _)| shown || !of_a_row(*name));
+            carried
+        });
+        self.states(&format!("{} carries", who(subject)), expected, carried);
     }
 
     pub(super) fn states(
@@ -364,14 +418,12 @@ pub fn index(log: &Path) -> Result<(History, Duration), LoadError> {
 
 impl History {
     /// Fold every page of every Subject and compare with one whole replay.
-    pub fn check(self) -> Result<Report, LoadError> {
+    pub fn check(&self) -> Result<Report, LoadError> {
         let whole = self.replay()?;
-        let bytes = self.end;
-        let longest_piece = self.pieces().map(Piece::bytes).max().unwrap_or_default();
         Ok(Report {
-            bytes,
-            longest_piece,
-            ..self.compare(&whole, ActivityLimits::NONE)?.1
+            bytes: self.end,
+            longest_piece: self.pieces().map(Piece::bytes).max().unwrap_or_default(),
+            ..self.compare(&whole, usize::MAX)?
         })
     }
 
@@ -397,80 +449,85 @@ impl History {
     /// One replay of the whole log, as a reopen without limits does it.
     pub(super) fn replay(&self) -> Result<Activity, LoadError> {
         let mut whole = Activity::new(ActivityLimits::NONE);
-        whole.apply(ActivityInput::Disconnect);
+        whole.hear(None, ActivityInput::Disconnect);
         let mut timings = Vec::new();
-        self.each(|_, record| {
+        self.each(|line, record| {
             timings.extend(record.tool_duration());
             if !record.is_bookkeeping() && !matches!(record, Record::ResumeAt { .. }) {
-                whole.apply(ActivityInput::Replay(record.input()));
+                let place = Some(Place::at(line.at));
+                whole.hear(place, ActivityInput::Replay(record.input()));
             }
             Ok(())
         })?;
         for (subject, call, took) in timings {
-            whole.apply(ActivityInput::RestoreTimings {
-                subject,
-                timings: [(call, took)].into(),
-            });
+            let timings = [(call, took)].into();
+            whole.hear(None, ActivityInput::RestoreTimings { subject, timings });
         }
-        whole.apply(ActivityInput::DrainHighlights);
+        whole.hear(None, ActivityInput::DrainHighlights);
         Ok(whole)
     }
 
-    /// Open the Thread under `limits`, read every page, and compare all it
-    /// shows and all it goes on from with `whole`.
-    pub(super) fn compare(
-        self,
-        whole: &Activity,
-        limits: ActivityLimits,
-    ) -> Result<(Self, Report), LoadError> {
-        let mut report = Report::default();
-        let mut started = std::collections::BTreeSet::new();
+    /// The calls whose start the log has.
+    fn started(&self) -> io::Result<BTreeSet<String>> {
+        let mut started = BTreeSet::new();
         self.each(|_, record| {
             let line = serde_json::to_value(&record)?;
             let event = ["observation", "event"]
                 .iter()
                 .fold(&line, |at, within| at.get(within).unwrap_or(at));
-            if [event.get("kind"), event.get("type")]
-                .iter()
-                .flatten()
-                .any(|kind| *kind == "tool_started")
-            {
+            let kinds = [event.get("kind"), event.get("type")];
+            if kinds.iter().flatten().any(|kind| *kind == "tool_started") {
                 started.extend(event["id"].as_str().map(str::to_owned));
             }
             Ok(())
         })?;
+        Ok(started)
+    }
+
+    /// Give `reader` what it lacks.
+    pub fn serve(&self, reader: &mut Reader) -> io::Result<()> {
+        for held in reader.held() {
+            if let Some(answer) = self.answer(&held)? {
+                let taken = reader.take(answer);
+                assert!(!taken.newest.rejected, "it heard just what the log says");
+            }
+        }
+        Ok(())
+    }
+
+    /// Open the Thread in a Reader that holds `most` Blocks of a newest page,
+    /// read every page, and compare all it shows and all it goes on from
+    /// with `whole`.
+    pub(super) fn compare(&self, whole: &Activity, most: usize) -> Result<Report, LoadError> {
+        let mut report = Report::default();
+        let started = self.started()?;
         let began = Instant::now();
         let opening = self.opening()?;
         report.read = began.elapsed();
         report.turns = opening.outline().turns.len();
         let began = Instant::now();
-        drop(Activity::open(limits, opening));
+        let mut reader = Reader::open(opening);
         report.folded = began.elapsed();
+        reader.grow_to(most);
 
-        let mut reader = Reader::open(self, limits)?;
-        report.states("roster", roster(whole), roster(&reader.activity));
-        let subjects = reader.subjects();
+        report.states("roster", roster(whole.view()), roster(reader.view()));
+        let subjects = subjects(reader.view());
         report.subjects = subjects.len();
         for subject in &subjects {
-            if reader.activity.starts_at(subject).is_none() {
-                reader.show(subject)?;
-            }
-            let who = if *subject == Subject::Main {
-                "Main carries"
-            } else {
-                "Subagent carries"
-            };
-            let live = &reader.activity;
-            let carried = [whole, live].map(|it| it.carried(subject, live, &started));
-            let [expected, carried] = carried;
-            report.states(who, expected, carried);
+            // As it goes on unread, and from its page.
+            report.carries(whole, &reader, subject, &started);
+            reader.show(subject);
+            self.serve(&mut reader)?;
+            report.carries(whole, &reader, subject, &started);
             report.pages += 1;
-            while reader.scroll_back(subject)? {
+            while reader.scroll_back(subject) {
+                self.serve(&mut reader)?;
                 report.pages += 1;
             }
-            reader.activity.apply(ActivityInput::DrainHighlights);
-            report.stitched(whole, &reader, subject);
+            reader.hear(None, ActivityInput::DrainHighlights);
+            report.subject(whole, &reader, subject);
+            report.names(whole, &reader, subject);
         }
-        Ok((reader.history, report))
+        Ok(report)
     }
 }

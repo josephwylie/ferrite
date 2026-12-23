@@ -18,6 +18,7 @@ use ferrite_core::disk::{rename_over, replace_file, sync_dir};
 use ferrite_core::header::{LoadError, ThreadMeta, ThreadSummary};
 use ferrite_core::project::ProjectId;
 use ferrite_core::provider::Provider;
+use ferrite_core::thread_log::page::Place;
 use ferrite_core::thread_log::activity::{Execution as PersistedExecution, PersistedActivity};
 use ferrite_core::thread_log::{
     Base, Facts, Header, LogRecord, PersistedBinding, Record, Summary, SCHEMA_VERSION,
@@ -870,6 +871,8 @@ impl Store {
             fully_synced: std::time::Instant::now(),
             facts: tail.facts,
             len: tail.len,
+            flushed_last: tail.len,
+            told: None,
             last_mark: tail.last_mark,
             mark_len: tail.mark_len,
             broken: None,
@@ -2966,6 +2969,12 @@ impl ThreadWriter {
         }
     }
 
+    /// Where the line last recorded stands in the log, or will once it is
+    /// flushed: what a `Reader` hears that line by.
+    pub fn place(&mut self) -> Place {
+        Place::at(self.lock().last_at())
+    }
+
     /// Persist the values observed at a live completion.
     pub fn record_completion(
         &mut self,
@@ -3140,6 +3149,11 @@ struct WriterState {
     facts: Facts,
     /// The log's length, as far as this writer has written it.
     len: u64,
+    /// Where the last record written starts, a mark or an amendment aside.
+    flushed_last: u64,
+    /// How many of the buffered records before the last were measured, and
+    /// how long they are, once the place of one was told (`last_at`).
+    told: Option<(usize, u64)>,
     /// Where the newest mark starts, and how long it is.
     last_mark: Option<u64>,
     mark_len: usize,
@@ -3368,7 +3382,7 @@ impl WriterState {
                 .pending_flush
                 .as_ref()
                 .map_or(0, |append| append.bytes.len() as u64);
-        let tracker = &mut self.tracker;
+        let (tracker, last) = (&mut self.tracker, &mut self.flushed_last);
         flush_records(
             &mut self.file,
             &mut self.buffer,
@@ -3378,9 +3392,11 @@ impl WriterState {
                 if let Some(tracker) = tracker.as_mut() {
                     tracker.observe(at, record);
                 }
+                *last = at;
                 at += len as u64;
             },
         )?;
+        self.told = None;
         self.buffered_since = None;
         if wrote {
             self.len = self.file.metadata()?.len();
@@ -3411,15 +3427,31 @@ impl WriterState {
         Ok(())
     }
 
-    /// Whether a mark is due: the bytes since the last one.
+    /// Whether a mark is due: the bytes since the last one. Not ahead of
+    /// buffered records whose place was told, which it would move.
     fn mark_due(&self) -> bool {
-        self.since_mark() >= self.mark_spacing.max(16 * self.mark_len as u64)
+        self.told.is_none()
+            && self.since_mark() >= self.mark_spacing.max(16 * self.mark_len as u64)
     }
 
     /// Bytes written since the newest mark (or the header).
     fn since_mark(&self) -> u64 {
         let marked = self.last_mark.map_or(0, |at| at + self.mark_len as u64);
         self.len.saturating_sub(marked)
+    }
+
+    /// Where the last record starts, buffered or flushed.
+    fn last_at(&mut self) -> u64 {
+        let Some(last) = self.buffer.len().checked_sub(1) else {
+            return self.flushed_last;
+        };
+        let (measured, bytes) = self.told.get_or_insert_default();
+        for record in &self.buffer[*measured..last] {
+            // One that does not encode is never written, nor any after it.
+            *bytes += line(record).map_or(0, |line| line.len() as u64);
+        }
+        *measured = last;
+        self.len + *bytes
     }
 
     /// Append a mark restating the facts as they are now.
@@ -3489,6 +3521,9 @@ impl WriterState {
         self.shared.worker().poke();
         if let Some(tracker) = self.tracker.as_mut() {
             tracker.observe(at, &record);
+        }
+        if !record.is_bookkeeping() {
+            self.flushed_last = at;
         }
         if let Some(facts) = record.facts() {
             self.facts = facts.clone();

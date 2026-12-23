@@ -2,17 +2,18 @@
 //! touch. From it the log's reader learns where a page can start, what that
 //! page needs from before it, and which later lines land in it.
 
+use std::collections::BTreeSet;
 use std::ops::RangeInclusive;
 
 use serde::{Deserialize, Serialize};
 
 use super::paged::{Roster, ToldIds};
 use super::{
-    Activity, ActivityEvent, ActivityLimits, AgentKey, AgentStatus, ExecutionEvent, Start, Subject,
-    SubjectState,
+    Activity, ActivityEvent, ActivityLimits, AgentKey, AgentStatus, ExecutionEvent, Record, Start,
+    Subject, SubjectState,
 };
 use crate::thread_log::page::{Line, Page, Place};
-use crate::transcript::{self, Input};
+use crate::transcript::{self, Input, Open};
 use crate::SessionEvent;
 
 pub struct Pass(Activity);
@@ -220,7 +221,17 @@ impl Pass {
     /// Let go of all of `subject` that nothing after `at` touches.
     pub fn cut(&mut self, subject: &Subject, at: Place) -> Option<Carried> {
         let limits = self.0.limits;
-        Some(self.0.state_mut(subject)?.cut(at, limits))
+        let state = self.0.state_mut(subject)?;
+        let carried = state.cut(at, limits);
+        let runs = |call: &String| state.transcript.holds(call);
+        state.timings.retain(|call, _| runs(call));
+        Some(carried)
+    }
+
+    /// What a page of `subject` would carry over a cut where the log ends now.
+    pub fn carried(&self, subject: &Subject) -> Option<Carried> {
+        let state = self.state(subject)?;
+        Some(state.carried(&state.open()))
     }
 
     /// What `subject` was told by id so far.
@@ -243,19 +254,21 @@ impl Pass {
     pub fn resume(&mut self, page: Page) {
         let limits = self.0.limits;
         let subject = self.0.resolve_subject(&page.subject);
-        let stands = page.told.as_ref().map(|told| told.stands());
+        let told = page.told.clone();
         let page = Activity::alone(page);
-        if let (Some(stands), Some((page, _)), Some(held)) =
-            (stands, page, self.0.state_mut(&subject))
+        if let (Some(told), Some((page, _)), Some(held)) =
+            (told, page, self.0.state_mut(&subject))
         {
-            held.adopt(page, stands, limits);
+            held.adopt(page, told, limits);
             // The lines of the page landed when they were first heard.
             held.transcript.landed();
         }
     }
 
-    pub fn roster(&self) -> Roster {
-        Roster::of(&self.0)
+    /// Who the Subagents are. `rest` answers the page of one that holds
+    /// nothing and goes on where the log ends.
+    pub fn roster<E>(&self, rest: impl Fn(Subject) -> Result<Page, E>) -> Result<Roster, E> {
+        Roster::of(&self.0, rest)
     }
 }
 
@@ -263,33 +276,62 @@ impl SubjectState {
     fn landed(&mut self) -> Vec<Place> {
         let rows = self.transcript.landed();
         rows.iter()
-            .filter_map(|row| {
-                let serial = self.authors.get(row)?;
-                let at = self
-                    .records
-                    .binary_search_by_key(serial, |record| record.serial);
-                Some(Place::at(self.records[at.ok()?].sequence))
-            })
+            .filter_map(|row| Some(self.authors.get(row)?.key.line))
             .collect()
     }
 
-    fn cut(&mut self, at: Place, limits: ActivityLimits) -> Carried {
+    /// What later lines still land on.
+    fn open(&self) -> Open {
         let mut open = self.transcript.open();
-        let standing = Standing {
-            status: self.status,
-            went_on: self.went_on,
-            transcript: self.transcript.standing(&open),
-        };
         for record in &self.records {
             if let Input::Event(SessionEvent::ToolStarted { id, .. }) = &record.input {
                 open.early.remove(id);
             }
         }
         open.calls.append(&mut open.early);
-        let (rows, authors) = (&open.rows, &self.authors);
-        self.records.retain(|record| match &record.input {
+        open
+    }
+
+    fn carried(&self, open: &Open) -> Carried {
+        Carried {
+            standing: Standing {
+                status: self.status,
+                went_on: self.went_on,
+                transcript: self.transcript.standing(open),
+            },
+            lines: self
+                .kept(open)
+                .into_iter()
+                .map(|at| &self.records[at])
+                .map(|record| Place::at(record.sequence)..=Place::at(record.last))
+                .collect(),
+        }
+    }
+
+    /// Which records draw what is `open`: those that made it, each after the
+    /// clock that stamped it. The clock itself is always kept, for a row
+    /// that comes next.
+    fn kept(&self, open: &Open) -> BTreeSet<usize> {
+        let mut kept = BTreeSet::new();
+        let mut clock = None;
+        for (at, record) in self.records.iter().enumerate() {
+            if matches!(record.input, Input::ClockObservation { .. }) {
+                clock = Some(at);
+            } else if self.made(record, open) {
+                kept.extend(clock);
+                kept.insert(at);
+            }
+        }
+        kept.extend(clock);
+        kept
+    }
+
+    /// Whether `record` made any of what is `open`.
+    fn made(&self, record: &Record, open: &Open) -> bool {
+        match &record.input {
             Input::Event(
                 SessionEvent::ToolStarted { id, .. }
+                | SessionEvent::ToolDraft { id, .. }
                 | SessionEvent::ToolOutputDelta { id, .. }
                 | SessionEvent::FileChanges { id, .. }
                 | SessionEvent::ToolCompleted { id, .. }
@@ -297,31 +339,34 @@ impl SubjectState {
             ) => open.calls.contains(id),
             Input::Event(SessionEvent::ToolSummary { ids, .. }) => {
                 let row = self.transcript.captioned(ids);
-                row.is_some_and(|row| rows.contains(&row))
+                row.is_some_and(|row| open.rows.contains(&row))
             }
             // A compaction's row.
-            Input::Event(SessionEvent::Progress { .. }) => rows
-                .iter()
-                .any(|row| authors.get(row) == Some(&record.serial)),
+            Input::Event(SessionEvent::Progress { .. }) => open.rows.iter().any(|row| {
+                let author = self.authors.get(row);
+                author.is_some_and(|author| author.last == record.serial)
+            }),
             _ => false,
-        });
+        }
+    }
+
+    /// Hold nothing from before `at` but what is still open, unseen.
+    pub(super) fn cut(&mut self, at: Place, limits: ActivityLimits) -> Carried {
+        let open = self.open();
+        let carried = self.carried(&open);
+        let kept = self.kept(&open);
+        let records = std::mem::take(&mut self.records).into_iter().enumerate();
+        let records = records.filter(|(at, _)| kept.contains(at));
+        self.records = records.map(|(_, record)| record).collect();
         self.bytes = self.records.iter().map(|record| record.bytes).sum();
-        self.timings.retain(|call, _| open.calls.contains(call));
         self.start = Some(Start {
             at: at.offset(),
-            standing: standing.clone(),
+            standing: carried.standing.clone(),
         });
         let runtime = self.transcript.runtime();
         self.transcript.shed();
         self.rebuild(limits);
         self.transcript.restore_runtime(runtime);
-        Carried {
-            standing,
-            lines: self
-                .records
-                .iter()
-                .map(|record| Place::at(record.sequence)..=Place::at(record.last))
-                .collect(),
-        }
+        carried
     }
 }

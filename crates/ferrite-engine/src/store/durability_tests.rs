@@ -1061,3 +1061,60 @@ fn a_thinking_estimate_is_never_logged() {
     assert!(log.iter().all(|line| !line.contains("1400")), "{log:?}");
     assert_eq!(store.load(id).unwrap().prompt_texts(), vec!["think"]);
 }
+
+/// The place a line was told at while it was buffered is where it stands,
+/// whatever joined it, and whatever else was appended meanwhile: marks and
+/// amendments.
+#[test]
+fn a_line_stands_where_the_writer_said_it_would() {
+    let dir = scratch("place");
+    let limits = ferrite_core::activity::ActivityLimits::default();
+    let store = Store::with_flush_interval(&dir, std::time::Duration::from_secs(3600))
+        .unwrap()
+        .scaled(512, limits);
+    let (id, mut writer) = store.create(Provider::Claude, None, main()).unwrap();
+    let mut told = Vec::new();
+    for at in 0..400u64 {
+        let text = format!("[{at}]");
+        let event = match at % 7 {
+            0 => SessionEvent::ToolOutputDelta {
+                id: text.clone(),
+                text: "out".into(),
+            },
+            6 if at % 3 == 0 => SessionEvent::Closed {
+                reason: text.clone(),
+            },
+            _ => SessionEvent::TextDelta { text: text.clone() },
+        };
+        writer.record_event(&event, None).unwrap();
+        told.push((writer.place(), text));
+        match at % 41 {
+            13 => writer.flush().unwrap(),
+            27 => {
+                let title = format!("title {at}");
+                store.set_title(id, title, Some(&mut writer)).unwrap();
+                assert_eq!(writer.place(), told.last().unwrap().0);
+                let model = Some(format!("({at})"));
+                store
+                    .commit_handover(Provider::Claude, model, &mut writer, vec![])
+                    .unwrap();
+                told.push((writer.place(), format!("({at})")));
+            }
+            40 => {
+                writer.flush_fully().unwrap();
+                assert_eq!(writer.place(), told.last().unwrap().0);
+            }
+            _ => {}
+        }
+    }
+    writer.flush_fully().unwrap();
+    let log = fs::read_to_string(dir.join(id.to_string()).join("log.jsonl")).unwrap();
+    for (place, text) in told {
+        let at = place.offset() as usize;
+        assert_eq!(&log[at - 1..at], "\n", "{text} at {at}");
+        let line = log[at..].lines().next().unwrap();
+        assert!(line.contains(&text), "{text} at {at}: {line}");
+    }
+    let marks = log.matches(r#"{"type":"mark""#).count();
+    assert!(marks >= 5, "{marks} marks to stand among");
+}

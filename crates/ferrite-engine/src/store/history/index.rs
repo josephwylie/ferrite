@@ -4,14 +4,15 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::io::{self, Seek, SeekFrom};
+use std::ops::Range;
 
-use ferrite_core::activity::{ActivityEvent, AgentKey, Pass, Subject, Told, ToldIds};
-use ferrite_core::thread_log::page::{Line, Page, Place, Stretch};
+use ferrite_core::activity::{ActivityEvent, AgentKey, Pass, Subject, Told};
+use ferrite_core::thread_log::page::{Line, Page, Place, Span, Stretch};
 use ferrite_core::thread_log::LogRecord;
 use ferrite_core::transcript::Input;
 use ferrite_core::SessionEvent;
 
-use super::track::Track;
+use super::track::{Piece, Track};
 use super::{read, Run};
 
 /// Every Subject's history, by the name it goes by where the log ends.
@@ -52,71 +53,6 @@ impl Tracks {
             }
         }
     }
-
-    /// The page of `subject` that holds pieces `pieces`. `resolve` names a
-    /// Subagent as it is now.
-    pub fn page(
-        &self,
-        file: &File,
-        subject: Subject,
-        track: &Track,
-        pieces: std::ops::Range<usize>,
-        resolve: impl Fn(&AgentKey) -> AgentKey,
-        read_at: u64,
-        told: impl FnOnce() -> Option<ToldIds>,
-    ) -> io::Result<Page> {
-        let next = track.pieces.get(pieces.end).map(|piece| piece.start);
-        let end = next.unwrap_or(u64::MAX);
-        let goes_on = pieces.start > 0;
-        let held = &track.pieces[pieces];
-        let first = &held[0];
-
-        let mut before = first.before.clone();
-        let mut lines: Vec<Run> = held
-            .iter()
-            .flat_map(|piece| &piece.lines)
-            .copied()
-            .collect();
-        let mut owed = Vec::new();
-        let landed = held.iter().flat_map(|piece| &piece.owed);
-        // A line names its Subagent as it was known then.
-        let aliases = self.aliases.iter().filter(|(_, to)| match &subject {
-            Subject::Main => false,
-            Subject::Subagent(key) => resolve(to) == *key,
-        });
-        // How the Subject stood is known where the page starts.
-        let landed = landed.map(|owed| owed.line);
-        let landed = landed.filter(|line| line.at >= first.start);
-        for line in landed.chain(aliases.map(|(line, _)| *line)) {
-            match line.at {
-                at if at < first.start => before.push(line),
-                at if at < end => lines.push(line),
-                _ => owed.push(line),
-            }
-        }
-        let read = |mut runs: Vec<Run>| -> io::Result<Vec<Line>> {
-            runs.sort_unstable();
-            runs.dedup();
-            read(file, &runs)
-        };
-        let stretch = Stretch {
-            standing: first.standing.clone(),
-            before: read(before)?,
-            lines: read(lines)?,
-            owed: read(owed)?,
-        };
-        let known_as = track.known_as(first.start).clone();
-        let start = Place::at(first.start);
-        Ok(Page::new(
-            subject,
-            known_as,
-            [start, Place::at(read_at)],
-            next.map(Place::at),
-            stretch,
-            goes_on,
-            next.is_none().then(told).flatten(),
-        ))
-    }
 }
 
 /// The log so far, line by line.
@@ -127,6 +63,8 @@ pub(super) struct Index {
     piece: u64,
     pub pass: Pass,
     pub tracks: Tracks,
+    /// The last line that says anything.
+    pub last: Place,
 }
 
 impl Index {
@@ -136,6 +74,7 @@ impl Index {
             piece,
             pass: Pass::default(),
             tracks: Tracks::new(),
+            last: Place::at(0),
         }
     }
 
@@ -144,6 +83,7 @@ impl Index {
             return Ok(());
         };
         let place = Place::at(line.at);
+        self.last = place;
         let record = Line { place, record };
         match &input {
             Input::Event(SessionEvent::ConversationReset { .. }) => {
@@ -214,25 +154,90 @@ impl Index {
         }
     }
 
+    /// Pieces `pieces` of `subject`, whose track is `track`.
+    pub fn page(
+        &self,
+        subject: &Subject,
+        track: &Track,
+        pieces: Range<usize>,
+    ) -> io::Result<Page> {
+        let next = track.pieces.get(pieces.end).map(|piece| piece.start);
+        self.page_of(subject, track, &track.pieces[pieces], next)
+    }
+
+    /// A page of `subject` with no line in it, where the log ends at `end`:
+    /// what it goes on from while nobody reads it.
+    pub fn rest(&self, subject: &Subject, end: u64) -> io::Result<Page> {
+        let met = Track::new(subject.clone());
+        let track = self.tracks.of(subject).unwrap_or(&met);
+        let carried = self.pass.carried(subject);
+        let rest = track.piece_from(end, carried.expect("a Subject the fold knows"));
+        self.page_of(subject, track, &[rest], None)
+    }
+
+    /// The page that holds `held`, pieces that end where the one at `next`
+    /// starts, or where the log does.
+    fn page_of(
+        &self,
+        subject: &Subject,
+        track: &Track,
+        held: &[Piece],
+        next: Option<u64>,
+    ) -> io::Result<Page> {
+        let end = next.unwrap_or(u64::MAX);
+        let first = &held[0];
+
+        let mut before = first.before.clone();
+        let lines = held.iter().flat_map(|piece| &piece.lines);
+        let mut lines: Vec<Run> = lines.copied().collect();
+        let mut owed = Vec::new();
+        let landed = held.iter().flat_map(|piece| &piece.owed);
+        // A line names its Subagent as it was known then.
+        let aliases = self.tracks.aliases.iter().filter(|(_, to)| match subject {
+            Subject::Main => false,
+            Subject::Subagent(key) => self.pass.resolve(to) == *key,
+        });
+        // How the Subject stood is known where the page starts.
+        let landed = landed.map(|owed| owed.line);
+        let landed = landed.filter(|line| line.at >= first.start);
+        for line in landed.chain(aliases.map(|(line, _)| *line)) {
+            match line.at {
+                at if at < first.start => before.push(line),
+                at if at < end => lines.push(line),
+                _ => owed.push(line),
+            }
+        }
+        let read = |mut runs: Vec<Run>| -> io::Result<Vec<Line>> {
+            runs.sort_unstable();
+            runs.dedup();
+            read(&self.file, &runs)
+        };
+        let stretch = Stretch {
+            standing: first.standing.clone(),
+            before: read(before)?,
+            lines: read(lines)?,
+            owed: read(owed)?,
+        };
+        let told = next.is_none().then(|| self.pass.told_ids(subject));
+        let span = Span {
+            start: Place::at(first.start),
+            end: next.map(Place::at),
+            read: self.last,
+        };
+        let known_as = track.known_as(first.start).clone();
+        Ok(Page::new(subject.clone(), known_as, span, stretch, told.flatten()))
+    }
+
     /// Hold the last piece of `subject` whole again.
     fn resume(&mut self, subject: &Subject) -> io::Result<()> {
         let Some(track) = self.tracks.of(subject) else {
             return Ok(());
         };
-        let last = track.pieces.len() - 1;
         // The pass over the log reads on from where it was.
         let mut file = &self.file;
         let reading = file.stream_position()?;
-        let resolve = |key: &AgentKey| self.pass.resolve(key);
-        let page = self.tracks.page(
-            file,
-            subject.clone(),
-            track,
-            last..last + 1,
-            resolve,
-            0,
-            || self.pass.told_ids(subject),
-        )?;
+        let last = track.pieces.len() - 1;
+        let page = self.page(subject, track, last..last + 1)?;
         file.seek(SeekFrom::Start(reading))?;
         self.pass.resume(page);
         Ok(())

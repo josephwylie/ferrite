@@ -8,14 +8,17 @@ use std::sync::{mpsc::Receiver, Arc};
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::provider::Provider;
+use crate::thread_log::page::Place;
 use crate::transcript::{self, BlockId, Input, Lexer, Transcript};
 use crate::{Decision, SessionEvent, ToolResult, TurnOutcome};
 
 mod paged;
 mod pass;
+mod reader;
 
 pub use paged::{Roster, Rows, ToldIds};
 pub use pass::{Carried, Heard, Pass, Standing, Told};
+pub use reader::{Reader, Taken};
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
 pub struct AgentKey(String);
@@ -488,6 +491,28 @@ struct Start {
     standing: Standing,
 }
 
+/// Names a row of a Thread for good, whether its line was heard live, read
+/// with a page or replayed: a `BlockId` names it in one fold only. A row no
+/// line began (`Input::Event(SessionEvent::ToolDraft)`) is named by where the
+/// log stood.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
+pub struct RowKey {
+    /// The line that began it.
+    line: Place,
+    /// How many rows that line began before it.
+    nth: u32,
+}
+
+/// Which records made a row what it says.
+#[derive(Clone, Copy)]
+struct Author {
+    /// The serial of the last that gave it content.
+    last: u64,
+    key: RowKey,
+}
+
 struct SubjectState {
     transcript: Transcript,
     highlights: Receiver<Input>,
@@ -495,12 +520,14 @@ struct SubjectState {
     bytes: usize,
     /// The serial the next record takes.
     serials: u64,
-    /// For each Block, the last record that gave it content: created it,
-    /// or streamed into it. A Block another record only settled (a tool's
+    /// For each Block, the record that created it and the last that gave it
+    /// content: created it, or streamed into it. A Block another record only settled (a tool's
     /// result, a prompt's time) is not that record's. Kept past the
     /// Transcript's own eviction until the record that began the Block is
     /// trimmed: a later record's part of it outlives the Block itself.
-    authors: BTreeMap<BlockId, u64>,
+    authors: BTreeMap<BlockId, Author>,
+    /// The calls still being written: their rows are of no line yet.
+    drafts: BTreeSet<String>,
     seen: BTreeSet<String>,
     seen_order: VecDeque<String>,
     retracted: BTreeSet<String>,
@@ -530,6 +557,11 @@ struct SubjectState {
     /// Where the content held begins, when the history before it is not
     /// here: records before it draw unseen rows, there for what lands on them.
     start: Option<Start>,
+    /// Nobody reads it: it goes on from the end of its history, and what it
+    /// draws is cut away again (`Activity::hide`).
+    hidden: bool,
+    /// The last line of the log it heard, or read with its page.
+    heard: u64,
 }
 
 impl SubjectState {
@@ -542,6 +574,7 @@ impl SubjectState {
             bytes: 0,
             serials: 0,
             authors: BTreeMap::new(),
+            drafts: BTreeSet::new(),
             seen: BTreeSet::new(),
             seen_order: VecDeque::new(),
             retracted: BTreeSet::new(),
@@ -560,6 +593,8 @@ impl SubjectState {
             rehydrated: false,
             truncated: false,
             start: None,
+            hidden: false,
+            heard: 0,
         }
     }
 
@@ -761,16 +796,21 @@ impl SubjectState {
             }
             return transcript::Update::default();
         }
+        let undrafted = self.settle_drafts(&input);
         let newest = self.transcript.blocks().last().map(|block| block.id);
         if self.past {
             self.transcript.swap_past();
         }
-        let update = self.transcript.apply(input.clone());
+        let mut update = self.transcript.apply(input.clone());
         if self.past {
             self.transcript.swap_past();
         }
+        update.evicted.extend(undrafted);
         if !update.evicted.is_empty() {
             self.truncated = true;
+        }
+        if let Some(call) = drafts(&input).filter(|_| !update.dirty.is_empty()) {
+            self.drafts.insert(call.clone());
         }
         if matches!(input, Input::Highlighted { .. }) {
             return update;
@@ -802,7 +842,11 @@ impl SubjectState {
             .filter(|last| last.stream == stream && last.content_id == content_id)
             .filter(|last| last.past == self.past)
             .is_some_and(|last| {
-                if append_delta(&mut last.input, &input) {
+                if redraft(&mut last.input, &input) {
+                    self.bytes -= last.bytes;
+                    last.bytes = bytes;
+                    true
+                } else if append_delta(&mut last.input, &input) {
                     last.bytes += bytes;
                     last.last = sequence;
                     true
@@ -833,7 +877,7 @@ impl SubjectState {
         let reach = attribute(
             &mut self.authors,
             &self.transcript,
-            record.serial,
+            [record.serial, record.sequence],
             &record.input,
             &update,
             newest,
@@ -959,7 +1003,7 @@ impl SubjectState {
         if self
             .authors
             .range(..=reach)
-            .any(|(_, author)| *author > through)
+            .any(|(_, author)| author.last > through)
         {
             return self.rebuild(limits);
         }
@@ -1039,15 +1083,16 @@ impl SubjectState {
     /// (`Input::Joined`).
     fn retire(&mut self, over: Input, sequence: u64) -> Retired {
         let ran = self.transcript.ran();
+        let undrafted = self.settle_drafts(&over);
         let newest = self.transcript.blocks().last().map(|block| block.id);
-        let update = self.transcript.apply(over.clone());
+        let mut update = self.transcript.apply(over.clone());
+        update.evicted.extend(undrafted);
         let ended = !update.dirty.is_empty() || update.held.is_some() || self.transcript.ran() != ran;
         if self.retained {
-            let serial = self.serials;
             let reach = attribute(
                 &mut self.authors,
                 &self.transcript,
-                serial,
+                [self.serials, sequence],
                 &over,
                 &update,
                 newest,
@@ -1055,6 +1100,35 @@ impl SubjectState {
             self.record(over, sequence, reach);
         }
         Retired { update, ended }
+    }
+
+    /// What a call still being written shows is of no line. The line that
+    /// starts it draws its own row, and one that ends the turn first leaves
+    /// none, so that the row stands where a replay draws it. Answers the
+    /// rows that went.
+    fn settle_drafts(&mut self, input: &Input) -> Vec<BlockId> {
+        if self.drafts.is_empty() || self.past {
+            return Vec::new();
+        }
+        let settled: Vec<String> = match input {
+            Input::Event(SessionEvent::ToolStarted { id, .. }) => {
+                self.drafts.take(id).into_iter().collect()
+            }
+            Input::Retired
+            | Input::Revived
+            | Input::Event(SessionEvent::TurnEnded { .. } | SessionEvent::Closed { .. }) => {
+                std::mem::take(&mut self.drafts).into_iter().collect()
+            }
+            _ => return Vec::new(),
+        };
+        self.records.retain(|record| {
+            let gone = drafts(&record.input).is_some_and(|id| settled.contains(id));
+            self.bytes -= if gone { record.bytes } else { 0 };
+            !gone
+        });
+        let rows = self.transcript.undraw(&settled);
+        self.authors.retain(|row, _| !rows.contains(row));
+        rows
     }
 
     /// Keep an input the Transcript has taken, for a rebuild to take again.
@@ -1118,7 +1192,7 @@ impl SubjectState {
             record.reach = attribute(
                 &mut self.authors,
                 &self.transcript,
-                serial,
+                [serial, sequence],
                 &record.input,
                 &update,
                 newest,
@@ -1348,6 +1422,10 @@ pub struct Activity {
     sequence: u64,
     connected: bool,
     limited: bool,
+    /// It lives on from pages (`Activity::open`).
+    paged: bool,
+    /// Where the last line it was told of stands in the log (`hear`).
+    said: u64,
     /// What the Server's PR watching holds of the Thread (ADR 0046): not
     /// the provider's word, so no input carries it. Its owner sets it
     /// (`set_watching`): the Engine from the Thread's watches, a window
@@ -1380,6 +1458,8 @@ impl Activity {
             sequence: 0,
             connected: false,
             limited: false,
+            paged: false,
+            said: 0,
             watching: Default::default(),
             delegating: Default::default(),
         }
@@ -1460,7 +1540,13 @@ impl Activity {
     }
 
     pub fn apply(&mut self, input: ActivityInput) -> ActivityUpdate {
+        debug_assert!(!self.paged, "it hears by place (`hear`)");
         self.sequence = self.sequence.wrapping_add(1);
+        self.take(input)
+    }
+
+    /// Take `input`, which `sequence` orders among all others.
+    fn take(&mut self, input: ActivityInput) -> ActivityUpdate {
         let mut update = match input {
             ActivityInput::Main { input, at } => self.main_input(input, at, true),
             ActivityInput::Observe {
@@ -2315,6 +2401,7 @@ impl Activity {
             < self.limits.max_children;
         let mut state = SubjectState::new(self.limits);
         state.retained = retained;
+        state.hidden = self.paged;
         if !retained {
             state.truncated = true;
             state.coverage = TranscriptCoverage::Partial;
@@ -2566,6 +2653,8 @@ impl Activity {
                 target.state.rehydrated |= source.state.rehydrated;
                 target.state.truncated |= source.state.truncated;
                 target.state.start = target.state.start.take().or(source.state.start.take());
+                target.state.hidden &= source.state.hidden;
+                target.state.heard = target.state.heard.max(source.state.heard);
                 if target.state.coverage == TranscriptCoverage::Unavailable {
                     target.state.coverage = source.state.coverage;
                 }
@@ -2879,7 +2968,7 @@ impl<'a> SubjectView<'a> {
         !self.state.retained || self.state.rehydrated
     }
     pub fn retained(self) -> bool {
-        self.state.retained
+        self.state.retained && !self.state.hidden
     }
 }
 
@@ -2941,7 +3030,7 @@ impl<'a> AgentView<'a> {
         self.agent.state.coverage()
     }
     pub fn retained(self) -> bool {
-        self.agent.state.retained
+        self.agent.state.retained && !self.agent.state.hidden
     }
     pub fn last_outcome(self) -> Option<&'a TurnOutcome> {
         self.agent.state.last_outcome.as_ref()
@@ -3133,18 +3222,31 @@ fn delivery_id(event: &ExecutionEvent, id: Option<&str>) -> Option<String> {
 /// Note what one record's input wrote, for trimming it later: name it the
 /// author of every Block it gave content, and answer the newest Block it
 /// wrote at all. `newest` is the newest Block before the input applied.
+///
+/// The record is its `serial`, begun by the line at `line`.
 fn attribute(
-    authors: &mut BTreeMap<BlockId, u64>,
+    authors: &mut BTreeMap<BlockId, Author>,
     transcript: &Transcript,
-    serial: u64,
+    [serial, line]: [u64; 2],
     input: &Input,
     update: &transcript::Update,
     newest: Option<BlockId>,
 ) -> Option<BlockId> {
+    let mut write = |row: BlockId| {
+        if let Some(author) = authors.get_mut(&row) {
+            author.last = serial;
+            return;
+        }
+        let line = Place::at(line);
+        let before = authors.values().rev();
+        let nth = before.take_while(|author| author.key.line == line).count() as u32;
+        let key = RowKey { line, nth };
+        authors.insert(row, Author { last: serial, key });
+    };
     let extends = extends(input);
     for id in &update.dirty {
         if extends || newest.is_none_or(|newest| *id > newest) {
-            authors.insert(*id, serial);
+            write(*id);
         }
     }
     // A repeated start, or a summary part's unchanged snapshot, changes
@@ -3165,7 +3267,7 @@ fn attribute(
         _ => None,
     };
     if let Some(id) = consulted {
-        authors.insert(id, serial);
+        write(id);
     }
     let drawn = update.dirty.iter().copied().max().max(consulted);
     drawn.or(update.held)
@@ -3236,6 +3338,24 @@ fn extends(input: &Input) -> bool {
                     | SessionEvent::ReasoningSummaryPart { .. }
             )
     )
+}
+
+/// The call `input` says is being written.
+fn drafts(input: &Input) -> Option<&String> {
+    match input {
+        Input::Event(SessionEvent::ToolDraft { id, .. }) => Some(id),
+        _ => None,
+    }
+}
+
+/// Take `next` in place of `previous`, when both are drafts of one call: each
+/// is all that is written so far.
+fn redraft(previous: &mut Input, next: &Input) -> bool {
+    let same = drafts(previous).is_some() && drafts(previous) == drafts(next);
+    if same {
+        previous.clone_from(next);
+    }
+    same
 }
 
 fn append_delta(previous: &mut Input, next: &Input) -> bool {

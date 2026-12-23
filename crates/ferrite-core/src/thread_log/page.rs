@@ -1,7 +1,7 @@
-//! A Thread's history in pieces a reader can take one at a time: the outline
-//! of its log, and pages of one Subject, newest first. The log's reader (the
-//! Store) makes them; an Activity folds them (`Activity::open`,
-//! `Activity::prepend`), and nothing between the two looks inside one.
+//! A Thread's history in pieces a window can take one at a time: what opens
+//! it, and pages of one Subject, newest first. The Store makes them from the
+//! log and a `Reader` folds them, on either side of a link; nothing between
+//! the two looks inside one.
 
 use serde::{Deserialize, Serialize};
 
@@ -15,7 +15,7 @@ use super::{LogRecord, PersistedProgress, Record, StoredPhase};
 /// Lines never move, but later ones can join the words on both sides of a
 /// place (a retraction, a snapshot) or drop them (a rewind). No page starts
 /// or ends there any more, and the reader says so.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Place(u64);
 
@@ -35,13 +35,57 @@ pub struct Line {
     pub record: LogRecord,
 }
 
-/// Which page of a Subject to read: what an Activity asks for
-/// (`Activity::next_page`), and the only page it then takes.
+/// A page a `Reader` holds, by where it stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum PageAt {
-    Newest,
-    /// The one that ends where a page already loaded starts.
-    Before(Place),
+pub struct Span {
+    pub start: Place,
+    /// Where the page after it starts; `None` for the newest, which grows.
+    pub end: Option<Place>,
+    /// The last line the log had when it was read.
+    pub read: Place,
+}
+
+/// What a `Reader` holds of one Subject, and so what it lacks: the question
+/// the Store answers (`History::answer`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Held {
+    pub subject: Subject,
+    /// `None` until its newest page comes.
+    pub newest: Option<Span>,
+    /// The newest page has grown long: let it start later, where it can.
+    pub long: bool,
+    /// Those before it, newest first, each ending where the one before
+    /// starts.
+    pub older: Vec<Span>,
+    /// One page more, before all of these.
+    pub more: bool,
+}
+
+/// What `Held` lacked when the last line of the log was the one at `read`.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Answer {
+    pub subject: Subject,
+    pub read: Place,
+    /// `None`: the one held still goes on from where it starts.
+    pub newest: Option<Page>,
+    /// All the older pages it now holds, newest first.
+    pub older: Vec<Older>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub enum Older {
+    /// The one held that is this stretch still stands.
+    Held(Span),
+    Read(Page),
+}
+
+impl Older {
+    pub fn span(&self) -> Span {
+        match self {
+            Self::Held(span) => *span,
+            Self::Read(page) => page.span,
+        }
+    }
 }
 
 /// One stretch of a Subject's history that folds complete on its own: its
@@ -52,16 +96,11 @@ pub struct Page {
     pub(crate) subject: Subject,
     /// By the name it had where the page starts, which `stretch` may use.
     pub(crate) known_as: Subject,
-    pub(crate) start: Place,
-    /// Where the next page starts; `None` for the newest.
-    pub(crate) end: Option<Place>,
-    /// How long the log was when this was read.
-    pub(crate) read: Place,
-    /// What the Subject was told by id, when this is its newest page.
+    pub(crate) span: Span,
+    /// How the log leaves the Subject and what it was told by id, when this is
+    /// its newest page.
     pub(crate) told: Option<ToldIds>,
     pub(crate) stretch: Stretch,
-    /// Whether the conversation goes on before this page.
-    goes_on: bool,
 }
 
 /// The lines a page folds.
@@ -78,8 +117,8 @@ pub struct Stretch {
     pub owed: Vec<Line>,
 }
 
-/// What opens a Thread (`Activity::open`): its outline and Main's newest
-/// page, from one read of its log.
+/// What opens a Thread (`Reader::open`): its outline and Main's newest page,
+/// from one read of its log.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Opening {
     pub(crate) outline: Outline,
@@ -89,7 +128,7 @@ pub struct Opening {
 impl Opening {
     /// Both must come from one read.
     pub fn new(outline: Outline, newest: Page) -> Self {
-        debug_assert_eq!((&newest.subject, newest.end), (&Subject::Main, None));
+        debug_assert_eq!((&newest.subject, newest.span.end), (&Subject::Main, None));
         Self { outline, newest }
     }
 
@@ -101,8 +140,6 @@ impl Opening {
 /// What opening a Thread needs that no page of Main holds.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Outline {
-    /// Where the log read ends.
-    pub end: Place,
     pub roster: Roster,
     /// Main's turns since the last conversation reset, oldest first.
     pub turns: Vec<Turn>,
@@ -117,26 +154,19 @@ pub struct Turn {
 }
 
 impl Page {
-    /// `start` is where `stretch.lines` begin; `goes_on`, whether anything
-    /// of the conversation comes before them.
     pub fn new(
         subject: Subject,
         known_as: Subject,
-        [start, read]: [Place; 2],
-        end: Option<Place>,
+        span: Span,
         stretch: Stretch,
-        goes_on: bool,
         told: Option<ToldIds>,
     ) -> Self {
         Self {
             subject,
             known_as,
-            start,
-            end,
-            read,
+            span,
             told,
             stretch,
-            goes_on,
         }
     }
 
@@ -148,7 +178,7 @@ impl Page {
 
     /// Whether the conversation goes on before this page.
     pub(crate) fn goes_on(&self) -> bool {
-        self.goes_on
+        self.span.start.offset() > 0
     }
 }
 
