@@ -1324,11 +1324,18 @@ pub mod testing {
             .unwrap_or_default()
     }
 
-    /// The number of native wrappers seen in a clean render, independent of
-    /// how often GPUI scheduled that wrapper during the frame.
-    pub fn rendered_identities_with_prefix(prefix: &str, cx: &App) -> usize {
+    /// The native wrappers seen in a clean render, independent of how often
+    /// GPUI scheduled each during the frame.
+    pub fn rendered_identities_with_prefix(prefix: &str, cx: &App) -> Vec<SharedString> {
         cx.try_global::<Renders>()
-            .map(|renders| renders.0.keys().filter(|id| id.starts_with(prefix)).count())
+            .map(|renders| {
+                renders
+                    .0
+                    .keys()
+                    .filter(|id| id.starts_with(prefix))
+                    .cloned()
+                    .collect()
+            })
             .unwrap_or_default()
     }
 

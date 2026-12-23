@@ -222,8 +222,8 @@ fn path_scopes_follow_live_transcripts_not_every_history_generation(cx: &mut Tes
     let main = view.read_with(cx, |view, cx| view.panes[0].read(cx).text_namespace());
     assert_eq!(
         cx.update(|_, cx| ferrite_pane::file_links::scopes(cx)),
-        (vec![main.clone()], vec![main.clone()]),
-        "only the live transcript routes ⌘-click and keeps laid-out targets"
+        vec![main.clone()],
+        "only the live transcript routes ⌘-click"
     );
 
     // A Subject switch, there and back, prunes nothing.
@@ -237,12 +237,12 @@ fn path_scopes_follow_live_transcripts_not_every_history_generation(cx: &mut Tes
         both
     };
     assert_eq!(
-        cx.update(|_, cx| ferrite_pane::file_links::scopes(cx)).0,
+        cx.update(|_, cx| ferrite_pane::file_links::scopes(cx)),
         both
     );
     select(&view, Subject::Main, cx);
     assert_eq!(
-        cx.update(|_, cx| ferrite_pane::file_links::scopes(cx)).0,
+        cx.update(|_, cx| ferrite_pane::file_links::scopes(cx)),
         both
     );
 

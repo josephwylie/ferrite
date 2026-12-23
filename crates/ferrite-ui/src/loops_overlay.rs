@@ -701,4 +701,46 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(child.get(), before, "stale: what tracking_reads closes");
     }
+
+    /// Changes the model while it renders, when it finds it behind.
+    struct Syncing {
+        child: Entity<Child>,
+        model: Entity<Model>,
+        behind: bool,
+    }
+
+    impl Render for Syncing {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            if std::mem::take(&mut self.behind) {
+                self.model.update(cx, |_, cx| cx.notify());
+            }
+            div().size_full().child(
+                AnyView::from(self.child.clone())
+                    .cached(StyleRefinement::default().size_full())
+                    .tracking_reads(),
+            )
+        }
+    }
+
+    /// The Cockpit brings its transcripts up to date as it renders: that
+    /// notify asks for no frame, so the frame being drawn has to show it.
+    #[gpui::test]
+    fn a_model_notified_as_the_frame_renders_is_drawn_in_that_frame(cx: &mut TestAppContext) {
+        let renders = Rc::new(Cell::new(0));
+        let counted = renders.clone();
+        let (parent, cx) = cx.add_window_view(|_, cx| {
+            let model = cx.new(|_| Model(0));
+            let grandchild = cx.new(|_| Grandchild(Rc::default()));
+            let child = cx.new(|_| Child { model: model.clone(), grandchild, renders: counted });
+            Syncing { child, model, behind: false }
+        });
+        cx.run_until_parked();
+        let before = renders.get();
+        parent.update(cx, |parent, cx| {
+            parent.behind = true;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(renders.get(), before + 1);
+    }
 }
