@@ -121,6 +121,8 @@ impl PromptIds {
 /// short turns never reach it, flushing on their boundary instead.
 const DEFAULT_FLUSH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
 
+const UNWRITTEN_LIMIT: usize = 16 * 1024 * 1024;
+
 /// The longest a written record waits for a full sync (ADR 0009). Barriers
 /// at every boundary already survive a crash of Ferrite or the OS; this
 /// bounds what a power cut can cost.
@@ -157,6 +159,9 @@ fn sync_file(file: &File, level: SyncLevel) -> io::Result<()> {
 pub struct Store {
     dir: PathBuf,
     flush_interval: std::time::Duration,
+    /// How many bytes of a Thread's records may wait for the disk before
+    /// the Session that says them is left to wait too.
+    unwritten_limit: usize,
     full_sync_interval: std::time::Duration,
     /// How far apart marks sit, at least.
     mark_spacing: u64,
@@ -780,6 +785,7 @@ impl Store {
         Self {
             dir,
             flush_interval,
+            unwritten_limit: UNWRITTEN_LIMIT,
             full_sync_interval: FULL_SYNC_INTERVAL,
             mark_spacing: MARK_SPACING,
             activity_limits: ferrite_core::activity::ActivityLimits::default(),
@@ -892,6 +898,14 @@ impl Store {
         hold: std::sync::Arc<std::sync::Mutex<()>>,
     ) -> Self {
         self.exchange_reads = Some(hold);
+        self
+    }
+
+    /// How much of a Thread's records may wait for the disk, small enough
+    /// for a test to reach.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn holding_at_most(mut self, bytes: usize) -> Self {
+        self.unwritten_limit = bytes;
         self
     }
 

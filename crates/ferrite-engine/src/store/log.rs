@@ -22,10 +22,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-/// How many bytes of records may wait for the disk before the Session that
-/// says them is left to wait too.
-const UNWRITTEN: usize = 16 * 1024 * 1024;
-
 /// How long a panicking thread waits for another that is writing a log.
 const RESCUE_WAIT: Duration = Duration::from_secs(2);
 
@@ -50,6 +46,8 @@ struct Pending {
     /// When the oldest record its lane was not told of was accepted.
     since: Option<Instant>,
     flush_interval: Duration,
+    /// How large `unwritten` may grow before the owner is `behind`.
+    unwritten_limit: usize,
     facts: Document<Facts>,
     /// How many Subagents the Thread's Activity knows, for the next mark.
     subagents: Option<usize>,
@@ -393,7 +391,7 @@ impl ThreadWriter {
 
     /// Whether so much waits for the disk that no more should be accepted.
     pub fn behind(&self) -> bool {
-        lock(&self.log.pending).unwritten >= UNWRITTEN
+        lock(&self.log.pending).behind()
     }
 
     /// When the Thread was last written to, marks and amendments aside:
@@ -459,6 +457,7 @@ impl Log {
                 unwritten: 0,
                 since: None,
                 flush_interval: store.flush_interval,
+                unwritten_limit: store.unwritten_limit,
                 facts: Document::new(facts),
                 subagents: None,
                 written: SystemTime::now(),
@@ -569,8 +568,9 @@ impl Log {
             if !merged {
                 pending.entries.push_back(Entry::Record(record, size.0));
             }
-            let since = *pending.since.get_or_insert_with(Instant::now);
-            let due = boundary || since.elapsed() >= pending.flush_interval;
+            pending.since.get_or_insert_with(Instant::now);
+            // Behind, the owner says no more until this is written.
+            let due = boundary || pending.aged() || pending.behind();
             if due {
                 pending.written = SystemTime::now();
             }
@@ -687,7 +687,12 @@ impl Log {
 
     fn flush(&self, disk: &mut Disk) -> io::Result<()> {
         disk.flush()?;
-        lock(&self.pending).unwritten -= std::mem::take(&mut disk.buffered);
+        let mut pending = lock(&self.pending);
+        let behind = pending.behind();
+        pending.unwritten -= std::mem::take(&mut disk.buffered);
+        if behind && !pending.behind() {
+            ferrite_core::doorbell::ring();
+        }
         Ok(())
     }
 
@@ -873,9 +878,18 @@ impl Log {
                 .any(|entry| matches!(entry, Entry::Release { parked: true }))
     }
 
-    /// Have its lane try again what the disk refused.
-    pub(super) fn retry(self: &Arc<Self>) {
-        if lock(&self.pending).unwritable.is_some() {
+    /// Have its lane try again what the disk refused, and write what no
+    /// later record came to push out.
+    pub(super) fn sweep(self: &Arc<Self>) {
+        let due = {
+            let mut pending = lock(&self.pending);
+            let aged = pending.aged();
+            if aged {
+                pending.written = SystemTime::now();
+            }
+            aged || pending.unwritable.is_some()
+        };
+        if due {
             self.wake();
         }
     }
@@ -887,6 +901,17 @@ fn heard<T>(refusal: &mut Option<String>, said: &io::Result<T>) {
     if *refusal != now {
         *refusal = now;
         ferrite_core::doorbell::ring();
+    }
+}
+
+impl Pending {
+    /// Whether its oldest record has waited as long as one may.
+    fn aged(&self) -> bool {
+        self.since.is_some_and(|since| since.elapsed() >= self.flush_interval)
+    }
+
+    fn behind(&self) -> bool {
+        self.unwritten >= self.unwritten_limit
     }
 }
 

@@ -149,7 +149,7 @@ impl Worker {
             }
             for log in &logs {
                 if sweep {
-                    log.retry();
+                    log.sweep();
                 }
                 log.sync();
             }

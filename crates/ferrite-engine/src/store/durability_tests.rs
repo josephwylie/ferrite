@@ -1137,3 +1137,20 @@ fn a_thinking_estimate_is_never_logged() {
     assert!(log.iter().all(|line| !line.contains("1400")), "{log:?}");
     assert_eq!(store.load(id).unwrap().prompt_texts(), vec!["think"]);
 }
+
+/// Words that no boundary follows are written once they have waited the
+/// flush interval, though nothing more is ever said.
+#[test]
+fn the_last_words_before_a_silence_are_written_within_the_interval() {
+    let dir = scratch("silence");
+    let store = Store::with_flush_interval(&dir, std::time::Duration::from_millis(50)).unwrap();
+    let (id, mut writer) = store.create(Provider::Claude, None, main()).unwrap();
+    writer.record_event(&SessionEvent::TextDelta { text: "then silence".into() }, None);
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let log = dir.join(id.to_string()).join("log.jsonl");
+    while !fs::read_to_string(&log).unwrap().contains("then silence") {
+        assert!(std::time::Instant::now() < deadline, "the words were never written");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
