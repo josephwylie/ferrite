@@ -221,6 +221,82 @@ fn a_long_answer_is_opened_where_it_says_the_words(cx: &mut TestAppContext) {
     assert!(in_passage(&view, cx));
 }
 
+/// The answer above it is parsed off the window, and grows once the words
+/// were gone to: they stay where they were brought.
+#[gpui::test]
+fn a_message_under_a_long_answer_is_not_pushed_out_of_view(cx: &mut TestAppContext) {
+    let long = "A paragraph that only pads the answer.\n\n".repeat(200);
+    let turns = |count: usize, at: usize, words: &'static str| {
+        let long = long.clone();
+        log("Long ago", (0..count).map(move |turn| {
+            let said = if turn + 1 == at { long.clone() } else if turn == at { words.into() } else { format!("answer {turn}") };
+            (format!("question {turn}"), said)
+        }))
+    };
+    let logs = [turns(25, 20, "The harbour gate opens at dawn."), turns(400, 150, "The copper kettle boils.")];
+    let (view, _fake, _dir, cx) = over("search-under-long", &logs, cx);
+    cx.simulate_resize(gpui::size(px(1920.), px(1080.)));
+    for (words, thread) in [("harbour gate", 1), ("copper kettle", 2)] {
+        look_for(words, cx);
+        go(&view, cx);
+        assert_landed(&view, cx);
+        for _ in 0..10 {
+            leap(cx, Duration::from_millis(200));
+            settled(&view, cx);
+        }
+        let drawn = cx.update(|window, _| window.debug_text(&format!("view-thread-{thread}"))).unwrap_or_default();
+        assert!(drawn.iter().any(|line| line.contains(words)), "{words} not in {drawn:?}");
+        assert_landed(&view, cx);
+    }
+}
+
+/// The words in an answer still being written stay put while it grows, and
+/// the reader's own scroll is not taken back.
+#[gpui::test]
+fn a_landing_holds_while_the_answer_grows_and_lets_go_to_the_reader(cx: &mut TestAppContext) {
+    let (view, fake, _dir, cx) = over("search-growing", &[long(40, 5)], cx);
+    cx.simulate_resize(gpui::size(px(1920.), px(1080.)));
+    look_for("harbour gate", cx);
+    go(&view, cx);
+    cx.simulate_input("carry on");
+    cx.simulate_keystrokes("enter");
+    settled(&view, cx);
+    let say = |text: String| fake.streams.borrow().last().unwrap().send(SessionEvent::TextDelta { text }).unwrap();
+    say(format!("{}The copper kettle boils.\n\n", "An opening line.\n\n".repeat(20)));
+    say("More of it.\n\n".repeat(60));
+    settled(&view, cx);
+    // Gone to as from the palette, before the log on disk holds it.
+    let answer: Vec<_> = view.read_with(cx, |view, cx| {
+        let open = view.panes[view.focused(cx)].read(cx).thread().unwrap();
+        let blocks = view.cockpit.read(cx).thread(open).unwrap().transcript().blocks();
+        let prompt = blocks.iter().rposition(|block| matches!(block.body, Body::Prompt(_))).unwrap();
+        blocks[prompt + 1..].iter().map(|block| block.id).collect()
+    });
+    let words = Rc::new(ferrite_core::search::Query::of("copper kettle").unwrap());
+    shown(&view, cx).update(cx, |transcript, cx| transcript.land_on(answer, words, cx));
+    assert_landed(&view, cx);
+    let at = |cx: &mut gpui::VisualTestContext| {
+        shown(&view, cx).read_with(cx, |transcript, _| transcript.cited_painted().map(|words| words.top()))
+    };
+    let landed = at(cx).unwrap();
+    for _ in 0..5 {
+        say("More of it.\n\n".repeat(20));
+        settled(&view, cx);
+    }
+    assert!((at(cx).unwrap() - landed).abs() < px(2.), "{:?} was {landed:?}", at(cx));
+
+    let offset = |cx: &mut gpui::VisualTestContext| {
+        shown(&view, cx).read_with(cx, |transcript, _| transcript.scroll().offset().y)
+    };
+    let before = offset(cx);
+    shown(&view, cx).update(cx, |transcript, cx| transcript.page(ferrite_pane::transcript::Page::Up, cx));
+    settled(&view, cx);
+    let paged = offset(cx);
+    assert!(paged > before, "the page went up: {paged:?} from {before:?}");
+    settled(&view, cx);
+    assert_eq!(offset(cx), paged);
+}
+
 /// Going from one message of a Thread to another: the rows between are not
 /// measured, or were measured where the reader stood before.
 #[gpui::test]

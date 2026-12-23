@@ -83,6 +83,7 @@ pub(crate) fn passage_end(later: bool, decision: Option<AnyElement>) -> AnyEleme
     div()
         .flex()
         .flex_col()
+        .gap(px(theme::S4))
         .w_full()
         // Scroll to end stands under it, not over it.
         .pb(px(theme::S6 + theme::S6 + theme::S4))

@@ -46,11 +46,18 @@ const THERE: Pixels = px(0.5);
 struct ReadingPlace {
     row: RowId,
     along: f32,
+    /// The same point in pixels from the row's top, which a row that grows
+    /// at its foot (an answer still streaming) leaves where it was.
+    depth: Pixels,
     line: Pixels,
     width: Pixels,
-    /// How far off its line it still is, while it is being brought there: a
-    /// layout measures only the rows near the viewport, so a way through
-    /// unmeasured ones takes several.
+    /// The view was brought to it, not sampled where the reader stood: it is
+    /// kept there until they move, whatever grows above it (a long answer is
+    /// parsed off the window, and drawn some frames after its row).
+    kept: bool,
+    /// How far off its line the last move toward it began. A layout measures
+    /// only the rows near the viewport, so a way through unmeasured ones
+    /// takes several.
     due: Option<Pixels>,
 }
 
@@ -335,8 +342,10 @@ impl TranscriptScroll {
             Some(ReadingPlace {
                 row: rows.get(index)?.id().clone(),
                 along: depth / bounds.size.height.max(px(1.)),
+                depth,
                 line: self.reading_line(),
                 width: self.list.viewport_bounds().size.width,
+                kept: false,
                 due: None,
             })
         })
@@ -351,32 +360,42 @@ impl TranscriptScroll {
         let Some(place) = self.place_at(y, rows) else {
             return;
         };
-        let place = ReadingPlace { due: Some(Pixels::MAX), ..place };
-        self.reading.replace(self.bring_nearer(place, rows));
+        let mut place = ReadingPlace { kept: true, ..place };
+        self.bring(&mut place, rows);
+        self.reading.replace(Some(place));
     }
 
-    /// Move `place` toward its line as far as the measured rows go, and
-    /// answer with it while it is still due there. `None` once it stands on
-    /// its line, or the last move brought it no nearer: an end of the rows
-    /// is in the way.
-    fn bring_nearer(&self, place: ReadingPlace, rows: &TranscriptRows) -> Option<ReadingPlace> {
-        let index = rows.position(&place.row)?;
+    /// Move `place` toward its line as far as the measured rows go, and say
+    /// whether that moved the view. Not once it stands there, nor when the
+    /// last move changed nothing: an end of the rows is in the way.
+    fn bring(&self, place: &mut ReadingPlace, rows: &TranscriptRows) -> bool {
+        let Some(index) = rows.position(&place.row) else {
+            return false;
+        };
         let viewport = self.list.viewport_bounds();
         let Some(bounds) = self.list.bounds_for_item(index) else {
             // Reflow can move the held row beyond native overdraw. Measure
             // it before restoring the original place.
             self.list.scroll_to_reveal_item(index);
-            return Some(place);
+            return true;
         };
-        let into = bounds.size.height * place.along - place.line;
-        let left = (bounds.top() + into - viewport.top()).abs();
-        if left <= THERE || place.due.is_some_and(|last| left > last - THERE) {
-            return None;
+        if place.width == viewport.size.width {
+            place.along = place.depth / bounds.size.height.max(px(1.));
+        } else {
+            place.width = viewport.size.width;
+            place.depth = bounds.size.height * place.along;
+            place.due = None;
+        }
+        let into = place.depth - place.line;
+        let left = bounds.top() + into - viewport.top();
+        let stuck = place.due.replace(left).is_some_and(|last| (left - last).abs() <= THERE);
+        if left.abs() <= THERE || stuck {
+            return false;
         }
         // From its own row: a distance from the top of the list would count
         // the unmeasured rows between as nothing.
         self.list.scroll_to(ListOffset { item_ix: index, offset_in_item: into });
-        Some(ReadingPlace { due: Some(left), width: viewport.size.width, ..place })
+        true
     }
 
     /// Put the passage the reader holds back where it was when wrapping
@@ -385,8 +404,8 @@ impl TranscriptScroll {
     fn hold_reading_place(&self, rows: &TranscriptRows) -> bool {
         let viewport = self.list.viewport_bounds();
         let place = self.reading.borrow().clone();
-        let reflowed = place.as_ref().is_some_and(|place| place.width != viewport.size.width);
-        let away = place.filter(|place| reflowed || place.due.is_some());
+        let away = place
+            .filter(|place| place.kept || place.due.is_some() || place.width != viewport.size.width);
         if self.list.is_following_tail() {
             if away.is_none() {
                 self.reading.take();
@@ -396,10 +415,12 @@ impl TranscriptScroll {
             // to its end and took that as the reader returning to it.
             self.list.pause_following_tail();
         }
-        let away = away.map(|place| ReadingPlace { due: place.due.filter(|_| !reflowed), ..place });
-        if let Some(place) = away.and_then(|place| self.bring_nearer(place, rows)) {
-            self.reading.replace(Some(place));
-            return true;
+        if let Some(mut place) = away.filter(|place| rows.position(&place.row).is_some()) {
+            let moved = self.bring(&mut place, rows);
+            if moved || place.kept {
+                self.reading.replace(Some(place));
+                return moved;
+            }
         }
         let top = self.list.logical_scroll_top();
         let place = (top.item_ix != 0 || top.offset_in_item > px(0.))
@@ -497,8 +518,10 @@ mod tests {
         *scroll.reading.borrow_mut() = Some(ReadingPlace {
             row: rows.rows()[0].id().clone(),
             along: 0.5,
+            depth: px(10.),
             line: px(100.),
             width: px(320.),
+            kept: false,
             due: None,
         });
         scroll.land(None);
