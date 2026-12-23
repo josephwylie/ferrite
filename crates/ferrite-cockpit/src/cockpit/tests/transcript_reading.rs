@@ -408,9 +408,7 @@ fn a_fold_held_open_stays_open(cx: &mut TestAppContext) {
 /// A group of thoughts the reader opened stays open as the turn goes on.
 #[gpui::test]
 fn an_opened_group_of_thoughts_stays_open(cx: &mut TestAppContext) {
-    let (core, fake) = cockpit("opened-thoughts", 1);
-    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
-    cx.simulate_resize(gpui::size(px(1000.), px(700.)));
+    let (view, fake, cx) = send_scroll::answered("opened-thoughts", false, cx);
     let send = |event| fake.streams.borrow()[0].send(event).unwrap();
     for thought in 0..3 {
         send(SessionEvent::ReasoningSummaryPart {

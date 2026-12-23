@@ -184,7 +184,8 @@ struct TranscriptViewport {
 
 /// Disclosure identities preserve choices while content streams or Subjects
 /// switch: a call's details (its output fold, its diffs), a long thought,
-/// a group of calls, named by its first call, a settled turn's fold,
+/// a group of calls, named by its first call, a group of thoughts alone,
+/// named by its first thought, a settled turn's fold,
 /// named by the prompt it stands under (a steer's segment by the steer's),
 /// and the running turn's thinking at its tail, with no call to name it,
 /// by its first thought (`TranscriptRows::live_anchor`).
@@ -193,6 +194,7 @@ pub enum DisclosureId {
     Tool(String),
     Reasoning(BlockId),
     Group(String),
+    Thoughts(BlockId),
     Turn(BlockId),
     Live(BlockId),
     /// A long prompt's clamp, opened (`pane::prompt_clamps`), or a wake's
@@ -202,11 +204,20 @@ pub enum DisclosureId {
     Unread(std::rc::Rc<str>),
 }
 impl DisclosureId {
+    /// What opens the group of `blocks`.
+    pub(crate) fn of_group(blocks: &[Block]) -> Option<Self> {
+        let call = blocks.iter().find_map(|block| match &block.body {
+            Body::Tool(tool) => Some(Self::Group(tool.call.clone())),
+            _ => None,
+        });
+        call.or_else(|| Some(Self::Thoughts(blocks.first()?.id)))
+    }
+
     /// Whether it is named by `block`, and so is gone once `block` is.
     pub fn named_by(&self, block: &Block) -> bool {
         match (self, &block.body) {
             (Self::Tool(call) | Self::Group(call), Body::Tool(tool)) => *call == tool.call,
-            (Self::Reasoning(id) | Self::Live(id), Body::Thinking(_))
+            (Self::Reasoning(id) | Self::Thoughts(id) | Self::Live(id), Body::Thinking(_))
             | (Self::Turn(id) | Self::Prompt(id), Body::Prompt(_)) => *id == block.id,
             _ => false,
         }

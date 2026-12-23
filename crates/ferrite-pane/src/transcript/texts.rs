@@ -172,7 +172,7 @@ impl TranscriptView {
         if let Some(linked) = row.linked() {
             let _ = selection.answer(super::actions::answer_first(row.blocks()), linked.clone());
         } else if matches!(row.kind(), RowKind::Group | RowKind::Agents) {
-            let Some(group) = Self::group_id(row) else {
+            let Some(group) = DisclosureId::of_group(row.blocks()) else {
                 return;
             };
             pane::collect_group_text(

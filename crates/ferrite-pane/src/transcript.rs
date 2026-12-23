@@ -1270,7 +1270,7 @@ impl TranscriptView {
                     }
                 }
                 RowKind::Group | RowKind::Agents => {
-                    let Some(id) = Self::group_id(row) else {
+                    let Some(id) = DisclosureId::of_group(row.blocks()) else {
                         continue;
                     };
                     stops.push(id);

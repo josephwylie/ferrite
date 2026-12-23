@@ -547,23 +547,8 @@ impl TranscriptView {
         })
     }
 
-    /// The disclosure naming a group row: its first call's (what the live
-    /// row opens, `TranscriptRows::live_anchor`), or a group of thoughts alone, its
-    /// first thought's.
-    pub(super) fn group_id(row: &TranscriptRow) -> Option<DisclosureId> {
-        let blocks = row.blocks();
-        blocks
-            .iter()
-            .find_map(|block| match &block.body {
-                Body::Tool(tool) => Some(tool.call.clone()),
-                _ => None,
-            })
-            .or_else(|| blocks.first().map(|block| format!("thoughts-{:?}", block.id)))
-            .map(DisclosureId::Group)
-    }
-
     pub(super) fn group_expanded(&self, row: &TranscriptRow) -> bool {
-        Self::group_id(row).is_some_and(|id| self.tool_state(id) == DisclosureState::Expanded)
+        DisclosureId::of_group(row.blocks()).is_some_and(|id| self.tool_state(id) == DisclosureState::Expanded)
     }
 
     /// A group row (`pane::render_tool_group`): its summary is the
@@ -577,7 +562,7 @@ impl TranscriptView {
         window: &mut Window,
         cx: &App,
     ) -> AnyElement {
-        let (Some(id), Some(leader)) = (Self::group_id(row), row.blocks().first()) else {
+        let (Some(id), Some(leader)) = (DisclosureId::of_group(row.blocks()), row.blocks().first()) else {
             return div().into_any_element();
         };
         let expanded = self.group_expanded(row);
@@ -667,8 +652,8 @@ impl TranscriptView {
     fn disclosure_control(&self, call: &DisclosureId, view: Entity<Self>) -> pane::StepControl {
         let expanded = self.tool_state(call) == DisclosureState::Expanded;
         let tip = match (call, expanded) {
-            (DisclosureId::Reasoning(_), false) => "Show reasoning",
-            (DisclosureId::Reasoning(_), true) => "Hide reasoning",
+            (DisclosureId::Reasoning(_) | DisclosureId::Thoughts(_), false) => "Show reasoning",
+            (DisclosureId::Reasoning(_) | DisclosureId::Thoughts(_), true) => "Hide reasoning",
             (DisclosureId::Group(_), false) => "Show tool calls",
             (DisclosureId::Group(_), true) => "Hide tool calls",
             (_, false) => "Show tool details",
