@@ -415,7 +415,7 @@ impl CodexSession {
         // refused.
         #[cfg(windows)]
         let job =
-            super::job::SessionJob::assign_or_reap(&mut child).map_err(CodexSpawnError::Io)?;
+            ferrite_core::job::Job::assign_or_reap(&mut child).map_err(CodexSpawnError::Io)?;
 
         let stdin = child.stdin.take().expect("stdin was piped");
         let stdout = child.stdout.take().expect("stdout was piped");

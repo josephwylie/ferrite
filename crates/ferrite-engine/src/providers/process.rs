@@ -27,7 +27,7 @@ use std::os::windows::process::ExitStatusExt;
 use std::os::unix::process::ExitStatusExt;
 
 #[cfg(windows)]
-use super::job::SessionJob;
+use ferrite_core::job::Job;
 use super::handoff::{Held, ProcessHandoff};
 
 const POLL: Duration = Duration::from_millis(25);
@@ -42,7 +42,7 @@ pub(crate) struct Process {
     /// The job holding its tree: how a kill reaches all of it. Without one
     /// a kill reaches the process alone, and it is never handed over.
     #[cfg(windows)]
-    job: Option<SessionJob>,
+    job: Option<Job>,
     /// It leads a process group holding all it starts: a kill is sent to
     /// the group.
     #[cfg(unix)]
@@ -68,7 +68,7 @@ pub(crate) struct Terminal {
 impl Process {
     /// A child this Server spawned into `job`, its pipes already taken.
     #[cfg(windows)]
-    pub(crate) fn spawned(child: Child, job: SessionJob) -> Self {
+    pub(crate) fn spawned(child: Child, job: Job) -> Self {
         Self {
             pid: child.id(),
             handle: OwnedHandle::from(child),
@@ -99,7 +99,7 @@ impl Process {
         let mut child = command.spawn()?;
         let pipes = (child.stdin.take(), child.stdout.take(), child.stderr.take());
         #[cfg(windows)]
-        let job = SessionJob::assign(&child).ok();
+        let job = Job::assign(&child).ok();
         let process = Self {
             pid: child.id(),
             #[cfg(windows)]
@@ -153,7 +153,7 @@ impl Process {
             unsafe { std::os::windows::io::BorrowedHandle::borrow_raw(raw) }.try_clone_to_owned()?
         };
         #[cfg(windows)]
-        let job = SessionJob::assign(&handle).ok();
+        let job = Job::assign(&handle).ok();
         // This process reaps it, by its pid: dropping the box neither
         // waits nor kills.
         drop(child);
@@ -188,7 +188,7 @@ impl Process {
             #[cfg(windows)]
             handle: handoff.process,
             #[cfg(windows)]
-            job: Some(SessionJob::adopt(handoff.job)),
+            job: Some(Job::adopt(handoff.job)),
             #[cfg(unix)]
             group: handoff.group,
             status: None,
@@ -336,7 +336,7 @@ impl Process {
     /// whoever took it on could end it alone, orphaning the CLI beneath a
     /// `.cmd` shim's wrapper.
     #[cfg(windows)]
-    fn job(&self) -> io::Result<&SessionJob> {
+    fn job(&self) -> io::Result<&Job> {
         self.job.as_ref().ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::Unsupported,

@@ -44,7 +44,7 @@ libc = "0.2"
 
 # An npm-installed provider CLI on Windows is a `.cmd` shim: the Session's
 # child is cmd.exe with the real CLI beneath it, and only a Job Object can
-# kill or meter that whole tree (`providers::job`). A read of its output is
+# kill or meter that whole tree (`ferrite_core::job`). A read of its output is
 # stopped by cancelling it (`providers::lines`). The TCP ports this
 # computer listens on are read from its TCP table
 # (`providers::endpoint::found`).
@@ -53,7 +53,6 @@ windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_NetworkManagement_IpHelper",
     "Win32_Security",
-    "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_IO",
     "Win32_System_JobObjects",
     "Win32_System_Threading",

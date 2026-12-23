@@ -85,7 +85,7 @@ fn probe<T: Send + 'static>(
         .stderr(Stdio::null())
         .spawn()?;
     #[cfg(windows)]
-    let job = super::job::SessionJob::assign_or_reap(&mut child)?;
+    let job = ferrite_core::job::Job::assign_or_reap(&mut child)?;
     let stdin = child.stdin.take().expect("piped stdin");
     let stdout = child.stdout.take().expect("piped stdout");
     let cwd = cwd.to_path_buf();
@@ -145,7 +145,7 @@ fn probe_acp(
         .stderr(Stdio::null())
         .spawn()?;
     #[cfg(windows)]
-    let job = super::job::SessionJob::assign_or_reap(&mut child)?;
+    let job = ferrite_core::job::Job::assign_or_reap(&mut child)?;
     let stdin = child.stdin.take().expect("piped stdin");
     let stdout = child.stdout.take().expect("piped stdout");
     let cwd = cwd.to_path_buf();
