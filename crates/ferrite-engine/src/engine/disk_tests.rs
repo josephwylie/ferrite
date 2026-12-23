@@ -157,3 +157,16 @@ fn a_fork_during_a_turn_ends_where_it_was_asked() {
     assert!(shown.contains("before the fork"), "{shown}");
     assert!(!shown.contains("after the fork"), "{shown}");
 }
+
+/// What a parked Thread's log says is known while the disk is still busy
+/// with its park.
+#[test]
+fn a_parked_threads_delegates_are_known_while_its_park_is_saved() {
+    let (mut engine, thread, _said) = talking(Store::open(scratch("delegates-parking")).unwrap());
+    slow::delay(Duration::from_secs(3));
+    engine.park(thread).unwrap();
+    let asked = Instant::now();
+    assert!(engine.delegates(thread).unwrap().is_empty());
+    assert!(asked.elapsed() < Duration::from_secs(1), "{:?}", asked.elapsed());
+    slow::delay(Duration::ZERO);
+}

@@ -227,8 +227,8 @@ fn a_fork_drops_who_delegated_its_source_and_its_start_key() {
         source.cap,
         Some(ferrite_core::runtime_mode::RuntimeMode::ApprovalRequired)
     );
-    assert_eq!(store.started_by("delegate:s-mac:12:k-1").unwrap(), Some(id));
-    assert_eq!(store.started_by("delegate:s-mac:12:k-2").unwrap(), None);
+    assert_eq!(store.started_by("delegate:s-mac:12:k-1"), Some(id));
+    assert_eq!(store.started_by("delegate:s-mac:12:k-2"), None);
     drop(writer);
     let _ = fs::remove_dir_all(&dir);
 }

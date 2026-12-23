@@ -144,7 +144,7 @@ impl Server {
         let decisions = self.engine.unanswered_decisions();
         self.factory
             .watched()
-            .filter(|thread| self.engine.opening(*thread).is_none())
+            .filter(|thread| self.engine.reading(*thread).is_none())
             .filter_map(|thread| {
                 let Some(view) = self.engine.thread(thread) else {
                     let closed = Seen {
@@ -198,12 +198,12 @@ impl Server {
     }
 
     fn carry_out(&mut self, effect: Effect) {
-        // It waits its turn behind the Thread's opening, and what ends one,
+        // It waits its turn behind the Thread's reading, and what ends one,
         // or removes its checkout, behind its making.
         let turn = match &effect {
-            Effect::Prompt { thread, .. } | Effect::Interrupt { thread } => self.engine.opening(*thread),
+            Effect::Prompt { thread, .. } | Effect::Interrupt { thread } => self.engine.ready(*thread),
             Effect::Park { thread } | Effect::DeleteThread { thread } => {
-                self.engine.opening(*thread).or_else(|| self.engine.making(*thread))
+                self.engine.reading(*thread).or_else(|| self.engine.making(*thread))
             }
             Effect::RemoveWorktree { path } | Effect::Tidy { path, .. } => self.engine.making_worktree(path),
             _ => None,

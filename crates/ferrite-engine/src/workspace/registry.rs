@@ -120,10 +120,10 @@ impl Registry {
     }
 
     /// Imported history may name a checkout that no longer exists on this
-    /// machine. Preserve and register that durable CWD instead of rejecting
-    /// otherwise readable history; interactive registration remains strict.
-    pub(crate) fn register_recorded(&mut self, root: &Path) -> io::Result<ProjectId> {
-        let root = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    /// machine. Register that durable `root`, canonical where it exists,
+    /// instead of rejecting otherwise readable history; interactive
+    /// registration remains strict.
+    pub(crate) fn register_recorded(&mut self, root: PathBuf) -> io::Result<ProjectId> {
         self.register_resolved(root)
     }
 

@@ -40,10 +40,15 @@ impl Server {
             api::Heard::Joined(caller, answers) => self.api.join(caller, answers),
             api::Heard::Request(caller, request) => {
                 self.api.owe(caller, &request.id);
-                let on = request.method.thread();
-                match on.and_then(|thread| self.engine.opening(thread)) {
-                    // It waits its turn behind the Thread's opening.
-                    Some(opening) => self.once_saved(vec![opening], move |server, _| {
+                let turn = request.method.thread().and_then(|thread| match request.method {
+                    Method::AgentPrompt(_) | Method::AgentInterrupt(_) | Method::DecisionAnswer(_) => {
+                        self.engine.ready(thread)
+                    }
+                    _ => self.engine.reading(thread),
+                });
+                match turn {
+                    // It waits its turn behind the Thread's reading.
+                    Some(turn) => self.once_saved(vec![turn], move |server, _| {
                         server.api_request(caller, request);
                     }),
                     None => self.api_request(caller, request),
@@ -109,8 +114,15 @@ impl Server {
                             None => Wait::until(Until::Ready, within, now),
                         }
                     });
-                    let opened = self.owing(|server| server.start_thread(from, params));
-                    self.answer_open(caller_id, id, opened, ready);
+                    let store = params.request.is_some().then(|| self.engine.store().clone());
+                    let start = move |server: &mut Self, read: Result<(), ApiError>| {
+                        let opened = server.owing(|server| read.and_then(|()| server.start_thread(from, params)));
+                        server.answer_open(caller_id, id, opened, ready);
+                    };
+                    match store {
+                        Some(store) => self.apart(move || store.read_requests().map_err(super::Refusal::of_disk), start),
+                        None => start(self, Ok(())),
+                    }
                     return None;
                 }
             }
@@ -670,11 +682,7 @@ impl Server {
             ));
         }
         if let Some(request) = &params.request {
-            let started = self
-                .engine
-                .started_by(request)
-                .map_err(|error| ApiError::new(Code::Failed, error.to_string()))?;
-            if let Some(thread) = started {
+            if let Some(thread) = self.engine.started_by(request) {
                 return self.open_thread(thread).map_err(|_| thread_parked(thread));
             }
         }

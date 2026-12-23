@@ -64,6 +64,8 @@ const ROWS: &[Row] = &[
     Row { action: "the active account changes", syncs: 0, act: account },
     Row { action: "a Factory Task starts", syncs: 0, act: task },
     Row { action: "a window attaches and watches", syncs: 0, act: attaches },
+    Row { action: "a past session is imported", syncs: 0, act: import },
+    Row { action: "a keyed start, right after a park", syncs: 0, act: keyed_start },
 ];
 
 #[test]
@@ -94,6 +96,38 @@ fn a_window_waits_for_the_disk_only_where_the_table_says() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Each on a drive that takes longer than a window may wait.
+fn holds_no_window(action: &str) {
+    let row = ROWS.iter().find(|row| row.action == action).expect("a row of the table");
+    let waited = measure("disk-real", ANSWERED * 3 / 2, row.act);
+    assert!(waited.worst < ANSWERED, "{waited:?}");
+}
+
+#[test]
+fn a_first_send_holds_no_other_window() {
+    holds_no_window("first send, new Project");
+}
+
+#[test]
+fn a_park_and_a_reopen_hold_no_other_window() {
+    holds_no_window("a Thread parks and opens again");
+}
+
+#[test]
+fn a_factory_task_holds_no_other_window() {
+    holds_no_window("a Factory Task starts");
+}
+
+#[test]
+fn an_import_holds_no_other_window() {
+    holds_no_window("a past session is imported");
+}
+
+#[test]
+fn a_keyed_start_holds_no_other_window() {
+    holds_no_window("a keyed start, right after a park");
 }
 
 /// The operator prompts again and the answer streams while the drive is
@@ -516,6 +550,28 @@ fn attaches(mut stage: Stage) {
     let thread = stage.thread;
     window.watch(thread, None);
     window.until(|window| window.said(thread).iter().any(|said| said.contains("working")));
+    stage.rest();
+}
+
+fn import(mut stage: Stage) {
+    let path = stage.harness.dir.join("past.jsonl");
+    let line = r#"{"type":"user","sessionId":"past-1","cwd":"/workspace","message":{"role":"user","content":"before"}}"#;
+    std::fs::write(&path, format!("{line}\n")).unwrap();
+    stage.go();
+    stage.ask(Op::Import { path });
+    stage.rest();
+}
+
+/// Its key is looked for among every Thread's, the one still being parked
+/// too.
+fn keyed_start(mut stage: Stage) {
+    let thread = stage.thread;
+    let mut caller = call(&stage.harness);
+    stage.go();
+    stage.ask(Op::Park { thread });
+    let cwd = stage.harness.dir.clone();
+    let started = caller.answer("k", "thread.start", serde_json::json!({ "cwd": cwd, "request": "once" }));
+    assert!(started["result"]["thread"].is_object(), "{started}");
     stage.rest();
 }
 

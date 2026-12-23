@@ -123,6 +123,9 @@ impl Server {
                     effort: agent.effort.clone(),
                 });
             }
+            if !ops.is_empty() && self.engine.ready(thread).is_some() {
+                continue;
+            }
             for op in ops {
                 if let Err(error) = self.execute(op) {
                     ferrite_core::log!(

@@ -23,9 +23,10 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use ferrite_core::checkout::WorkspaceBinding;
+use crate::store::{Receipt, Store};
+use crate::workspace::registry::Registry;
 use ferrite_core::provider::Provider;
-use crate::store::Store;
+use ferrite_core::thread_log::{Facts, PersistedBinding, Record};
 use ferrite_core::{SessionEvent, ThreadId, ToolResult, TurnOutcome};
 
 /// Importing failed; no Thread was created.
@@ -77,70 +78,65 @@ enum Entry {
     Event(SessionEvent),
 }
 
-/// Adopt the session file at `path` as a new Thread in `store`. The Thread
-/// is durable when this returns, and `store.load(id).resume_target()` names
-/// the imported session — the id the next Session resumes from.
-pub fn import(store: &Store, path: &Path) -> Result<ThreadId, ImportError> {
-    let mut registry = crate::workspace::registry::Registry::open(store)?;
-    import_registered(store, &mut registry, path)
+/// A session file read whole, to be adopted as a Thread.
+pub struct Imported {
+    provider: Provider,
+    checkout: PathBuf,
+    /// The Project's root: `checkout` as the disk names it, where it still
+    /// exists.
+    root: PathBuf,
+    history: Vec<Record>,
 }
 
-pub fn import_registered(
-    store: &Store,
-    registry: &mut crate::workspace::registry::Registry,
-    path: &Path,
-) -> Result<ThreadId, ImportError> {
-    let bytes = std::fs::read(path)?;
-    let parsed = parse(&bytes)?;
-
+/// Read the session file at `path`. It may be large: never on the pump.
+pub fn read(path: &Path) -> Result<Imported, ImportError> {
+    let parsed = parse(&std::fs::read(path)?)?;
     // The session file knows where it was working; the Thread binds to that
     // checkout. A file recording none is the degenerate case — every
     // committed capture records one — and binds to the file's own directory:
     // the nearest true thing, and visible rather than invented.
     let checkout = parsed
         .cwd
-        .clone()
         .or_else(|| path.parent().map(Path::to_path_buf))
         .unwrap_or_default();
-    let project = registry.register_recorded(&checkout)?;
-    let (id, mut writer) = store.create(
-        parsed.provider,
-        Some(project),
-        WorkspaceBinding::Main { checkout },
-    )?;
-
-    // A failure past this point must not leave a half-written Thread
-    // claiming to be the imported conversation (the error type says no
-    // Thread was created, and it must not lie). The writer drops first so
-    // its file handle is closed before the directory goes; the deletion is
-    // best-effort, which is enough — it can only fail for the same kind of
-    // io trouble that failed the write, the import still reports that
-    // original error, and a directory the deletion could not remove loads as
-    // an ordinary (short) Thread rather than corruption.
-    let written = write_history(&mut writer, parsed);
-    drop(writer);
-    if let Err(e) = written {
-        let _ = store.delete(id);
-        return Err(e.into());
-    }
-    Ok(id)
+    let init = SessionEvent::Init {
+        session_id: parsed.session_id,
+        model: parsed.model,
+    };
+    let entries = parsed.entries.into_iter().filter_map(|entry| match entry {
+        Entry::Prompt(text) => Some(Record::Prompt { text }),
+        Entry::Event(event) => Record::from_event(&event, None),
+    });
+    Ok(Imported {
+        provider: parsed.provider,
+        root: dunce::canonicalize(&checkout).unwrap_or_else(|_| checkout.clone()),
+        checkout,
+        history: Record::from_event(&init, None).into_iter().chain(entries).collect(),
+    })
 }
 
-fn write_history(writer: &mut crate::store::ThreadWriter, parsed: ParsedSession) -> io::Result<()> {
-    writer.record_event(
-        &SessionEvent::Init {
-            session_id: parsed.session_id,
-            model: parsed.model,
-        },
-        None,
-    );
-    for entry in &parsed.entries {
-        match entry {
-            Entry::Prompt(text) => writer.record_prompt(text),
-            Entry::Event(event) => writer.record_event(event, None),
-        }
+impl Imported {
+    /// Adopt it as a new parked Thread in `store`: durable once the receipt
+    /// is settled, and none of it there if that refuses. The Thread's
+    /// resume target is the imported session, the id its next Session
+    /// resumes from.
+    pub fn adopt(self, store: &Store, registry: &mut Registry) -> io::Result<(ThreadId, Receipt)> {
+        let project = registry.register_recorded(self.root)?;
+        let facts = Facts {
+            workspace: Some(PersistedBinding::Main { checkout: self.checkout }),
+            project_id: Some(project),
+            ..Facts::of(self.provider)
+        };
+        store.adopt(facts, self.history, registry.unsaved())
     }
-    writer.write_fully()
+}
+
+/// `read` and `Imported::adopt`, waiting for the disk.
+#[cfg(any(test, feature = "test-support"))]
+pub fn import(store: &Store, path: &Path) -> Result<ThreadId, ImportError> {
+    let (thread, made) = read(path)?.adopt(store, &mut Registry::open(store)?)?;
+    made.wait().map_err(io::Error::other)?;
+    Ok(thread)
 }
 
 /// Parse the file as whichever vendor's session it is. Detection reads the

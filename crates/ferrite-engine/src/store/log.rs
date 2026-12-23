@@ -32,7 +32,7 @@ pub(super) struct Log {
     /// `None` until a new Thread's log is made, and once a log is closed.
     disk: Mutex<Option<Disk>>,
     /// A thread is syncing it (`sync`).
-    syncing: AtomicBool,
+    syncing: Arc<AtomicBool>,
 }
 
 /// What was handed over and is not on disk yet, and what the owner reads of
@@ -52,6 +52,8 @@ struct Pending {
     /// How large `unwritten` may grow before the owner is `behind`.
     unwritten_limit: usize,
     facts: Known,
+    /// A prompt was accepted since it is followed.
+    prompted: bool,
     /// How many Subagents the Thread's Activity knows, for the next mark.
     subagents: Option<usize>,
     /// When the Thread was last written to (`ThreadWriter::written`).
@@ -172,6 +174,7 @@ pub struct CompletionFacts {
 }
 
 impl ThreadWriter {
+    #[cfg(test)]
     pub(super) fn record(&mut self, record: Record) {
         self.log.accept(record);
     }
@@ -357,7 +360,8 @@ impl ThreadWriter {
     }
 
     /// Everything accepted, written and synced through the drive's own cache
-    /// by this thread, ending in a mark: what an import waits for.
+    /// by this thread, ending in a mark.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn write_fully(&mut self) -> io::Result<()> {
         self.log.write_fully()
     }
@@ -464,6 +468,7 @@ impl Log {
                     Some(facts) => Known::Read(Document::new(facts)),
                     None => Known::Unread(Vec::new()),
                 },
+                prompted: false,
                 subagents: None,
                 written: SystemTime::now(),
                 unwritable: None,
@@ -471,7 +476,7 @@ impl Log {
                 closed: None,
             }),
             disk: Mutex::new(None),
-            syncing: AtomicBool::new(false),
+            syncing: Arc::default(),
         })
     }
 
@@ -554,6 +559,10 @@ impl Log {
         let mut pending = lock(&self.pending);
         pending.settle_unowned();
         pending.facts.read().map(|facts| Facts::clone(facts))
+    }
+
+    pub(super) fn prompted(&self) -> bool {
+        lock(&self.pending).prompted
     }
 
     /// The facts are `read`, unless someone read them before.
@@ -674,6 +683,7 @@ impl Log {
                 return;
             }
             pending.accepted += 1;
+            pending.prompted |= matches!(record, Record::Prompt { .. });
             pending.unwritten += size.0;
             let merged = match pending.entries.back_mut() {
                 Some(Entry::Record(last, bytes)) => {
@@ -835,6 +845,7 @@ impl Log {
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     fn write_fully(&self) -> io::Result<()> {
         self.write()?;
         let (told, _) = Settles::pending();
@@ -886,9 +897,9 @@ impl Log {
                         ended => break ended.is_ok(),
                     }
                 };
-                log.syncing.store(false, Ordering::Release);
-                let worker = log.shared.worker();
+                let (worker, syncing) = (log.shared.worker(), log.syncing.clone());
                 drop(log);
+                syncing.store(false, Ordering::Release);
                 // One that failed is tried again on the worker's sweep.
                 if synced {
                     worker.poke();
@@ -939,6 +950,9 @@ impl Log {
 
     /// Whether a log its owner let go of is all on disk.
     pub(super) fn finished(&self) -> bool {
+        if self.syncing() {
+            return false;
+        }
         // Locked, it is being written.
         let Ok(slot) = self.disk.try_lock() else {
             return false;

@@ -65,6 +65,7 @@ mod probe;
 mod launch_args;
 mod parked;
 mod queue;
+mod read_back;
 mod reopen;
 mod rewind;
 mod stop;
@@ -79,6 +80,7 @@ use threads::Threads;
 pub use handoff::{
     BootIdentity, EngineHandoff, Frozen, Given, ThawFailure, ThreadHandoff, Unfreezable,
 };
+pub use read_back::{ReadBack, ReadThread};
 pub use reopen::{Reopen, Reopened};
 pub use subagents::{ManagedStatus, ManagedSubagentInfo, ManagedSubagentSpec};
 pub use windows::WindowId;
@@ -1354,14 +1356,6 @@ impl Thread {
 
     /// Its Activity as its log says it, with no Session running: what the
     /// last one announced still stands (ADR 0032).
-    fn read_back(&mut self, inputs: Vec<ActivityInput>) {
-        let servers = self.announced.mcp_servers().to_vec();
-        for input in read_back_inputs(inputs, servers, ferrite_core::clock::instant()) {
-            self.activity.apply(input);
-        }
-        self.read_back_at = Some(ferrite_core::clock::instant());
-    }
-
     /// `session` serves it from now on. A fresh Session knows nothing:
     /// its first prompt carries the session-context preface again, and it
     /// has scheduled nothing yet.
@@ -1509,6 +1503,10 @@ pub struct Engine {
     /// Deletes under way: a Thread the disk will not let go of is listed
     /// again.
     deletes: Vec<Receipt>,
+    /// Imports whose Threads are not on disk yet, so not listed.
+    imports: Vec<Receipt>,
+    /// Let-go Threads being read back (`Engine::ready`).
+    readings: BTreeMap<ThreadId, read_back::Reading>,
     /// The parked Threads being read to open (`Engine::revive`).
     openings: BTreeMap<ThreadId, reopen::Opening>,
     revision: u64,
@@ -1618,6 +1616,8 @@ impl Engine {
             parked_listing: parked::ParkedListing::default(),
             creates: Vec::new(),
             deletes: Vec::new(),
+            imports: Vec::new(),
+            readings: BTreeMap::new(),
             openings: BTreeMap::new(),
             revision: 0,
             spawner,
@@ -1690,6 +1690,7 @@ impl Engine {
     pub fn settle_saves(&mut self) {
         self.registry.settle();
         self.settle_openings();
+        self.settle_readings();
         let creates = std::mem::take(&mut self.creates);
         for (id, made) in creates {
             match made.poll() {
@@ -1705,6 +1706,11 @@ impl Engine {
                 Some(Ok(())) => {}
                 Some(Err(_)) => self.parked_listing.moved(),
             }
+        }
+        let importing = self.imports.len();
+        self.imports.retain(|made| made.poll().is_none());
+        if self.imports.len() != importing {
+            self.parked_listing.moved();
         }
         let refused: Vec<(ThreadId, String)> = self
             .threads
@@ -2992,10 +2998,13 @@ impl Engine {
         let Some(state) = self.threads.get_mut(&thread) else {
             return Ok(());
         };
-        // The parked row's subagent count, from the Activity that knows it.
-        state
-            .writer
-            .note_subagents(state.activity.view().children().len());
+        // The parked row's subagent count, from the Activity that knows it;
+        // let go, its log has it from the last turn.
+        if state.held {
+            state
+                .writer
+                .note_subagents(state.activity.view().children().len());
+        }
         // A log the disk refuses keeps the live owner of what waits for it.
         state.heed_store();
         if let Some(why) = &state.store_error {
@@ -3029,15 +3038,15 @@ impl Engine {
         Ok(())
     }
 
-    /// Adopt a CLI session file as a Thread of this cockpit (#11) — the
-    /// import module's work, against this cockpit's own store. The Thread
-    /// is durable and parked when this returns; `revive` opens it like any
-    /// other, history replayed and the Session resuming the file's own
-    /// session id. A refusal is the import module's, unchanged: readable,
-    /// and no Thread was created.
-    pub fn import(&mut self, path: &Path) -> Result<ThreadId, crate::import::ImportError> {
-        self.parked_listing.moved();
-        crate::import::import_registered(&self.store, &mut self.registry, path)
+    /// Adopt a CLI session file, read (`import::read`), as a Thread of this
+    /// Engine's (#11), parked: `revive` opens it like any other, history
+    /// replayed and the Session resuming the file's own session id. Whoever
+    /// asked is owed that it is durable.
+    pub fn import(&mut self, session: crate::import::Imported) -> io::Result<ThreadId> {
+        let (thread, made) = session.adopt(&self.store, &mut self.registry)?;
+        self.store.documents().owe(made.clone());
+        self.imports.push(made);
+        Ok(thread)
     }
 
     /// Send a prompt now: on the wire, in the transcript, in the log. A
@@ -3432,7 +3441,7 @@ impl Engine {
 
     /// The Thread a `thread.start` carrying `request` opened, open or
     /// parked, while the Store holds it (`Store::started_by`).
-    pub fn started_by(&self, request: &str) -> io::Result<Option<ThreadId>> {
+    pub fn started_by(&self, request: &str) -> Option<ThreadId> {
         self.store.started_by(request)
     }
 
@@ -3700,7 +3709,13 @@ impl Engine {
         if !state.held && told == Some(state.server_holds()) {
             return;
         }
-        self.hold(thread);
+        // Read back, it tells them.
+        if self.ready(thread).is_none() {
+            self.tell_server_holds(thread);
+        }
+    }
+
+    fn tell_server_holds(&mut self, thread: ThreadId) {
         if self
             .threads
             .get_mut(&thread)
@@ -3770,7 +3785,7 @@ impl Engine {
             Some(state) => Ok(state.delegates.clone()),
             None => self
                 .store
-                .peek(thread)
+                .facts(thread)
                 .map(|meta| meta.delegates)
                 .map_err(io::Error::other),
         }
@@ -3848,6 +3863,9 @@ impl Engine {
             || !state.awaiting.prompts.is_empty()
             || state.replacement.is_some()
         {
+            return WakeTaken::NotYet;
+        }
+        if self.ready(thread).is_some() {
             return WakeTaken::NotYet;
         }
         self.follow_account(thread);
@@ -5739,64 +5757,6 @@ impl Engine {
         }
     }
 
-    /// Read a let-go Thread's Activity back from its log, as a revive does
-    /// but on its live writer, its Session's generation kept: nothing a
-    /// window holds of it changes.
-    pub(crate) fn hold(&mut self, thread: ThreadId) {
-        let Some(state) = self.threads.get_mut_if(&thread, |state| !state.held) else {
-            return;
-        };
-        let replay = match self.store.log_at(thread, &mut state.writer).load() {
-            Ok(replay) => replay,
-            Err(error) => {
-                // Held as it is: its digest and notifications go on.
-                ferrite_core::log!("thread {thread}: its log could not be read back: {error:?}");
-                state.held = true;
-                return;
-            }
-        };
-        state.read_back(replay.activity_inputs());
-        state.activity.apply(ActivityInput::Connect {
-            generation: state.generation,
-        });
-        state.activity.settle();
-        state.held = true;
-    }
-
-    /// A let-go Thread's log, to read back off the pump thread for
-    /// `agent.read`. `None` when the Thread is held, or not open: its
-    /// Activity is read where it is.
-    pub fn read_back_later(&mut self, thread: ThreadId) -> Option<ReadBack> {
-        let state = self.threads.get_mut_if(&thread, |state| !state.held)?;
-        Some(ReadBack {
-            thread,
-            accepted: state.writer.accepted(),
-            log: self.store.log_at(thread, &mut state.writer),
-            activity: Journaled::new(state.activity.boot, state.activity.limits),
-            servers: state.announced.mcp_servers().to_vec(),
-            at: ferrite_core::clock::instant(),
-        })
-    }
-
-    /// Hold what a read off the pump read back (`read_back_later`), as
-    /// `hold` would have read it, so the next read reads none of the log.
-    /// Dropped when the Thread was held meanwhile or its log has grown.
-    pub fn adopt(&mut self, read: ReadThread) {
-        let Some(state) = self.threads.get_mut_if(&read.thread, |state| !state.held) else {
-            return;
-        };
-        if state.writer.accepted() != read.accepted {
-            return;
-        }
-        state.activity.activity = read.activity.activity;
-        state.activity.apply(ActivityInput::Connect {
-            generation: state.generation,
-        });
-        state.activity.settle();
-        state.held = true;
-        state.read_back_at = Some(ferrite_core::clock::instant());
-    }
-
     /// Refold each digest its Thread's inputs left owing: at once when Main
     /// started or ended a turn, a Decision came or went, or the windows
     /// show another Subject; else once its `DIGEST_REFOLD` is up, the last
@@ -6054,47 +6014,6 @@ impl History {
             seq: self.seq,
             live: self.live,
         })
-    }
-}
-
-/// A let-go Thread's log, read back on another thread as `Engine::hold`
-/// would read it (`Engine::read_back_later`).
-pub struct ReadBack {
-    thread: ThreadId,
-    log: crate::store::LogAt,
-    /// How many records its log had accepted.
-    accepted: u64,
-    activity: Journaled,
-    servers: Vec<ferrite_core::McpServer>,
-    at: Instant,
-}
-
-impl ReadBack {
-    pub fn read(mut self) -> Result<ReadThread, LoadError> {
-        let inputs = self.log.load()?.activity_inputs();
-        for input in read_back_inputs(inputs, self.servers, self.at) {
-            self.activity.apply(input);
-        }
-        self.activity.settle();
-        Ok(ReadThread {
-            thread: self.thread,
-            accepted: self.accepted,
-            activity: self.activity,
-        })
-    }
-}
-
-/// A Thread's Activity read back off the pump, for the Engine to hold
-/// (`Engine::adopt`).
-pub struct ReadThread {
-    thread: ThreadId,
-    accepted: u64,
-    activity: Journaled,
-}
-
-impl ReadThread {
-    pub fn view(&self) -> ActivityView<'_> {
-        self.activity.view()
     }
 }
 

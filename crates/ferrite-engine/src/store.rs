@@ -197,6 +197,7 @@ struct Shared {
     going: std::sync::Mutex<std::collections::BTreeSet<ThreadId>>,
     /// Saves what is handed over, file by file.
     lanes: Lanes,
+    requests: std::sync::Mutex<Requests>,
     /// The store's worker, started with its first writer.
     worker: std::sync::OnceLock<std::sync::Arc<Worker>>,
     /// What the worker synced and marked, in order, for tests.
@@ -210,6 +211,14 @@ struct Shared {
     syncs: [std::sync::atomic::AtomicU64; 2],
     #[cfg(any(test, feature = "test-support"))]
     faults: Faults,
+}
+
+/// Which Thread each keyed `thread.start` made (`Store::started_by`).
+#[derive(Default)]
+struct Requests {
+    by_key: BTreeMap<String, ThreadId>,
+    /// Whether the logs from before this process are among them.
+    read: bool,
 }
 
 impl Shared {
@@ -410,6 +419,7 @@ impl Shared {
             summaries: std::sync::Mutex::new(None),
             next_id: std::sync::Mutex::new(next_id(dir).map_err(|error| error.to_string())),
             going: Default::default(),
+            requests: Default::default(),
             lanes: Lanes::default(),
             worker: std::sync::OnceLock::new(),
             #[cfg(any(test, feature = "test-support"))]
@@ -1121,6 +1131,7 @@ impl Store {
     /// Thread is durable before this returns (`begin` does not wait). The
     /// store runs no git and places no paths (worktree placement is the
     /// registry's, #29): it only writes the resolved truth down.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn create(
         &self,
         provider: Provider,
@@ -1135,6 +1146,7 @@ impl Store {
     }
 
     /// `begin`, waiting for the disk.
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn create_with(&self, facts: Facts) -> io::Result<(ThreadId, ThreadWriter)> {
         let (id, writer, made) = self.begin(facts, false, Vec::new())?;
         made.wait().map_err(io::Error::other)?;
@@ -1151,10 +1163,6 @@ impl Store {
         open: bool,
         mut after: Vec<Receipt>,
     ) -> io::Result<(ThreadId, ThreadWriter, Receipt)> {
-        #[cfg(any(test, feature = "test-support"))]
-        if self.fail_create {
-            return Err(io::Error::other("stub refused Thread creation"));
-        }
         self.writable()?;
         let (id, raised) = self.mint()?;
         after.push(raised);
@@ -1163,6 +1171,9 @@ impl Store {
             Log::unopened(self, path.clone(), Some(facts.clone()))
         });
         let writer = log.owned();
+        if let Some(request) = &facts.request {
+            worker::lock(&self.shared.requests).by_key.insert(request.clone(), id);
+        }
         let (store, made) = (self.clone(), log);
         let receipt = self.shared.lanes.promise(
             &self.shared,
@@ -1172,7 +1183,10 @@ impl Store {
                 let making = ready
                     .map_err(io::Error::other)
                     .and_then(|()| store.make(id, facts, open, &made));
-                making.inspect_err(|error| made.close(&error.to_string()))
+                making.inspect_err(|error| {
+                    store.forget_request(id);
+                    made.close(&error.to_string());
+                })
             }),
         )?;
         Ok((id, writer, receipt))
@@ -1209,6 +1223,54 @@ impl Store {
             )
         };
         make().inspect_err(|_| {
+            let _ = fs::remove_dir_all(&dir);
+        })
+    }
+
+    /// A new parked Thread holding `history`, written on its own lane once
+    /// every one of `after` is on disk: whole, or none of it if the disk
+    /// refuses.
+    pub(crate) fn adopt(
+        &self,
+        facts: Facts,
+        history: Vec<Record>,
+        mut after: Vec<Receipt>,
+    ) -> io::Result<(ThreadId, Receipt)> {
+        self.writable()?;
+        let (id, raised) = self.mint()?;
+        after.push(raised);
+        let store = self.clone();
+        let made = self.shared.lanes.promise(
+            &self.shared,
+            self.log_path(id),
+            after,
+            Box::new(move |ready| {
+                ready.map_err(io::Error::other)?;
+                store.write_whole(id, facts, &history)
+            }),
+        )?;
+        Ok((id, made))
+    }
+
+    /// Write the log of a new Thread holding `history`, ending in a mark.
+    fn write_whole(&self, id: ThreadId, facts: Facts, history: &[Record]) -> io::Result<()> {
+        let mut log = line(&Header::of(facts.clone()))?;
+        let mut summary = Summary::default();
+        let mut tracker = Tracker::new(self.base_cost());
+        for record in history {
+            tracker.observe(log.len() as u64, record);
+            summary.observe(record);
+            log.push_str(&line(record)?);
+        }
+        log.push_str(&line(&Record::Mark {
+            facts,
+            prev: None,
+            summary: Some(summary),
+            base: tracker.base(),
+        })?);
+        let dir = self.dir.join(id.to_string());
+        fs::create_dir(&dir)?;
+        self.replace(id, log.as_bytes()).map(drop).inspect_err(|_| {
             let _ = fs::remove_dir_all(&dir);
         })
     }
@@ -1268,16 +1330,14 @@ impl Store {
         if facts.workspace.is_none() {
             return Err(io::Error::other("the Thread records no checkout to fork into").into());
         }
-        let (id, mut writer) = self.create_with(facts)?;
-        for record in &records[start..cut] {
-            if !matches!(record, Record::Init { .. } | Record::ResumeAt { .. }) {
-                writer.record(record.clone());
-            }
-        }
-        if let Some(point) = native {
-            writer.record(point.record());
-        }
-        writer.write_fully()?;
+        let history = records[start..cut]
+            .iter()
+            .filter(|record| !matches!(record, Record::Init { .. } | Record::ResumeAt { .. }))
+            .cloned()
+            .chain(native.map(ResumePoint::record))
+            .collect();
+        let (id, made) = self.adopt(facts, history, Vec::new())?;
+        made.wait().map_err(io::Error::other)?;
         Ok(id)
     }
 
@@ -1285,6 +1345,10 @@ impl Store {
     /// on disk before the Thread's directory exists, which waits for the
     /// receipt, so a crash can skip an id but never hand one out twice.
     fn mint(&self) -> io::Result<(ThreadId, Receipt)> {
+        #[cfg(any(test, feature = "test-support"))]
+        if self.fail_create {
+            return Err(io::Error::other("stub refused Thread creation"));
+        }
         let mut next = worker::lock(&self.shared.next_id);
         let id = next
             .as_mut()
@@ -1338,6 +1402,9 @@ impl Store {
                     Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
                     gone => gone,
                 };
+                if gone.is_ok() {
+                    store.forget_request(id);
+                }
                 worker::lock(&shared.going).remove(&id);
                 gone
             }),
@@ -1360,19 +1427,37 @@ impl Store {
         Ok(ids)
     }
 
-    /// The Thread a `thread.start` carrying `request` made, open or
-    /// parked, while the Store holds it. Reads every log's facts: asked
-    /// only by a start that carries a key.
-    pub fn started_by(&self, request: &str) -> io::Result<Option<ThreadId>> {
-        for id in self.thread_ids()? {
-            if self
-                .peek(id)
-                .is_ok_and(|meta| meta.request.as_deref() == Some(request))
-            {
-                return Ok(Some(id));
+    /// The Thread the `thread.start` keyed `request` made, open or parked,
+    /// from memory: known once `read_requests` has run.
+    pub fn started_by(&self, request: &str) -> Option<ThreadId> {
+        let started = worker::lock(&self.shared.requests).by_key.get(request).copied();
+        started.filter(|id| !worker::lock(&self.shared.going).contains(id))
+    }
+
+    /// Learn which Thread each keyed start made, off every log, once.
+    pub fn read_requests(&self) -> io::Result<()> {
+        if worker::lock(&self.shared.requests).read {
+            return Ok(());
+        }
+        let keyed: Vec<(ThreadId, String)> = self
+            .thread_ids()?
+            .into_iter()
+            .filter_map(|id| Some((id, self.facts(id).ok()?.request?)))
+            .collect();
+        let mut requests = worker::lock(&self.shared.requests);
+        for (id, request) in keyed {
+            // Deleted meanwhile, its key was forgotten already.
+            if self.log_path(id).exists() {
+                requests.by_key.entry(request).or_insert(id);
             }
         }
-        Ok(None)
+        requests.read = true;
+        Ok(())
+    }
+
+    /// `id` is gone, or was never made.
+    fn forget_request(&self, id: ThreadId) {
+        worker::lock(&self.shared.requests).by_key.retain(|_, started| *started != id);
     }
 
     /// Remember that the operator has this Thread open. The tiny sidecar is
@@ -1622,9 +1707,15 @@ impl Store {
     }
 
     /// Whether a prompt was ever sent on this Thread — what locks its
-    /// provider — without a full load when the log can say so cheaply.
+    /// provider — without a full load when the log can say so cheaply, and
+    /// without waiting for what is still being written of it.
     pub fn prompted(&self, id: ThreadId) -> Result<bool, LoadError> {
-        if let Some(summary) = self.peek(id)?.summary {
+        let path = self.log_path(id);
+        let followed = self.shared.worker.get().and_then(|worker| worker.log(&path));
+        if followed.is_some_and(|log| log.prompted()) {
+            return Ok(true);
+        }
+        if let (_, Some(summary)) = self.read_facts(id)? {
             return Ok(summary.prompted);
         }
         if let Some(cached) = self.cached_summary(id) {
@@ -1633,11 +1724,11 @@ impl Store {
         if self.peek_first_prompt(id)?.is_some() {
             return Ok(true);
         }
-        if fs::metadata(self.log_path(id))?.len() <= FIRST_PROMPT_SCAN as u64 {
+        if fs::metadata(path)?.len() <= FIRST_PROMPT_SCAN as u64 {
             return Ok(false);
         }
-        Ok(self
-            .load(id)?
+        Ok(parse(id, &self.read_whole_log(id)?)?
+            .snapshot
             .records
             .iter()
             .any(|record| matches!(record, Record::Prompt { .. })))

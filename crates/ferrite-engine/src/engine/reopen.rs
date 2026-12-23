@@ -20,7 +20,12 @@ pub(super) struct Opening {
     starts: bool,
     /// Told once it is taken in, or could not be.
     told: Settles,
-    opened: Receipt,
+}
+
+impl Opening {
+    pub(super) fn over(&self) -> Receipt {
+        self.told.receipt()
+    }
 }
 
 /// A parked Thread to reopen (`Engine::reopen_later`).
@@ -203,16 +208,10 @@ impl Engine {
         let starts = launch.is_some();
         let read = self.reopen_with(thread, launch)?.begin();
         let (told, opened) = Settles::pending();
-        let opening = Opening { read, starts, told, opened: opened.clone() };
+        let opening = Opening { read, starts, told };
         self.openings.insert(thread, opening);
         self.store.documents().owe(opened);
         Ok(())
-    }
-
-    /// Whether `thread` is being read to open: settled once it is open, or
-    /// could not be.
-    pub fn opening(&self, thread: ThreadId) -> Option<Receipt> {
-        self.openings.get(&thread).map(|opening| opening.opened.clone())
     }
 
     /// Take in each Thread that is read.

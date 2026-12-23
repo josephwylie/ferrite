@@ -3062,7 +3062,8 @@ fn the_parked_rows_follow_every_change_to_a_parked_thread() {
         ),
     )
     .unwrap();
-    let imported = engine.import(&file).unwrap();
+    let session = ferrite_engine::import::read(&file).unwrap();
+    let imported = engine.saved(std::io::Error::other, |engine| engine.import(session)).unwrap();
     let listed = |rows: Vec<protocol::ParkedThread>| -> Vec<ThreadId> {
         rows.into_iter().map(|row| row.thread).collect()
     };
@@ -5636,6 +5637,32 @@ fn a_windows_routine_acts_leave_a_let_go_thread_let_go() {
     engine.take_messages();
 
     assert!(said_in(&engine, thread).is_empty(), "still let go");
+}
+
+/// A let-go Thread is read back beside the pump: its log is still being
+/// written, and nobody waits for that.
+#[test]
+fn a_let_go_thread_is_read_back_without_waiting_for_the_disk() {
+    use ferrite_core::disk::slow;
+    let (mut engine, thread, before, _clock, _providers) = let_go("read-back-apart");
+
+    slow::crash_after(Some(0));
+    engine.rename_thread(thread, "Renamed").unwrap();
+    let read = engine.ready(thread).expect("it is read first");
+    engine.settle_saves();
+    engine.pump();
+    assert!(read.poll().is_none());
+    assert!(said_in(&engine, thread).is_empty(), "not read yet");
+
+    slow::crash_after(None);
+    let deadline = Instant::now() + PATIENCE;
+    while read.poll().is_none() {
+        assert!(Instant::now() < deadline, "it was never read back");
+        engine.settle_saves();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(said_in(&engine, thread), before);
+    assert!(engine.ready(thread).is_none());
 }
 
 /// Read back, a Thread stays held a minute before it may be let go again,

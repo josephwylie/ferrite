@@ -665,24 +665,24 @@ struct Server {
 
 /// How an act the disk refused is refused to whoever asked for it.
 trait Refusal: 'static {
-    fn of_disk(why: String) -> Self;
+    fn of_disk(why: impl ToString) -> Self;
 }
 
 impl Refusal for WireError {
-    fn of_disk(why: String) -> Self {
+    fn of_disk(why: impl ToString) -> Self {
         failed(why)
     }
 }
 
 impl Refusal for ApiError {
-    fn of_disk(why: String) -> Self {
-        ApiError::new(Code::Failed, why)
+    fn of_disk(why: impl ToString) -> Self {
+        ApiError::new(Code::Failed, why.to_string())
     }
 }
 
 impl Refusal for String {
-    fn of_disk(why: String) -> Self {
-        why
+    fn of_disk(why: impl ToString) -> Self {
+        why.to_string()
     }
 }
 
@@ -965,14 +965,15 @@ impl Server {
             }
             return;
         }
-        let on = match &message {
-            ClientMessage::Watch { thread, .. } | ClientMessage::Unwatch { thread } => Some(*thread),
-            ClientMessage::Command(command) => command.op.thread(),
+        // What is asked of a Thread being read waits its turn behind that.
+        let turn = match &message {
+            ClientMessage::Watch { thread, .. } => self.engine.ready(*thread),
+            ClientMessage::Unwatch { thread } => self.engine.reading(*thread),
+            ClientMessage::Command(command) => self.engine.ready_for(&command.op),
             _ => None,
         };
-        // What is asked of a Thread being opened waits its turn behind it.
-        if let Some(opening) = on.and_then(|thread| self.engine.opening(thread)) {
-            self.once_saved(vec![opening], move |server, _| server.message(id, message));
+        if let Some(turn) = turn {
+            self.once_saved(vec![turn], move |server, _| server.message(id, message));
             return;
         }
         match message {
@@ -1284,6 +1285,17 @@ impl Server {
                 }
             }
             Op::UsageHistory => Ok(Some(Done::UsageHistory { history: self.usage_history.count() })),
+            Op::Import { path } => {
+                let path = path.clone();
+                let read = move || ferrite_engine::import::read(&path).map_err(failed);
+                self.apart(read, move |server, session| {
+                    let imported = server.owing(|server| session.and_then(|session| server.engine.import(session).map_err(failed)));
+                    server.answer(imported, move |server, thread| {
+                        server.reply(id, request, thread.map(|thread| Some(Done::Thread { thread })));
+                    });
+                });
+                return None;
+            }
             Op::Attachment { request: operation } => {
                 if !self.attachments.contains_key(&id) && self.attachments.len() >= 16 {
                     return Some(Err(failed("Too many attachment transfers are active. Retry shortly.")));
@@ -1693,10 +1705,10 @@ impl Server {
 
     /// Run `work` on a thread of its own, then `then` on the pump with what
     /// it gave.
-    fn apart<T: Send + 'static>(
+    fn apart<T: Send + 'static, E: Refusal + Send>(
         &mut self,
-        work: impl FnOnce() -> Result<T, ApiError> + Send + 'static,
-        then: impl FnOnce(&mut Self, Result<T, ApiError>) + 'static,
+        work: impl FnOnce() -> Result<T, E> + Send + 'static,
+        then: impl FnOnce(&mut Self, Result<T, E>) + 'static,
     ) {
         let (told, given) = mpsc::channel();
         let over = apart(move || {
@@ -1705,7 +1717,7 @@ impl Server {
         });
         self.once_saved(vec![over], move |server, over| {
             let given = over
-                .map_err(|why| ApiError::new(Code::Failed, why))
+                .map_err(E::of_disk)
                 .and_then(|()| given.recv().expect("sent before it was over"));
             then(server, given);
         });
