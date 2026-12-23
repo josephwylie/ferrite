@@ -6,6 +6,7 @@
 
 use std::path::PathBuf;
 
+use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
 use crate::checkout::WorkspaceBinding;
@@ -92,7 +93,11 @@ use activity::PersistedActivity;
 /// - **20** — Main's `completion_observation` names the account its turn
 ///   ran on (ADR 0055). A v1–v19 log names none: its Sessions all ran on
 ///   the CLI's own sign-in, and its turns read as `Account::Cli`.
-pub const SCHEMA_VERSION: u32 = 20;
+/// - **21** — the operator's prompts are in the log from the moment they are
+///   accepted (`HeldPrompts`): a `prompt_held` record, closed by the `prompt`
+///   that carries its id, a `prompts_let_go`, or the held prompt that takes
+///   its place. A v1–v20 log's prompts are its `prompt` records.
+pub const SCHEMA_VERSION: u32 = 21;
 
 /// The first line of every log: what wrote it, for what provider, working
 /// where.
@@ -402,9 +407,25 @@ pub enum Record {
     ConversationReset {
         session_id: String,
     },
-    /// A line the operator sent (schema 2+).
+    /// A line the operator sent (schema 2+), once an agent has it.
     Prompt {
         text: String,
+        /// Schema 21: the prompt held under this id is this one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+    },
+    /// Schema 21: a prompt the operator sent that no agent is known to have
+    /// read (`HeldPrompts`), under the id its agent is handed it by.
+    /// `replaces` are the held prompts it goes out in place of.
+    PromptHeld {
+        id: String,
+        text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        replaces: Vec<String>,
+    },
+    /// Schema 21: these held prompts are the operator's again, or dropped.
+    PromptsLetGo {
+        ids: Vec<String>,
     },
     /// Schema 19: a prompt the Server sent on its own (`crate::wake`).
     Wake {
@@ -586,6 +607,63 @@ impl Record {
     pub fn is_bookkeeping(&self) -> bool {
         matches!(self, Record::Facts { .. } | Record::Mark { .. })
     }
+
+    /// Whether replay draws it. The rest is for the store, or for what the
+    /// next Session starts with.
+    pub fn replays(&self) -> bool {
+        !self.is_bookkeeping()
+            && !matches!(
+                self,
+                Record::ResumeAt { .. } | Record::PromptHeld { .. } | Record::PromptsLetGo { .. }
+            )
+    }
+}
+
+/// The prompts a log holds for its operator: sent, and not known to have
+/// been read by an agent. Each is in the log from its `PromptHeld` until a
+/// record closes it, whatever a rewind or a reset takes of the conversation
+/// meanwhile, so a replay cut short must still carry it. `T` is what is
+/// kept of each.
+#[derive(Debug, Clone)]
+pub struct HeldPrompts<T>(IndexMap<String, T>);
+
+impl<T> Default for HeldPrompts<T> {
+    fn default() -> Self {
+        Self(IndexMap::new())
+    }
+}
+
+impl<T> HeldPrompts<T> {
+    /// Take in `record`, the log's next. `held` makes what is kept of a
+    /// prompt from its text.
+    pub fn observe(&mut self, record: &Record, held: impl FnOnce(&str) -> T) {
+        match record {
+            Record::PromptHeld { id, text, replaces } => {
+                self.0.retain(|held, _| !replaces.contains(held));
+                self.0.insert(id.clone(), held(text));
+            }
+            Record::Prompt { id: Some(id), .. } => {
+                self.0.shift_remove(id);
+            }
+            Record::PromptsLetGo { ids } => self.0.retain(|held, _| !ids.contains(held)),
+            _ => {}
+        }
+    }
+
+    /// What is kept of each, the first held first.
+    pub fn values(&self) -> impl Iterator<Item = &T> {
+        self.0.values()
+    }
+}
+
+impl IntoIterator for HeldPrompts<String> {
+    type Item = (String, String);
+    type IntoIter = indexmap::map::IntoIter<String, String>;
+
+    /// Each prompt's id and text, the first held first.
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.into_iter()
+    }
 }
 
 /// One log line as the client protocol carries it (ADR 0025): everything
@@ -601,7 +679,7 @@ impl LogRecord {
     pub fn of(input: &Input, duration: Option<std::time::Duration>) -> Option<Self> {
         Some(Self(match input {
             Input::Event(event) => Record::from_event(event, duration)?,
-            Input::Prompt(text) => Record::Prompt { text: text.clone() },
+            Input::Prompt(text) => Record::Prompt { text: text.clone(), id: None },
             Input::Wake(wake) => Record::Wake {
                 text: wake.text.clone(),
                 summary: wake.summary.clone(),
@@ -657,13 +735,9 @@ impl LogRecord {
         }
     }
 
-    /// What this line replays as; `None` for the store's own bookkeeping
-    /// (facts and marks), which a reader skips.
+    /// What this line replays as, if it does (`Record::replays`).
     pub fn input(&self) -> Option<Input> {
-        match &self.0 {
-            Record::Facts { .. } | Record::Mark { .. } | Record::ResumeAt { .. } => None,
-            record => Some(record.input()),
-        }
+        self.0.replays().then(|| self.0.input())
     }
 }
 
@@ -1471,7 +1545,7 @@ impl Record {
                     session_id: session_id.clone(),
                 })
             }
-            Record::Prompt { text } => Input::Prompt(text.clone()),
+            Record::Prompt { text, .. } => Input::Prompt(text.clone()),
             Record::Wake {
                 text,
                 summary,
@@ -1585,12 +1659,11 @@ impl Record {
             Record::Handover { to, model, .. } => {
                 Input::Notice(handover_notice(*to, model.as_deref()))
             }
-            Record::Facts { .. } | Record::Mark { .. } => {
-                unreachable!("the store's bookkeeping is folded when a log is read")
-            }
-            Record::ResumeAt { .. } => {
-                unreachable!("a resume point is the next Session's, never replayed")
-            }
+            Record::Facts { .. }
+            | Record::Mark { .. }
+            | Record::ResumeAt { .. }
+            | Record::PromptHeld { .. }
+            | Record::PromptsLetGo { .. } => unreachable!("it is never replayed (`replays`)"),
         }
     }
 

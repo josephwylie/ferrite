@@ -84,6 +84,7 @@ enum Entry {
         record: Record,
         after: Vec<Receipt>,
         told: Settles,
+        settled: Settled,
     },
     /// Settled once everything before it is synced through the drive's
     /// cache, with a mark after it.
@@ -92,6 +93,17 @@ enum Entry {
     Boundary(mpsc::Sender<io::Result<Through>>),
     /// The owner is done with the log, its Thread parked or not.
     Release { parked: bool },
+}
+
+/// When whoever waits for a commit hears that it is in the log.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Settled {
+    /// Once it is written, which a crash of Ferrite cannot undo.
+    Written,
+    /// Once a sync covers it, which a power cut cannot undo either. A sync
+    /// that fails refuses nothing: the line may be on the drive, so it is
+    /// tried until one covers it.
+    Synced,
 }
 
 /// A log as it stood at a hand-over.
@@ -144,6 +156,8 @@ pub(super) struct Disk {
     /// full sync.
     released: bool,
     finishing: Vec<Settles>,
+    /// Who waits for a sync to cover the log this far.
+    saving: Vec<(u64, Settles)>,
     /// The open marker a park removes, and the store's open-state marker.
     unmark: Option<(PathBuf, PathBuf)>,
     #[cfg(any(test, feature = "test-support"))]
@@ -218,7 +232,37 @@ impl ThreadWriter {
     /// Accept one line the operator sent. Not a Session event: the prompt is
     /// Ferrite's own act, and no provider will ever echo it back.
     pub fn record_prompt(&mut self, text: &str) {
-        self.log.accept(Record::Prompt { text: text.into() });
+        self.log.accept(Record::Prompt { text: text.into(), id: None });
+    }
+
+    /// Hold a prompt the operator sent, in place of the held ones `replaces`
+    /// names. The receipt is settled once a power cut cannot lose it: no
+    /// agent is handed it, and no window told it is taken, before that.
+    pub fn hold_prompt(&mut self, id: &str, text: &str, replaces: Vec<String>) -> io::Result<Receipt> {
+        self.log.commit(
+            Record::PromptHeld {
+                id: id.into(),
+                text: text.into(),
+                replaces,
+            },
+            Settled::Synced,
+        )
+    }
+
+    /// Accept that an agent has the prompt held under `id`: it is history,
+    /// and held no longer.
+    pub fn record_sent(&mut self, id: &str, text: &str) {
+        self.log.accept(Record::Prompt {
+            text: text.into(),
+            id: Some(id.into()),
+        });
+    }
+
+    /// Accept that the held prompts `ids` go to no agent. Nobody waits for
+    /// it: lost, they come back to the Composer once more, and it is ahead
+    /// of whatever the operator sends next.
+    pub fn let_go_prompts(&mut self, ids: Vec<String>) {
+        self.log.accept(Record::PromptsLetGo { ids });
     }
 
     pub fn record_wake(&mut self, wake: &ferrite_core::wake::Wake) {
@@ -261,7 +305,7 @@ impl ThreadWriter {
     }
 
     pub fn record_resume_at(&mut self, point: &super::ResumePoint) -> io::Result<Receipt> {
-        self.log.commit(point.record())
+        self.log.commit(point.record(), Settled::Written)
     }
 
     /// Record a provider switch after the first prompt the old way: a
@@ -534,6 +578,7 @@ impl Log {
             full_synced: tail.len,
             released: false,
             finishing: Vec::new(),
+            saving: Vec::new(),
             unmark: None,
             #[cfg(any(test, feature = "test-support"))]
             shared: self.shared.clone(),
@@ -657,12 +702,12 @@ impl Log {
         for (_, told) in unread {
             told.settle(Err(why.into()));
         }
-        let finishing = disk.take().map(|disk| disk.finishing).unwrap_or_default();
+        let waiting_for_it = disk.take().map(Disk::into_waiting).unwrap_or_default();
         drop(disk);
         for entry in waiting {
             entry.refuse(why);
         }
-        for told in finishing {
+        for told in waiting_for_it {
             told.settle(Err(why.into()));
         }
     }
@@ -703,11 +748,11 @@ impl Log {
         }
     }
 
-    fn commit(self: &Arc<Self>, record: Record) -> io::Result<Receipt> {
+    fn commit(self: &Arc<Self>, record: Record, settled: Settled) -> io::Result<Receipt> {
         self.shared.writable()?;
         lock(&self.pending).takes_commit()?;
         let (told, receipt) = Settles::pending();
-        self.hand(Entry::Commit { record, after: Vec::new(), told });
+        self.hand(Entry::Commit { record, after: Vec::new(), told, settled });
         Ok(receipt)
     }
 
@@ -923,15 +968,15 @@ impl Log {
             }
         };
         self.shared.sync_in_worker(&file, level)?;
-        let ended = {
+        let settled = {
             let mut slot = self.disk();
             let Some(disk) = slot.as_mut() else {
                 return Ok(false);
             };
             disk.synced(len, level);
-            disk.ended()
+            disk.settled()
         };
-        for told in ended {
+        for told in settled {
             #[cfg(any(test, feature = "test-support"))]
             ferrite_core::disk::slow::step();
             told.settle(Ok(()));
@@ -1099,7 +1144,7 @@ impl Pending {
             .read()
             .expect("the caller read them")
             .change(facts, |after| {
-                entries.push_back(Entry::Commit { record, after, told });
+                entries.push_back(Entry::Commit { record, after, told, settled: Settled::Written });
                 Ok(receipt)
             })
             .expect("it is only handed over");
@@ -1237,9 +1282,14 @@ impl Disk {
                 record,
                 after,
                 told,
+                settled,
             } => {
                 let saved = wait_all(&after)
                     .and_then(|()| self.commit(record).map_err(|error| error.to_string()));
+                if settled == Settled::Synced && saved.is_ok() {
+                    self.saving.push((self.len, told));
+                    return;
+                }
                 #[cfg(any(test, feature = "test-support"))]
                 ferrite_core::disk::slow::step();
                 told.settle(saved);
@@ -1365,13 +1415,20 @@ impl Disk {
         }
     }
 
-    /// Whoever waits for the log to be ended, once it is.
-    fn ended(&mut self) -> Vec<Settles> {
+    /// Whoever waits for what is synced now, and for the log to be ended
+    /// once it is.
+    fn settled(&mut self) -> Vec<Settles> {
+        let covered = self.saving.partition_point(|(end, _)| *end <= self.synced);
+        let mut settled: Vec<Settles> = self.saving.drain(..covered).map(|(_, told)| told).collect();
         if self.finished() {
-            std::mem::take(&mut self.finishing)
-        } else {
-            Vec::new()
+            settled.append(&mut self.finishing);
         }
+        settled
+    }
+
+    fn into_waiting(self) -> Vec<Settles> {
+        let covered = self.saving.into_iter().map(|(_, told)| told);
+        covered.chain(self.finishing).collect()
     }
 
     fn finished(&self) -> bool {

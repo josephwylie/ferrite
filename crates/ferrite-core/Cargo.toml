@@ -18,6 +18,8 @@ ferrite-reviewr = { path = "../ferrite-reviewr" }
 similar = { version = "3.2.0", features = ["text"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
+# A log's held prompts, in the order they were held.
+indexmap = { version = "2", features = ["serde"] }
 base64 = "0.22"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "io-util", "macros"] }
 tokio-tungstenite = { version = "0.28", features = ["rustls-tls-native-roots"] }

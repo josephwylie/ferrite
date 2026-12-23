@@ -20,7 +20,9 @@ use ferrite_core::header::{LoadError, ThreadMeta, ThreadSummary};
 use ferrite_core::project::ProjectId;
 use ferrite_core::provider::Provider;
 use ferrite_core::thread_log::activity::{Execution as PersistedExecution, PersistedActivity};
-use ferrite_core::thread_log::{Base, Facts, Header, PersistedBinding, Record, Summary, SCHEMA_VERSION};
+use ferrite_core::thread_log::{
+    Base, Facts, Header, HeldPrompts, PersistedBinding, Record, Summary, SCHEMA_VERSION,
+};
 use ferrite_core::SessionEvent;
 use ferrite_core::{transcript::Input, ThreadId};
 
@@ -49,6 +51,8 @@ mod activity_tests;
 pub(crate) mod compat_tests;
 #[cfg(test)]
 mod durability_tests;
+#[cfg(test)]
+mod held_tests;
 #[cfg(test)]
 mod revive_tests;
 #[cfg(test)]
@@ -1361,7 +1365,9 @@ impl Store {
         }
         let history = records[start..cut]
             .iter()
-            .filter(|record| !matches!(record, Record::Init { .. } | Record::ResumeAt { .. }))
+            // What starts the next Session, and what waits to be sent, are
+            // the source's own.
+            .filter(|record| record.replays() && !matches!(record, Record::Init { .. }))
             .cloned()
             .chain(native.map(ResumePoint::record))
             .collect();
@@ -2790,7 +2796,7 @@ impl ThreadSnapshot {
         for record in &self.records[after_reset..at] {
             match record {
                 // A wake is said to the agent as a prompt is, and answered.
-                Record::Prompt { text } | Record::Wake { text, .. } => {
+                Record::Prompt { text, .. } | Record::Wake { text, .. } => {
                     ids.prompt();
                     exchanges.push((text.clone(), AnswerText::default()))
                 }
@@ -2834,8 +2840,8 @@ impl ThreadSnapshot {
                     outcome: outcome.live(),
                     cost_usd: *cost_usd,
                 })),
-                Record::Activity { .. } | Record::ResumeAt { .. } => None,
-                _ => Some(record.input()),
+                Record::Activity { .. } => None,
+                record => record.replays().then(|| record.input()),
             })
             .collect()
     }
@@ -2848,7 +2854,7 @@ impl ThreadSnapshot {
         let mut inputs: Vec<_> = self
             .records
             .iter()
-            .filter(|record| !matches!(record, Record::ResumeAt { .. }))
+            .filter(|record| record.replays())
             .map(|record| match record {
                 Record::Activity { observation } => ActivityInput::ReplayEvent(observation.live()),
                 _ => ActivityInput::Replay(record.input()),
@@ -2908,6 +2914,15 @@ impl ThreadSnapshot {
             .collect()
     }
 
+    /// The prompts no agent is known to have read, the first held first.
+    pub fn held_prompts(&self) -> HeldPrompts<String> {
+        let mut held = HeldPrompts::default();
+        for record in &self.records {
+            held.observe(record, str::to_string);
+        }
+        held
+    }
+
     pub fn prompt_texts(&self) -> Vec<String> {
         let after_reset = self
             .records
@@ -2919,7 +2934,7 @@ impl ThreadSnapshot {
         let mut ids = PromptIds::default();
         for record in &self.records[after_reset..] {
             match record {
-                Record::Prompt { text } => {
+                Record::Prompt { text, .. } => {
                     ids.prompt();
                     prompts.push(text.clone())
                 }

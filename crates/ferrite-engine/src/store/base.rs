@@ -7,7 +7,7 @@
 //! that ignores it replays the whole log and sees the same Thread.
 
 use ferrite_core::thread_log::activity::{Execution, PersistedActivity};
-use ferrite_core::thread_log::{Base, PersistedProgress, Record};
+use ferrite_core::thread_log::{Base, HeldPrompts, PersistedProgress, Record};
 use std::collections::{BTreeMap, VecDeque};
 
 /// Why a record before a base still matters to a replay from it.
@@ -122,7 +122,7 @@ fn classify(record: &Record) -> Carry {
 /// a base must have at least twice the Main budget of this after it.
 pub(super) fn main_cost(record: &Record) -> u64 {
     let input = match record {
-        Record::Facts { .. } | Record::Mark { .. } | Record::ResumeAt { .. } => return 0,
+        record if !record.replays() => return 0,
         Record::Activity { observation } => match observation {
             // A retraction removes content; it adds none.
             PersistedActivity::MainContent {
@@ -150,6 +150,8 @@ pub(super) struct Tracker {
     slots: BTreeMap<Slot, u64>,
     identity: Vec<u64>,
     prompts: Vec<u64>,
+    /// Where each prompt no agent has read is held.
+    held: HeldPrompts<u64>,
     snapshots: BTreeMap<&'static str, u64>,
     deltas: BTreeMap<&'static str, Vec<u64>>,
     /// Main cost of everything observed.
@@ -168,6 +170,7 @@ impl Tracker {
             slots: BTreeMap::new(),
             identity: Vec::new(),
             prompts: Vec::new(),
+            held: HeldPrompts::default(),
             snapshots: BTreeMap::new(),
             deltas: BTreeMap::new(),
             cost: 0,
@@ -184,6 +187,7 @@ impl Tracker {
             .values()
             .chain(&self.identity)
             .chain(&self.prompts)
+            .chain(self.held.values())
             .chain(self.snapshots.values())
             .chain(self.deltas.values().flatten())
             .copied()
@@ -229,6 +233,7 @@ impl Tracker {
     }
 
     fn note(&mut self, at: u64, record: &Record) {
+        self.held.observe(record, |_| at);
         match classify(record) {
             Carry::Slot(slot) => {
                 self.slots.insert(slot, at);
