@@ -246,6 +246,22 @@ pub(crate) enum Held {
     Parent(ParentLink),
 }
 
+/// The Markdown of an answer's Blocks as one source.
+pub(super) fn joined(run: &[Block]) -> String {
+    let mut source = String::new();
+    for markdown in run.iter().filter_map(|block| block.markdown.as_ref()) {
+        // A section still open when its item ended (its last, with no newline
+        // of its own) closes its paragraph before the next item's prose: two
+        // messages read `…hello.` and `The workspace…`, never `hello.The
+        // workspace`.
+        if !source.is_empty() && !source.ends_with('\n') {
+            source.push_str("\n\n");
+        }
+        source.push_str(markdown);
+    }
+    source
+}
+
 impl TranscriptRow {
     /// Stable identity used by list reconciliation and element keys.
     pub(crate) fn id(&self) -> &RowId {
@@ -744,28 +760,13 @@ fn project(blocks: &[Block], shape: &RowShape, reading: f32) -> Vec<Rc<Transcrip
         }
         if block.markdown.is_some() {
             let first = block.markdown_run.unwrap_or(block.id);
-            let start = index;
-            let mut source = String::new();
-            while let Some(markdown) = blocks
-                .get(index)
-                .filter(|block| !projection.skipped.contains(&block.id))
-                .and_then(|block| block.markdown.as_ref())
-            {
-                // A section still open when its item ended (its last, with
-                // no newline of its own) closes its paragraph before the next
-                // item's prose: two messages read `…hello.` and `The
-                // workspace…`, never `hello.The workspace`.
-                if !source.is_empty() && !source.ends_with('\n') {
-                    source.push_str("\n\n");
-                }
-                source.push_str(markdown);
-                index += 1;
-            }
-            let run = &blocks[start..index];
+            let said = |block: &&Block| block.markdown.is_some() && !projection.skipped.contains(&block.id);
+            let run = &blocks[index..][..blocks[index..].iter().take_while(said).count()];
+            index += run.len();
             rows.push(row(
                 RowId::Markdown(first),
                 run,
-                Some(source.into()),
+                Some(joined(run).into()),
                 RowKind::Answer { narration: false },
             ));
             continue;
@@ -1045,7 +1046,7 @@ mod tests {
         prompt(&mut transcript, "go");
         text(&mut transcript, "Done.\n\n");
         let earlier = RowShape {
-            earlier: Some(crate::transcript::Earlier { copyable: true }),
+            earlier: Some(crate::transcript::Earlier { copyable: true, latest: true }),
             ..shape()
         };
         assert_eq!(kinds(&transcript, &earlier)[..2], [Boundary, Prompt]);
@@ -1069,7 +1070,7 @@ mod tests {
         };
         assert_eq!(kinds(&transcript, &delegated)[..2], [Parent, Prompt]);
         let both = RowShape {
-            earlier: Some(crate::transcript::Earlier { copyable: false }),
+            earlier: Some(crate::transcript::Earlier { copyable: false, latest: true }),
             ..delegated
         };
         assert_eq!(kinds(&transcript, &both)[..3], [Boundary, Parent, Prompt]);

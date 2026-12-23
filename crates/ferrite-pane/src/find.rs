@@ -49,6 +49,16 @@ pub const BAR_FOOT: f32 = BAR;
 pub struct Query {
     pub needle: SharedString,
     pub case_sensitive: bool,
+    /// The words of a search across past Threads, in place of `needle`.
+    pub said: Option<Said>,
+}
+
+/// Words to mark in a message a search found (ADR 0060): together, or each
+/// on its own in a message that holds them apart.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Said {
+    pub words: Rc<ferrite_core::search::Query>,
+    pub together: bool,
 }
 
 impl Query {
@@ -57,12 +67,22 @@ impl Query {
         Self {
             needle: text.to_string().into(),
             case_sensitive: text.chars().any(char::is_uppercase),
+            said: None,
         }
+    }
+
+    /// Nothing to look for.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.needle.is_empty() && self.said.is_none()
     }
 
     /// Every occurrence in `text`, as byte ranges of it.
     pub fn matches(&self, text: &str) -> Vec<Range<usize>> {
-        gpui::base::text::find_matches(text, &self.needle, self.case_sensitive)
+        match &self.said {
+            Some(said) if said.together => said.words.phrases(text),
+            Some(said) => said.words.words(text),
+            None => gpui::base::text::find_matches(text, &self.needle, self.case_sensitive),
+        }
     }
 }
 
@@ -76,12 +96,17 @@ pub(crate) fn marks(
     active: Option<usize>,
     report: &Rc<FindReport>,
 ) -> Option<TextFind> {
-    if query.needle.is_empty() {
+    if query.is_empty() {
         return None;
     }
+    let said = query.said.is_some().then(|| {
+        let query = query.clone();
+        Rc::new(move |source: &str| query.matches(source)) as Rc<dyn Fn(&str) -> Vec<Range<usize>>>
+    });
     Some(TextFind {
         needle: query.needle.clone(),
         case_sensitive: query.case_sensitive,
+        found: said,
         active,
         wash: FIND_MARK.into(),
         active_wash: rgb(TEXT).into(),

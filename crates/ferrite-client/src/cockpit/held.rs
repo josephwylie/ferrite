@@ -25,6 +25,7 @@ use ferrite_core::protocol::{
 use ferrite_core::provider::Provider;
 use ferrite_core::pull_request::PrWrite;
 use ferrite_core::roster::{BootstrapResult, Bootstrapped, DraftId, Roster};
+use ferrite_core::search;
 use ferrite_core::{MachineId, MachineKey, ProjectKey, ThreadId, ThreadKey};
 use ferrite_reviewr::ferrite::{Bases, FileSides, Read};
 use ferrite_reviewr::git::{CommitRow, WorktreeEntry};
@@ -549,6 +550,9 @@ pub(super) trait Link {
         &mut self,
         request: ferrite_core::changes::Request,
     ) -> io::Result<Receiver<io::Result<Option<String>>>>;
+
+    /// Search its past Threads (ADR 0060). A Server from before refuses.
+    fn search(&mut self, request: search::Request) -> io::Result<Receiver<io::Result<search::Reply>>>;
 
     fn file_operation(
         &mut self,
