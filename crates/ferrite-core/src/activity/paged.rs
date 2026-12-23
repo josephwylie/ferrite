@@ -8,10 +8,9 @@ use serde::{Deserialize, Serialize};
 use super::ids::Ids;
 use super::{
     Activity, ActivityInput, ActivityLimits, ActivityUpdate, AgentInfo, AgentKey, AgentRan,
-    AgentState, Record, RuntimeState, Start, Subject, SubjectState, ToolTiming,
-    TranscriptCoverage,
+    AgentState, Record, RuntimeState, Start, Subject, SubjectState, ToolTiming, TranscriptCoverage,
 };
-use crate::thread_log::page::{Line, Opening, Page, Place, Span, Stretch};
+use crate::thread_log::page::{Line, Opening, Page, Place, Stretch};
 use crate::transcript::{Block, BlockId};
 
 /// Who a Thread's Subagents are, and how each stands where its log ends.
@@ -42,14 +41,6 @@ pub struct ToldIds {
     runtime: RuntimeState,
     seen: Ids,
     retracted: Ids,
-}
-
-/// One page's rows as the log told them up to `span.read`. Nothing changes
-/// them: when a later line lands here the page is read again.
-pub struct Rows {
-    pub span: Span,
-    pub blocks: Vec<Block>,
-    pub timings: HashMap<String, ToolTiming>,
 }
 
 impl Roster {
@@ -112,19 +103,19 @@ impl Page {
         state
     }
 
-    /// The rows this page draws: a function of the lines in it alone.
-    pub fn rows(self) -> Option<Rows> {
-        let span = self.span;
-        let (mut state, shown) = Activity::alone(self)?;
+    /// The rows this page draws and how long their calls took: a function of
+    /// the lines in it alone.
+    pub(super) fn rows(self) -> (Vec<Block>, HashMap<String, ToolTiming>) {
+        let (mut state, shown) = Activity::alone(self);
         while let Ok(answer) = state.highlights.try_recv() {
             state.transcript.apply(answer);
         }
-        let blocks = state.transcript.blocks().iter().take(shown);
-        Some(Rows {
-            span,
-            blocks: blocks.cloned().collect(),
-            timings: std::mem::take(&mut state.timings),
-        })
+        let blocks = state.transcript.blocks()[..shown].to_vec();
+        // Those of a call that only runs on through here are another page's.
+        let mut timings = std::mem::take(&mut state.timings);
+        let calls: BTreeSet<_> = blocks.iter().filter_map(|row| row.body.call()).collect();
+        timings.retain(|call, _| calls.contains(call));
+        (blocks, timings)
     }
 }
 
@@ -137,7 +128,7 @@ impl Activity {
     /// nothing fall away: what goes would take with it what later lines need,
     /// and a page begins where nothing does. Each line is heard by its place
     /// (`hear`).
-    pub fn open(opening: Opening) -> Self {
+    pub(super) fn open(opening: Opening) -> Self {
         let Opening { outline, newest } = opening;
         let mut activity = Self::placed(ActivityLimits::NONE);
         activity.paged = true;
@@ -183,15 +174,13 @@ impl Activity {
     /// Live on from `page`, the newest of its Subject. Whatever rows it had
     /// go. Refused when the Subject has heard a line after the last that
     /// `page` was read from, which it would lose.
-    pub fn show(&mut self, mut page: Page) -> ActivityUpdate {
+    pub(super) fn show(&mut self, mut page: Page) -> ActivityUpdate {
         let subject = self.resolve_subject(&page.subject);
         let (limits, read) = (self.limits, page.span.read.offset());
         let told = page.told.take();
         let late = |held: &&mut SubjectState| held.heard <= read;
-        let page = Self::alone(page);
-        let (Some(told), Some((page, _)), Some(held)) =
-            (told, page, self.state_mut(&subject).filter(late))
-        else {
+        let (page, _) = Self::alone(page);
+        let (Some(told), Some(held)) = (told, self.state_mut(&subject).filter(late)) else {
             return ActivityUpdate {
                 rejected: true,
                 ..ActivityUpdate::default()
@@ -209,7 +198,7 @@ impl Activity {
 
     /// Nobody reads `subject`, a Subagent, any more: hold none of its rows but
     /// those that are still open, and go on from there.
-    pub fn hide(&mut self, subject: &Subject) {
+    pub(super) fn hide(&mut self, subject: &Subject) {
         let at = Place::at(self.unsaid());
         let limits = self.limits;
         if let Some(state) = self.state_mut(subject) {
@@ -243,6 +232,11 @@ impl Activity {
         (!state.hidden).then_some(Place::at(start))
     }
 
+    /// The last line `subject` heard, or was read with its page.
+    pub(super) fn heard(&self, subject: &Subject) -> Option<Place> {
+        Some(Place::at(self.state(subject)?.heard))
+    }
+
     /// The rows of the page `subject` lives on from.
     pub(super) fn here(&self, subject: &Subject) -> &[Block] {
         let state = self.state(subject).filter(|state| !state.hidden);
@@ -270,7 +264,7 @@ impl Activity {
 
     /// Fold `page` by itself, answering how many Blocks its own lines draw.
     /// It is only as long as its reader made it, so nothing limits it here.
-    pub(super) fn alone(page: Page) -> Option<(SubjectState, usize)> {
+    pub(super) fn alone(page: Page) -> (SubjectState, usize) {
         let goes_on = page.goes_on();
         let mut alone = Self::placed(ActivityLimits::NONE);
         let Stretch {
@@ -286,7 +280,8 @@ impl Activity {
         if let Subject::Subagent(key) = &page.known_as {
             alone.ensure_agent(alone.resolve(key));
         }
-        let state = alone.state_mut(&page.known_as)?;
+        let known = "met above";
+        let state = alone.state_mut(&page.known_as).expect(known);
         if goes_on {
             state.status = standing.status;
             state.told = standing.told;
@@ -300,7 +295,7 @@ impl Activity {
         for line in lines {
             alone.line(line);
         }
-        let transcript = &mut alone.state_mut(&page.known_as)?.transcript;
+        let transcript = &mut alone.state_mut(&page.known_as).expect(known).transcript;
         let shown = transcript.blocks().len();
         transcript.forget_phase();
         for line in owed {
@@ -308,9 +303,9 @@ impl Activity {
         }
         let state = match alone.resolve_subject(&page.known_as) {
             Subject::Main => alone.main,
-            Subject::Subagent(key) => alone.agents.remove(&key)?.state,
+            Subject::Subagent(key) => alone.agents.remove(&key).expect(known).state,
         };
-        Some((state, shown))
+        (state, shown)
     }
 
     pub(super) fn line(&mut self, line: Line) -> ActivityUpdate {

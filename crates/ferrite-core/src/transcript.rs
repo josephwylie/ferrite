@@ -160,7 +160,7 @@ pub enum Body {
 
 impl Body {
     /// The call the row shows, a page's included.
-    fn call(&self) -> Option<&String> {
+    pub(crate) fn call(&self) -> Option<&String> {
         match self {
             Body::Tool(tool) => Some(&tool.call),
             Body::Visual(visual) => Some(&visual.id),

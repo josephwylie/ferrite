@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use ferrite_core::activity::{Carried, Standing, Subject, Told};
 use ferrite_core::progress::ProgressEvent;
-use ferrite_core::thread_log::page::{Place, Turn};
+use ferrite_core::thread_log::page::Place;
 use ferrite_core::transcript::Input;
 use ferrite_core::{next_steps, visual, SessionEvent};
 
@@ -58,6 +58,14 @@ struct Call {
     tool: bool,
 }
 
+/// A turn of Main's.
+#[derive(Debug)]
+struct Turn {
+    at: u64,
+    /// The id its prompt was sent under, which a rewind names it by.
+    prompt_id: Option<String>,
+}
+
 /// One Subject's history.
 #[derive(Debug)]
 pub(super) struct Track {
@@ -74,7 +82,7 @@ pub(super) struct Track {
     stood: Option<Run>,
     /// The prompt of the turn that runs.
     prompt: Option<Run>,
-    turns: Vec<(u64, Turn)>,
+    turns: Vec<Turn>,
     /// The line that last made two names of it one.
     pub joined: u64,
 }
@@ -92,10 +100,6 @@ impl Track {
             turns: Vec::new(),
             joined: 0,
         }
-    }
-
-    pub fn turns(&self) -> impl Iterator<Item = &Turn> {
-        self.turns.iter().map(|(_, turn)| turn)
     }
 
     /// The name it had before the line at `at`.
@@ -228,14 +232,15 @@ impl Track {
 
     /// Where prompt `id` is. One not here came before everything that is.
     fn prompted_at(&self, id: &str) -> u64 {
-        let named = |(_, turn): &&(u64, Turn)| turn.prompt_id.as_deref() == Some(id);
-        self.turns.iter().find(named).map_or(0, |(at, _)| *at)
+        let mut turns = self.turns.iter();
+        let named = turns.find(|turn| turn.prompt_id.as_deref() == Some(id));
+        named.map_or(0, |turn| turn.at)
     }
 
     /// Forget what a rewind to before `at` drops.
     fn rewind(&mut self, at: u64, by: u64) {
         self.prompt = None;
-        self.turns.retain(|(turn, _)| *turn < at);
+        self.turns.retain(|turn| turn.at < at);
         self.items.retain(|_, item| *item < at);
         self.calls.retain(|_, call| call.start.at < at);
         for piece in &mut self.pieces {
@@ -298,15 +303,13 @@ impl Track {
         for item in told.adds {
             self.items.entry(item).or_insert(line.at);
         }
-        let turn = |wake| {
-            let prompt_id = None;
-            (line.at, Turn { prompt_id, wake })
-        };
         match told.input {
-            Some(Input::Prompt(_)) => self.turns.push(turn(false)),
-            Some(Input::Wake(_)) => self.turns.push(turn(true)),
+            Some(Input::Prompt(_) | Input::Wake(_)) => self.turns.push(Turn {
+                at: line.at,
+                prompt_id: None,
+            }),
             Some(Input::PromptObservation { prompt_id, .. }) => {
-                if let Some((_, turn)) = self.turns.last_mut() {
+                if let Some(turn) = self.turns.last_mut() {
                     turn.prompt_id = prompt_id;
                 }
             }
@@ -331,6 +334,6 @@ impl Track {
             *first = at.min(*first);
         }
         self.turns.extend(other.turns);
-        self.turns.sort_by_key(|(at, _)| *at);
+        self.turns.sort_by_key(|turn| turn.at);
     }
 }

@@ -1,8 +1,8 @@
 //! A Thread's log read by what is on screen: one forward pass indexes where
 //! each Subject's lines lie, then any page of one Subject reads only its own
 //! lines and those it needs from elsewhere. This module alone knows the
-//! log's layout. A caller opens the Thread (`opening`), and from then on asks
-//! what a `Reader` lacks each time the log grew (`catch_up`, `answer`).
+//! log's layout. A caller opens the Thread (`opening`), and from then on
+//! brings a `Reader`'s questions here (`answer`).
 //!
 //! What a page draws is what a replay of the whole log draws there, however
 //! the log is cut.
@@ -11,11 +11,12 @@ use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::ops::Range;
+use std::sync::{Mutex, Weak};
 
 use ferrite_core::activity::Subject;
 use ferrite_core::header::LoadError;
 use ferrite_core::thread_log::page::{
-    Answer, Held, Line, Older, Opening, Outline, Page, Place, Span,
+    Answer, Held, Lacked, Line, Older, Opening, Outline, Page, Place, Question, Span,
 };
 use ferrite_core::thread_log::{Header, LogRecord, SCHEMA_VERSION};
 use ferrite_core::ThreadId;
@@ -23,6 +24,8 @@ use serde::de::DeserializeOwned;
 
 use index::Index;
 use track::Track;
+
+use super::{ThreadWriter, WriterState};
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod check;
@@ -66,12 +69,28 @@ pub struct History {
     page_bytes: u64,
     /// Where the lines read so far end.
     end: u64,
+    /// What writes the log, whose lines may not all be in it yet; `None` for
+    /// one that nothing writes.
+    writer: Option<Weak<Mutex<WriterState>>>,
 }
 
 impl super::Store {
-    /// Index `id`'s log, holding of it only what later lines still touch.
-    pub fn history(&self, id: ThreadId) -> Result<History, LoadError> {
-        History::read(id, File::open(self.log_path(id))?, CUTS)
+    /// Index `id`'s log, which `writer` writes, holding of it only what later
+    /// lines still touch. All it answers has every line `writer` took by
+    /// then, so that a Subject busy as it is asked for shows at once.
+    pub fn history(&self, id: ThreadId, writer: &ThreadWriter) -> Result<History, LoadError> {
+        self.history_cut(id, writer, CUTS)
+    }
+
+    fn history_cut(
+        &self,
+        id: ThreadId,
+        writer: &ThreadWriter,
+        cuts: Cuts,
+    ) -> Result<History, LoadError> {
+        let mut history = History::read(id, File::open(self.log_path(id))?, cuts)?;
+        history.writer = Some(std::sync::Arc::downgrade(&writer.state));
+        Ok(history)
     }
 }
 
@@ -92,14 +111,21 @@ impl History {
             index: Index::new(file, cuts.piece),
             page_bytes: cuts.page,
             end: line.len() as u64,
+            writer: None,
         };
         history.catch_up()?;
         Ok(history)
     }
 
-    /// Read what was written since. The first line that does not parse is
-    /// where the log ends.
-    pub fn catch_up(&mut self) -> io::Result<()> {
+    /// Read what was taken for the log since. The first line that does not
+    /// parse is where it ends.
+    fn catch_up(&mut self) -> io::Result<()> {
+        if let Some(writer) = &self.writer {
+            let writer = writer
+                .upgrade()
+                .ok_or_else(|| io::Error::other("the Thread was parked"))?;
+            super::worker::lock(&writer).flush()?;
+        }
         let mut file = self.index.file.try_clone()?;
         let more = file.metadata()?.len().saturating_sub(self.end);
         file.seek(SeekFrom::Start(self.end))?;
@@ -112,20 +138,31 @@ impl History {
         Ok(())
     }
 
-    /// What opens the Thread.
+    /// What opens the Thread (`Reader::open`), as it stands now.
     pub fn opening(&mut self) -> io::Result<Opening> {
+        self.catch_up()?;
         let main = &self.index.tracks.main;
         let rest = |subject| self.index.rest(&subject, self.end);
         let outline = Outline {
             roster: self.index.pass.roster(rest)?,
-            turns: main.turns().cloned().collect(),
         };
         let newest = self.page(&Subject::Main, main, self.newest_of(main))?;
         Ok(Opening::new(outline, newest))
     }
 
+    /// What `question` lacks, as the log stands now. The answer is for its
+    /// `Reader` to take after the lines the Thread logged so far, and before
+    /// any it logs next.
+    pub fn answer(&mut self, question: &Question) -> io::Result<Answer> {
+        self.catch_up()?;
+        let lacked = question.held.iter().map(|held| self.lacked(held));
+        let lacked: Vec<_> = lacked.collect::<io::Result<_>>()?;
+        let lacked = lacked.into_iter().flatten().collect();
+        Ok(question.answered(self.index.last, lacked))
+    }
+
     /// What `held` lacks of the log as read so far, or `None` when nothing.
-    pub fn answer(&mut self, held: &Held) -> io::Result<Option<Answer>> {
+    fn lacked(&self, held: &Held) -> io::Result<Option<Lacked>> {
         let subject = self.resolve(&held.subject);
         let met = Track::new(subject.clone());
         let track = match self.index.tracks.of(&subject) {
@@ -149,13 +186,12 @@ impl History {
 
         // Cover again all that was, with what still stands and pages for the
         // rest, and one page more when asked.
-        let covered = held.older.last().map_or(first, |span| {
-            track.pieces[track.piece_of(span.start.offset())].start
+        let covered = held.from.map_or(first, |from| {
+            track.pieces[track.piece_of(from.offset())].start
         });
-        let mut standing: BTreeMap<u64, Span> = held
-            .older
-            .iter()
-            .filter_map(|span| Some((span.end?.offset(), *span)))
+        let kept = held.older.iter().filter(|page| !page.again);
+        let mut standing: BTreeMap<u64, Span> = kept
+            .filter_map(|page| Some((page.span.end?.offset(), page.span)))
             .filter(|(_, span)| self.is_current(track, span))
             .collect();
         let mut older = Vec::new();
@@ -179,13 +215,12 @@ impl History {
         }
         let same = older.len() == held.older.len()
             && older.iter().all(|older| matches!(older, Older::Held(_)));
-        let answer = Answer {
+        let lacked = Lacked {
             subject: subject.clone(),
-            read: self.index.last,
             newest,
             older,
         };
-        Ok((!same || stands.is_none() || held.more).then_some(answer))
+        Ok((!same || stands.is_none()).then_some(lacked))
     }
 
     /// The pieces of the newest page of `track`.
@@ -272,6 +307,8 @@ fn read(mut file: &File, lines: &[Run]) -> io::Result<Vec<Line>> {
     Ok(read)
 }
 
+#[cfg(test)]
+mod asks;
 #[cfg(test)]
 mod lived;
 #[cfg(test)]

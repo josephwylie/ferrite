@@ -17,9 +17,9 @@ mod pass;
 mod reader;
 
 use ids::Ids;
-pub use paged::{Roster, Rows, ToldIds};
+pub use paged::{Roster, ToldIds};
 pub use pass::{Carried, Heard, Pass, Standing, Told};
-pub use reader::{Reader, Taken};
+pub use reader::Reader;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
 pub struct AgentKey(String);

@@ -259,9 +259,8 @@ impl Pass {
         let limits = self.0.limits;
         let subject = self.0.resolve_subject(&page.subject);
         let told = page.told.take();
-        let page = Activity::alone(page);
-        if let (Some(told), Some((page, _)), Some(held)) = (told, page, self.0.state_mut(&subject))
-        {
+        let (page, _) = Activity::alone(page);
+        if let (Some(told), Some(held)) = (told, self.0.state_mut(&subject)) {
             held.adopt(page, told, limits);
             // The lines of the page landed when they were first heard.
             held.transcript.landed();
@@ -362,9 +361,8 @@ impl SubjectState {
                 SessionEvent::ThinkingDelta { .. }
                 | SessionEvent::ReasoningSummaryDelta { .. }
                 | SessionEvent::ReasoningSummaryPart { .. },
-            ) => authors().any(|(row, last)| {
-                row.line().offset() <= record.sequence && record.serial <= last
-            }),
+            ) => authors()
+                .any(|(row, last)| row.line().offset() <= record.sequence && record.serial <= last),
             _ => false,
         }
     }

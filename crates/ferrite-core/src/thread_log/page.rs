@@ -45,8 +45,16 @@ pub struct Span {
     pub read: Place,
 }
 
-/// What a `Reader` holds of one Subject, and so what it lacks: the question
-/// the Store answers (`History::answer`).
+/// What a `Reader` asks the log's side (`Reader::ask`, `History::answer`): it
+/// says what it holds, and so what it lacks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Question {
+    /// Tells its answer from that of any other.
+    pub(crate) number: u64,
+    pub held: Vec<Held>,
+}
+
+/// What a `Reader` holds of one Subject.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Held {
     pub subject: Subject,
@@ -56,19 +64,40 @@ pub struct Held {
     pub long: bool,
     /// Those before it, newest first, each ending where the one before
     /// starts.
-    pub older: Vec<Span>,
+    pub older: Vec<Kept>,
+    /// The first line it was shown from. The answer reaches back that far
+    /// however the pages part now.
+    pub from: Option<Place>,
     /// One page more, before all of these.
     pub more: bool,
 }
 
-/// What `Held` lacked when the last line of the log was the one at `read`.
+/// An older page a `Reader` knows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Kept {
+    pub span: Span,
+    /// It let the rows go and wants them back.
+    pub again: bool,
+}
+
+/// What a `Reader` lacked when the last line of the log was the one at
+/// `read`.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Answer {
+    /// That of its question.
+    pub(crate) number: u64,
+    pub(crate) read: Place,
+    /// Nothing of a Subject that lacks nothing.
+    pub(crate) lacked: Vec<Lacked>,
+}
+
+/// What a `Reader` lacked of one Subject.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Lacked {
     pub subject: Subject,
-    pub read: Place,
     /// `None`: the one held still goes on from where it starts.
     pub newest: Option<Page>,
-    /// All the older pages it now holds, newest first.
+    /// All the older pages it now has, newest first.
     pub older: Vec<Older>,
 }
 
@@ -77,6 +106,17 @@ pub enum Older {
     /// The one held that is this stretch still stands.
     Held(Span),
     Read(Page),
+}
+
+impl Question {
+    /// Its answer, once the log was read up to the line at `read`.
+    pub fn answered(&self, read: Place, lacked: Vec<Lacked>) -> Answer {
+        Answer {
+            number: self.number,
+            read,
+            lacked,
+        }
+    }
 }
 
 impl Older {
@@ -131,26 +171,12 @@ impl Opening {
         debug_assert_eq!((&newest.subject, newest.span.end), (&Subject::Main, None));
         Self { outline, newest }
     }
-
-    pub fn outline(&self) -> &Outline {
-        &self.outline
-    }
 }
 
 /// What opening a Thread needs that no page of Main holds.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Outline {
     pub roster: Roster,
-    /// Main's turns since the last conversation reset, oldest first.
-    pub turns: Vec<Turn>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Turn {
-    /// The id its prompt was sent under, which a rewind names it by.
-    pub prompt_id: Option<String>,
-    /// The Server prompted it, not the operator.
-    pub wake: bool,
 }
 
 impl Page {

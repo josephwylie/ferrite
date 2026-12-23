@@ -3,6 +3,8 @@
 //! `history-check live <log> <copy> <share> <pages>`: what living on costs a
 //! Reader. It opens the first `share` of the log, which it writes to `copy`,
 //! scrolls `pages` back in each Subject, then hears the rest line by line.
+//! `history-check scroll <log>`: what a Reader holds with every page of Main
+//! here, and with those far from its window let go.
 //! Reads the log only, and prints counts and sizes, never what was said.
 //!
 //!     cargo run --release -p ferrite-engine --features test-support \
@@ -18,7 +20,7 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 use ferrite_core::activity::{ActivityInput, Reader, Subject};
-use ferrite_core::thread_log::page::{Older, Place};
+use ferrite_core::thread_log::page::Place;
 use ferrite_core::thread_log::LogRecord;
 use ferrite_core::transcript::Input;
 use ferrite_core::SessionEvent;
@@ -110,16 +112,17 @@ fn live(log: &Path, copy: &Path, share: f64, pages: usize) -> Result<(), Box<dyn
     let agents = reader.view().children().into_iter();
     let agents: Vec<Subject> = agents.map(|agent| agent.subject()).collect();
     for subject in [Subject::Main].iter().chain(&agents) {
-        reader.show(subject);
+        if *subject != Subject::Main {
+            reader.show(subject);
+        }
         history.serve(&mut reader)?;
         for _ in 0..pages {
-            reader.scroll_back(subject);
-            history.serve(&mut reader)?;
+            history.scroll_back(&mut reader, subject)?;
         }
     }
     reread(&mut history, &mut reader)?;
     reader.hear(None, ActivityInput::Connect { generation: 1 });
-    let [mut heard, mut indexed, mut asked, mut newest, mut older] = [const { Vec::new() }; 5];
+    let [mut heard, mut nothing, mut something] = [const { Vec::new() }; 3];
     loop {
         line.clear();
         if lines.read_until(b'\n', &mut line)? == 0 {
@@ -143,30 +146,17 @@ fn live(log: &Path, copy: &Path, share: f64, pages: usize) -> Result<(), Box<dyn
             reader.hear(Some(place), input);
             heard.push(began.elapsed());
         }
+        let Some(question) = reader.ask() else {
+            continue;
+        };
         let began = Instant::now();
-        history.catch_up()?;
-        indexed.push(began.elapsed());
-        let began = Instant::now();
-        let held = reader.held();
-        let answers = held.iter().map(|held| history.answer(held));
-        let answers = answers.collect::<Result<Vec<_>, _>>()?;
-        let lacked = began.elapsed();
-        let mut nothing = true;
-        for answer in answers.into_iter().flatten() {
-            nothing = false;
-            let read = |older: &Older| matches!(older, Older::Read(_));
-            let read = answer.older.iter().filter(|older| read(older)).count();
-            let cut = answer.newest.is_some();
-            reader.take(answer);
-            if cut {
-                newest.push(began.elapsed());
-            }
-            if read > 0 {
-                older.push(began.elapsed());
-            }
-        }
-        if nothing {
-            asked.push(lacked);
+        let answer = history.answer(&question)?;
+        let answered = began.elapsed();
+        let update = reader.take(answer).ok_or("an answer in its turn")?;
+        if update.changed.is_empty() {
+            nothing.push(answered);
+        } else {
+            something.push(began.elapsed());
         }
     }
     println!(
@@ -174,26 +164,72 @@ fn live(log: &Path, copy: &Path, share: f64, pages: usize) -> Result<(), Box<dyn
         agents.len() + 1
     );
     print("hear a line", heard);
-    print("index a line", indexed);
-    print("ask, for none", asked);
-    print("newest again", newest);
-    print("older again", older);
+    print("ask, for none", nothing);
+    print("ask, for pages", something);
+    Ok(())
+}
+
+/// What `reader` holds with all of Main here, and what with one row looked
+/// at. It goes up to the first row in both.
+fn scroll(log: &Path) -> Result<(), Box<dyn Error>> {
+    let main = &Subject::Main;
+    let (mut history, _) = check::index(log)?;
+    let before = HELD.load(Relaxed);
+    let mut reader = Reader::open(history.opening()?);
+    let opened = HELD.load(Relaxed) - before;
+    let print = |what: &str, held: usize, reader: &Reader| {
+        let rows = reader.rows(main);
+        let here = rows.iter().filter(|(_, block)| block.is_some()).count();
+        println!(
+            "{what:<15} {:.2} MB held, {here} of {} rows here, {} pages",
+            megabytes(held),
+            rows.len(),
+            reader.starts(main).len()
+        );
+    };
+    print("opened", opened, &reader);
+    let ends = |reader: &Reader| {
+        let rows = reader.rows(main);
+        rows.first()
+            .zip(rows.last())
+            .map(|(first, last)| (first.0, last.0))
+    };
+    let (mut took, mut most) = (Vec::new(), opened);
+    while !reader.starts_the_log(main) {
+        let began = Instant::now();
+        history.scroll_back(&mut reader, main)?;
+        took.push(began.elapsed());
+        most = most.max(HELD.load(Relaxed) - before);
+    }
+    print("at the start", HELD.load(Relaxed) - before, &reader);
+    println!("on the way      {:.2} MB at most", megabytes(most));
+    crate::print("a page back", took);
+    let (first, last) = ends(&reader).ok_or("a Thread with no row")?;
+    reader.look(main, first..=last);
+    history.serve(&mut reader)?;
+    print("with all pages", HELD.load(Relaxed) - before, &reader);
+    reader.look(main, first..=first);
+    print("let go again", HELD.load(Relaxed) - before, &reader);
     Ok(())
 }
 
 /// Read each older page again, as when a line had changed it.
 fn reread(history: &mut History, reader: &mut Reader) -> Result<(), Box<dyn Error>> {
     let mut took = Vec::new();
-    for mut held in reader.held() {
-        for at in 0..held.older.len() {
-            let read = std::mem::replace(&mut held.older[at].read, Place::at(0));
-            let began = Instant::now();
-            let answer = history.answer(&held)?.ok_or("a page still stands")?;
-            let taken = reader.take(answer);
-            took.push(began.elapsed());
-            assert!(taken.older && !taken.newest.rejected);
-            held.older[at].read = read;
-        }
+    let ask = |reader: &mut Reader| {
+        reader.unanswered();
+        reader.ask().ok_or("it asks when told no answer comes")
+    };
+    let held = ask(reader)?.held.into_iter().enumerate();
+    let pages = held.flat_map(|(of, held)| (0..held.older.len()).map(move |at| (of, at)));
+    for (of, at) in pages {
+        let mut question = ask(reader)?;
+        question.held[of].older[at].again = true;
+        let began = Instant::now();
+        let answer = history.answer(&question)?;
+        let update = reader.take(answer).ok_or("an answer in its turn")?;
+        took.push(began.elapsed());
+        assert!(!update.changed.is_empty(), "it was read again");
     }
     print("force a re-read", took);
     Ok(())
@@ -202,12 +238,13 @@ fn reread(history: &mut History, reader: &mut Reader) -> Result<(), Box<dyn Erro
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let done = match &args[..] {
-        [] => Err("usage: history-check [live] <log.jsonl>...".into()),
+        [] => Err("usage: history-check [live|scroll] <log.jsonl>...".into()),
         [mode, log, copy, share, pages] if mode == "live" => {
             let [log, copy] = [log, copy].map(Path::new);
             let (share, pages) = (share.parse().unwrap(), pages.parse().unwrap());
             live(log, copy, share, pages).map(|()| true)
         }
+        [mode, log] if mode == "scroll" => scroll(Path::new(log)).map(|()| true),
         logs => {
             let mut same = logs.iter().map(|log| compare(Path::new(log)));
             same.try_fold(true, |all, same| Ok(all & same?))

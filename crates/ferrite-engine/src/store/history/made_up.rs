@@ -80,6 +80,7 @@ fn meanwhile(rng: &mut Rng) -> Vec<Step> {
         0..=4 => vec![Step::Load(at)],
         5 => vec![Step::Load(at), Step::Look],
         6 => vec![Step::Hide(at)],
+        23 | 24 => vec![Step::Down(at)],
         7 | 8 => vec![Step::Flush],
         9 | 10 => vec![Step::Look],
         11 => vec![Step::Connect, Step::Look],
@@ -114,7 +115,7 @@ fn every_seed_lives(seeds: std::ops::Range<u64>) {
         match outcome(&made_up(seed)) {
             Ok(answers) => {
                 all.taken += answers.taken;
-                all.refused += answers.refused;
+                all.dropped += answers.dropped;
             }
             Err(differs) => kinds.entry(differs.what).or_insert((0, seed)).0 += 1,
         }
@@ -134,8 +135,7 @@ fn every_seed_lives(seeds: std::ops::Range<u64>) {
         .collect();
     std::panic::set_hook(hook);
     assert!(told.is_empty(), "{}", told.join("\n\n"));
-    println!("{all:?}");
-    assert!(all.refused > 0, "no answer came too early or too late");
+    assert!(all.dropped > 0, "no answer came out of its turn: {all:?}");
 }
 
 #[test]
