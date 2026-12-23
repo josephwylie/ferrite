@@ -22,6 +22,8 @@ mod elicitation;
 pub mod endpoint;
 pub mod handoff;
 pub mod limits;
+#[cfg(any(test, feature = "test-support"))]
+pub mod line_probe;
 mod lines;
 pub(crate) mod listeners;
 pub mod local_servers;

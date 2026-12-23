@@ -118,7 +118,6 @@ impl McpMenu {
     pub fn answered(
         &mut self,
         step: Step,
-        line: &str,
         value: &Value,
         stdin: &Arc<Mutex<ChildStdin>>,
     ) -> Option<SessionEvent> {
@@ -146,7 +145,7 @@ impl McpMenu {
             Step::Initialize => {
                 self.initializing = false;
                 let id = response["request_id"].as_str()?;
-                let capabilities = wire::parse_capabilities(line, id)?;
+                let capabilities = wire::parse_capabilities(value, id)?;
                 if capabilities.commands.is_empty() || capabilities.commands == self.known {
                     return None;
                 }

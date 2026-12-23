@@ -1,7 +1,7 @@
 # Perf baseline: `ferrite-bench`
 
-One command per metric. Each command runs the production code on a heavy case
-and an easy case, alternating them (A, B, A, B, ...). It prints, per case, the
+One command per metric. Each command runs the production code on heavy and
+easy cases, alternating them (A, B, A, B, ...). It prints, per case, the
 median and range of the runs, the error count, and the work done. Report
 numbers only from a `--release` build, the profile the Windows installer
 ships.
@@ -16,36 +16,50 @@ target/release/ferrite-bench.exe switch         # suspect 2
 target/release/ferrite-bench.exe server-start   # suspect 3
 target/release/ferrite-bench.exe nav-parked     # suspect 4
 target/release/ferrite-bench.exe stamp          # suspect 5
+target/release/ferrite-bench.exe provider-lines
 ```
+
+Run it with no arguments for the metrics and their cases (`METRICS` in
+`harness/src/main.rs`).
 
 Flags:
 - `--runs N` sets the runs per case (default 5).
-- `--case <case>` runs one case once and prints its `BENCH {json}` line. `stamp` has no `--case`.
+- `--case <case>` runs one case once and prints its `BENCH {json}` line.
+- `--case <case> --base <path to another ferrite-bench>` compares two builds.
+  It runs the case in the other build, then in this one, `--runs` times over,
+  so both meet the same machine noise.
 
-Every run except `stamp`'s starts in a fresh process with a fresh Store.
+Every run starts in a fresh process with a fresh Store.
+
+To compare a change with its base, build both packages in the base's
+checkout too and pass that `ferrite-bench`. `server-start` starts the
+`ferrited` beside each `ferrite-bench`, so copy an executable elsewhere only
+together with its `ferrited`.
 
 ## Metrics
 
-| Metric | Cases, heavy then easy | What it times |
+| Metric | Cases | What it times |
 |---|---|---|
-| `stream-delta` | `heavy`: 200 Blocks (100 Reads, 100 long answer paragraphs, each with about 24 inline code spans, about 9 of them checkout paths). `easy`: one short answer. | 120 words streamed one at a time into the focused Pane, about 25 ms apart. Per delta: the window step that drew it (`carried_step_ms`), all window steps from the send until it was drawn, and the wall time from the agent's send to the frame (`send_to_drawn_wall_ms`). Also the window thread's busy share while streaming. |
-| `switch` | `4mb` and `50kb` of log | From a click on the Thread's nav row to the first frame that draws its last answer (`click_to_drawn_ms`), and the window's busy time in between. The Thread was revived by another client, so this window has never watched it. |
-| `server-start` | `n20` and `n1` open Threads, about 2 MB logs each | From spawning `ferrited server` to the window welcome and to the first API answer (`thread.list`). Then the same start in this process, timed in parts: Store opened, Engine made, each Thread revived. |
+| `stream-delta` | `heavy`: 200 Blocks (100 Reads, 100 long answer paragraphs, each with about 24 inline code spans, about 9 of them checkout paths). `easy`: one short answer. `long-answer`: one answer that already holds 40 KB of Markdown prose, which the words stream into. | 120 words streamed one at a time into the focused Pane, about 25 ms apart. Per delta: the window step that drew it (`carried_step_ms`), all window steps from the send until it was drawn, and the wall time from the agent's send to the frame (`send_to_drawn_wall_ms`). Also the window thread's busy share while streaming. |
+| `switch` | `4mb` and `50kb` of log, warm. `child180mb`: 180 MB of log, cold | From a click on the Thread's nav row to the first frame that draws its last answer (`click_to_drawn_ms`), and the window's busy time in between. `4mb` and `50kb` are warm: another client had the Server revive the Thread seconds before, and the Server holds a revived Thread for 60 s. The click finds it in memory, so these two time the history's trip to the window and the window's work, not the log's read. `child180mb` is cold: the Thread is parked, and the click on its row in the Parked shelf has the Server read and replay the log. It also reports `server_load_ms`, from the click until the Server tells its clients the Thread is open. Every case reports the Server process's working set before the click and its peak. |
+| `server-start` | `n20` and `n1` open Threads, about 2 MB logs each. `big1`: one, with `child180mb`'s log | From spawning `ferrited server` to the window welcome and to the first API answer (`thread.list`). Then the same start in this process, timed in parts: Store opened, Engine made, each Thread revived. |
 | `nav-parked` | `parked500` and `parked0` parked Threads | The `stream-delta` measurement on the easy transcript. Work done once at window start is timed apart, as `settle_ms`. |
 | `stamp` | `files100k` and `files10` tracked files | One `git_read::checkout_stamp` on a warm cache. `git status` is timed alongside it for scale. |
+| `provider-lines` | `claude-stream`, `codex-stream`: 4,000 text deltas of a word each. `claude-tool`, `codex-tool`: 60 tool results of 16 KB to 1.5 MB of text, the median 64 KB | One line as the CLI prints it, taken in by the Session's reader up to the events it sends (`us_per_line_*`), with the allocations that took. The lines are the providers' own captures (`crates/ferrite-engine/tests/fixtures`) with other words, ids and outputs. |
 
 How each metric checks that the work really ran:
 - `stream-delta` and `nav-parked`: every delta must be drawn (read from the frame's text).
-- `switch`: the last answer must be absent before the click and drawn after it.
+- `switch`: the last answer must be absent before the click and drawn after it. In a cold case the Server must open the Thread after the click, not before.
 - `server-start`: the API must list N Threads.
 - `stamp`: moving a file's mtime back must change the stamp.
+- `provider-lines`: every timed line must send one event. The work line has a digest of every event sent, so two builds that decode alike print the same one.
 
 A miss counts as an error.
 
 ## How it drives the app
 
 `stream-delta`, `nav-parked` and `switch` set up the app like this:
-- The production Server pump runs on a thread (`ferrite_server::fixture_machine`) and serves a socket.
+- The production Server pump (`ferrite_server::fixture_machine`) serves a socket. For `switch` it runs in a process of its own (`ferrite-bench serve <store>`), for the others on a thread.
 - A client attaches over that socket as this computer's Server.
 - That client feeds the production Cockpit window, drawn off-screen with `ferrite --headless`'s app (real DirectWrite shaping, 1440x900).
 - The bench plays the agent: it sends production-shaped `SessionEvent`s down each Session.
@@ -55,9 +69,16 @@ What differs from the shipped app:
 - The test clock moves only when the bench steps the window, every 0.5 to 1 ms. The Cockpit's 8 ms pump timer (`PUMP_MS`) fires on the first step after it is due, so a pump can run up to one step late.
 - A test-support build records each frame's debug bounds and text.
 - Nothing is presented to a GPU.
-- Provider JSON parsing is skipped.
+- Provider JSON parsing is skipped (`provider-lines` times it alone).
 - The titlebar has no menus.
-- The fixture Stores are written by the production Engine in one sitting, turn after turn. The Store writes a mark, the log checkpoint that names where a revive starts reading, only when its worker has synced everything before it. In a fixture, where the marks fall depends on the worker's sync timing during the build, not on an agent's pace.
+- The fixture Stores are written by the production Engine in one sitting, turn after turn, so a mark (the log checkpoint that can name where a revive starts reading) falls at a turn's end, not on an agent's pace.
+- A cold click is cold for the Server, not for the disk: the run has just copied the log, so the system's file cache holds it.
+
+The 180 MB log is shaped like a long orchestrating Thread's: about 200
+Subagents hold 93% of its bytes (median 0.4 MB, largest 2.2 MB), and Main
+says too little (under 8 MB) for a mark to name a replay base. The build
+fails if the marks, the bases or that share come out otherwise. Building it
+takes a few seconds.
 
 Set `BENCH_SHOTS=<folder>` to save PNGs of what a run drew.
 

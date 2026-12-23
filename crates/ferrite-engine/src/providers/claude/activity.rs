@@ -162,10 +162,7 @@ impl Decoder {
         self.requests.remove(id);
     }
 
-    pub(super) fn decode(&mut self, line: &str) -> Vec<SessionEvent> {
-        let Ok(value) = serde_json::from_str::<Value>(line) else {
-            return Vec::new();
-        };
+    pub(super) fn decode(&mut self, value: &Value) -> Vec<SessionEvent> {
         let mut events = Vec::new();
         // The CLI announces `init` at the head of every turn, the first one
         // at Session start. A repeat is therefore the head of a turn — an
@@ -176,11 +173,11 @@ impl Decoder {
         let turn_head = value["type"] == "system"
             && value["subtype"] == "init"
             && !self.root.is_empty()
-            && string(&value, "session_id") == Some(self.root.as_str());
+            && string(value, "session_id") == Some(self.root.as_str());
         if turn_head {
             self.usage.clear_message_outputs(&Subject::Main);
         }
-        if let Some(root) = string(&value, "session_id") {
+        if let Some(root) = string(value, "session_id") {
             if value["type"] == "system"
                 && value["subtype"] == "init"
                 && !self.root.is_empty()
@@ -211,7 +208,7 @@ impl Decoder {
                 self.root = root.to_owned();
             }
         }
-        if let Some(limits) = wire::parse_rate_limits(line) {
+        if let Some(limits) = wire::parse_rate_limits(value) {
             if value["rate_limit_info"]["unifiedWindows"].is_object() {
                 self.rate_limits = limits;
             } else {
@@ -219,15 +216,15 @@ impl Decoder {
             }
             events.push(SessionEvent::RateLimits(self.rate_limits.clone()));
         }
-        if wire::schedules_work(&value) {
+        if wire::schedules_work(value) {
             events.push(SessionEvent::ScheduledWork { pending: true });
         }
-        match string(&value, "type") {
-            Some("system") if string(&value, "subtype") == Some("init") => {
-                if let Some(mode) = string(&value, "permissionMode") {
+        match string(value, "type") {
+            Some("system") if string(value, "subtype") == Some("init") => {
+                if let Some(mode) = string(value, "permissionMode") {
                     events.push(SessionEvent::PermissionMode { mode: mode.into() });
                 }
-                if let Some(version) = string(&value, "claude_code_version") {
+                if let Some(version) = string(value, "claude_code_version") {
                     events.push(SessionEvent::Handshake {
                         version: version.into(),
                         tools: value["tools"]
@@ -239,7 +236,7 @@ impl Decoder {
                             .collect(),
                     });
                 }
-                if let Some(event) = wire::parse_value(&value) {
+                if let Some(event) = wire::parse_value(value) {
                     events.push(event);
                 }
                 if turn_head {
@@ -251,12 +248,12 @@ impl Decoder {
                     });
                 }
             }
-            Some("system") if string(&value, "subtype") != Some("init") => {
-                if string(&value, "subtype") == Some("informational") {
-                    self.notice(&value, string(&value, "content"), &mut events);
+            Some("system") if string(value, "subtype") != Some("init") => {
+                if string(value, "subtype") == Some("informational") {
+                    self.notice(value, string(value, "content"), &mut events);
                 }
-                if string(&value, "subtype") == Some("model_refusal_fallback") {
-                    let subject = self.scope(&value, &mut events).unwrap_or(Subject::Main);
+                if string(value, "subtype") == Some("model_refusal_fallback") {
+                    let subject = self.scope(value, &mut events).unwrap_or(Subject::Main);
                     self.retract_uuids(
                         &subject,
                         value["retracted_message_uuids"]
@@ -267,13 +264,13 @@ impl Decoder {
                         &mut events,
                     );
                 }
-                if string(&value, "subtype") == Some("local_command_output")
-                    && !self.seen_main_frame(&value)
+                if string(value, "subtype") == Some("local_command_output")
+                    && !self.seen_main_frame(value)
                 {
-                    if let Some(text) = string(&value, "content") {
+                    if let Some(text) = string(value, "content") {
                         self.main_content(
-                            &value,
-                            delivery_id(&value, "0"),
+                            value,
+                            delivery_id(value, "0"),
                             ExecutionEvent::Text {
                                 text: text.to_owned(),
                             },
@@ -281,7 +278,7 @@ impl Decoder {
                         );
                     }
                 }
-                if string(&value, "subtype") == Some("background_tasks_changed") {
+                if string(value, "subtype") == Some("background_tasks_changed") {
                     // The runs the snapshot shows are the newest yet too.
                     for task in value["tasks"].as_array().into_iter().flatten() {
                         if let Some(id) = string(task, "task_id") {
@@ -289,19 +286,19 @@ impl Decoder {
                         }
                     }
                 }
-                self.task(&value, &mut events);
-                if let Some(event) = wire::parse_value(&value) {
+                self.task(value, &mut events);
+                if let Some(event) = wire::parse_value(value) {
                     events.push(event);
                 }
                 if !matches!(
-                    string(&value, "subtype"),
+                    string(value, "subtype"),
                     Some("task_started" | "task_progress" | "task_updated" | "task_notification")
                 ) {
-                    self.progress(&value, &mut events);
+                    self.progress(value, &mut events);
                 }
             }
             Some("conversation_reset") => {
-                if let Some(next) = string(&value, "new_conversation_id") {
+                if let Some(next) = string(value, "new_conversation_id") {
                     *self = Self::default();
                     self.root = next.into();
                     events.push(SessionEvent::ConversationReset {
@@ -323,11 +320,11 @@ impl Decoder {
                     .filter(|text| !text.is_empty())
                     .collect::<Vec<_>>()
                     .join("\n");
-                self.notice(&value, (!text.is_empty()).then_some(&text), &mut events);
+                self.notice(value, (!text.is_empty()).then_some(&text), &mut events);
             }
-            Some("control_request") => self.decision(&value, &mut events),
+            Some("control_request") => self.decision(value, &mut events),
             Some("control_cancel_request") => {
-                if let Some(id) = string(&value, "request_id") {
+                if let Some(id) = string(value, "request_id") {
                     if let Some((Some(Subject::Subagent(key)), _)) = self.requests.remove(id) {
                         if !self.waiting(&key) {
                             self.status(&key, AgentStatus::Unknown, &mut events);
@@ -339,12 +336,12 @@ impl Decoder {
                     );
                 }
             }
-            Some("assistant" | "user") => self.message(&value, &mut events),
+            Some("assistant" | "user") => self.message(value, &mut events),
             Some("stream_event") => {
                 // Only the null/absent Main stream is part of Claude's current
                 // contract. An unexpected child stream must never become Main.
                 if matches!(value.get("parent_tool_use_id"), None | Some(Value::Null)) {
-                    self.main_stream(&value, &mut events);
+                    self.main_stream(value, &mut events);
                 }
             }
             Some("result") => {
@@ -353,13 +350,13 @@ impl Decoder {
                 if !matches!(value.get("parent_tool_use_id"), None | Some(Value::Null)) {
                     return events;
                 }
-                if let Some(usage) = self.main_usage(&value) {
+                if let Some(usage) = self.main_usage(value) {
                     events.push(usage);
                 }
-                if let Some(details) = wire::parse_usage_details_value(&value) {
+                if let Some(details) = wire::parse_usage_details_value(value) {
                     events.push(details);
                 }
-                if let Some(event) = wire::parse_value(&value) {
+                if let Some(event) = wire::parse_value(value) {
                     // The published SDK names only `human` as operator
                     // origin. Peer/observer/coordinator and future origins
                     // cannot acknowledge Ferrite's pending operator prompt.
@@ -379,7 +376,7 @@ impl Decoder {
                 }
             }
             _ => {
-                if let Some(event) = wire::parse_value(&value) {
+                if let Some(event) = wire::parse_value(value) {
                     events.push(event);
                 }
                 if turn_head {
@@ -390,7 +387,7 @@ impl Decoder {
                         },
                     });
                 }
-                self.progress(&value, &mut events);
+                self.progress(value, &mut events);
             }
         }
         events
@@ -1789,11 +1786,17 @@ mod tests {
     const HEARTBEAT: &str =
         include_str!("../../../tests/fixtures/subagents/claude-heartbeat-2.1.354.jsonl");
 
+    impl Decoder {
+        fn decode_line(&mut self, line: &str) -> Vec<SessionEvent> {
+            self.decode(&serde_json::from_str(line).unwrap())
+        }
+    }
+
     fn replay(fixture: &str) -> (Decoder, Vec<SessionEvent>) {
         let mut decoder = Decoder::default();
         let events = fixture
             .lines()
-            .flat_map(|line| decoder.decode(line))
+            .flat_map(|line| decoder.decode_line(line))
             .collect();
         (decoder, events)
     }
@@ -1818,7 +1821,7 @@ mod tests {
             let mut decoder = Decoder::default();
             let mut carried = Vec::new();
             for line in capture.lines() {
-                carried.extend(decoder.decode(line));
+                carried.extend(decoder.decode_line(line));
                 let state = serde_json::to_value(&decoder).unwrap();
                 decoder = serde_json::from_value(state).unwrap();
             }
@@ -1878,7 +1881,7 @@ mod tests {
         let mut decoder = Decoder::default();
         let mut activity = Activity::default();
         activity.apply(ActivityInput::Connect { generation: 1 });
-        for event in lines.iter().flat_map(|line| decoder.decode(line)) {
+        for event in lines.iter().flat_map(|line| decoder.decode_line(line)) {
             activity.apply(match event {
                 SessionEvent::Activity(event) => ActivityInput::Observe {
                     generation: 1,
@@ -1955,7 +1958,7 @@ mod tests {
         };
         let scheduled = |line: String| {
             Decoder::default()
-                .decode(&line)
+                .decode_line(&line)
                 .contains(&SessionEvent::ScheduledWork { pending: true })
         };
         for name in ["ScheduleWakeup", "CronCreate", "Monitor"] {
@@ -1981,7 +1984,7 @@ mod tests {
                 .flat_map(|line| {
                     wire::parse_usage(line)
                         .into_iter()
-                        .chain(wire::parse_rate_limits(line).map(SessionEvent::RateLimits))
+                        .chain(wire::parse_rate_limits(&serde_json::from_str(line).unwrap()).map(SessionEvent::RateLimits))
                         .chain(wire::parse_line(line))
                 })
                 .collect();
@@ -2047,7 +2050,7 @@ mod tests {
         let mut child_frames = 0;
         for line in OVERLAP.lines() {
             let value: Value = serde_json::from_str(line).unwrap();
-            let events = decoder.decode(line);
+            let events = decoder.decode_line(line);
             if string(&value, "parent_tool_use_id").is_some() {
                 child_frames += 1;
                 assert!(!events.is_empty(), "child frame was discarded: {line}");
@@ -2122,15 +2125,15 @@ mod tests {
             json!({"type":"tool_progress","tool_use_id":format!("{call}-heartbeat-0"),"tool_name":"Bash","parent_tool_use_id":call,"elapsed_time_seconds":30,"heartbeat":true,"session_id":"root","uuid":format!("beat-{call}")}).to_string()
         };
         let mut decoder = Decoder::default();
-        decoder.decode(&json!({"type":"assistant","session_id":"root","uuid":"one","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"agent","name":"Agent","input":{"description":"Look"}}]}}).to_string());
-        decoder.decode(&json!({"type":"assistant","session_id":"root","uuid":"two","parent_tool_use_id":"agent","message":{"content":[{"type":"tool_use","id":"shell","name":"Bash","input":{"command":"sleep 40"}}]}}).to_string());
+        decoder.decode_line(&json!({"type":"assistant","session_id":"root","uuid":"one","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"agent","name":"Agent","input":{"description":"Look"}}]}}).to_string());
+        decoder.decode_line(&json!({"type":"assistant","session_id":"root","uuid":"two","parent_tool_use_id":"agent","message":{"content":[{"type":"tool_use","id":"shell","name":"Bash","input":{"command":"sleep 40"}}]}}).to_string());
         let agent = Subject::Subagent(decoder.native_key("agent"));
 
-        let events = decoder.decode(&heartbeat("shell"));
+        let events = decoder.decode_line(&heartbeat("shell"));
         assert_eq!(elapsed(&events, "shell"), [(agent, Some(30_000))]);
-        let events = decoder.decode(&heartbeat("agent"));
+        let events = decoder.decode_line(&heartbeat("agent"));
         assert_eq!(elapsed(&events, "agent"), [(Subject::Main, Some(30_000))]);
-        assert!(decoder.decode(&heartbeat("unseen")).is_empty());
+        assert!(decoder.decode_line(&heartbeat("unseen")).is_empty());
     }
 
     #[test]
@@ -2228,7 +2231,7 @@ mod tests {
         restored.apply(ActivityInput::Connect { generation: 2 });
         let mut resumed_decoder = Decoder::default();
         for line in REUSED.lines().skip(first_turn_end) {
-            for event in resumed_decoder.decode(line) {
+            for event in resumed_decoder.decode_line(line) {
                 if let SessionEvent::Activity(event) = event {
                     restored.apply(ActivityInput::Observe {
                         generation: 2,
@@ -2320,7 +2323,7 @@ mod tests {
         let mut decoder = Decoder::default();
         let states: Vec<AgentStatus> = frames
             .iter()
-            .flat_map(|frame| decoder.decode(&frame.to_string()))
+            .flat_map(|frame| decoder.decode_line(&frame.to_string()))
             .filter_map(|event| match event {
                 SessionEvent::Activity(ActivityEvent::Status { state, .. }) => Some(state),
                 _ => None,
@@ -2366,7 +2369,7 @@ mod tests {
                 "text":"[Request interrupted by user for tool use]"}])),
         ];
         let mut decoder = Decoder::default();
-        let events: Vec<_> = frames.iter().flat_map(|line| decoder.decode(line)).collect();
+        let events: Vec<_> = frames.iter().flat_map(|line| decoder.decode_line(line)).collect();
         let mut live = Activity::default();
         live.apply(ActivityInput::Connect { generation: 1 });
         let mut replayed = Activity::new(ActivityLimits::default());
@@ -2402,7 +2405,7 @@ mod tests {
             "uuid":"t4","task_id":"task","tool_use_id":"spawn","task_type":"local_agent",
             "description":"Stop me"})
         .to_string();
-        for event in decoder.decode(&again) {
+        for event in decoder.decode_line(&again) {
             if let SessionEvent::Activity(event) = event {
                 live.apply(ActivityInput::Observe {
                     generation: 1,
@@ -2426,12 +2429,12 @@ mod tests {
                     && value["message"]["content"][0]["text"] == "ALPHA_START"
             })
             .unwrap();
-        assert!(decoder.decode(child_line).is_empty());
+        assert!(decoder.decode_line(child_line).is_empty());
         assert!(decoder
             .states
             .values()
             .all(|state| *state == AgentStatus::Idle));
-        let events = decoder.decode(&json!({
+        let events = decoder.decode_line(&json!({
             "type":"assistant", "session_id":decoder.root, "parent_tool_use_id":"toolu_01E3tZojsnhrYd88HXfBMon9", "uuid":"multi-block",
             "message":{"id":"same-message", "content":[{"type":"text","text":"first"},{"type":"thinking","thinking":"second"},{"type":"tool_use","id":"third","name":"Read","input":{}}]}
         }).to_string());
@@ -2469,12 +2472,12 @@ mod tests {
     #[test]
     fn unknown_decision_and_its_cancellation_remain_connection_scoped() {
         let mut decoder = Decoder::default();
-        let events = decoder.decode(r#"{"type":"control_request","request_id":"unknown","request":{"subtype":"can_use_tool","tool_use_id":"missing"}}"#);
+        let events = decoder.decode_line(r#"{"type":"control_request","request_id":"unknown","request":{"subtype":"can_use_tool","tool_use_id":"missing"}}"#);
         assert!(
             matches!(events.as_slice(), [SessionEvent::Activity(ActivityEvent::Decision { subject: None, decision })] if decision.id == "unknown")
         );
         let cancelled =
-            decoder.decode(r#"{"type":"control_cancel_request","request_id":"unknown"}"#);
+            decoder.decode_line(r#"{"type":"control_cancel_request","request_id":"unknown"}"#);
         assert_eq!(
             cancelled,
             [SessionEvent::Activity(ActivityEvent::DecisionCancelled {
@@ -2487,19 +2490,19 @@ mod tests {
     #[test]
     fn answered_request_does_not_keep_a_child_waiting_after_its_other_request_is_cancelled() {
         let mut decoder = Decoder::default();
-        decoder.decode(
+        decoder.decode_line(
             &json!({"type":"assistant", "session_id":"root", "parent_tool_use_id":"child",
             "message":{"content":[{"type":"tool_use","id":"tool-a","name":"Read","input":{}},
                 {"type":"tool_use","id":"tool-b","name":"Read","input":{}}]}})
             .to_string(),
         );
-        decoder.decode(r#"{"type":"system","subtype":"task_started","task_id":"task","tool_use_id":"child","task_type":"local_agent"}"#);
+        decoder.decode_line(r#"{"type":"system","subtype":"task_started","task_id":"task","tool_use_id":"child","task_type":"local_agent"}"#);
         for suffix in ["a", "b"] {
-            decoder.decode(&json!({"type":"control_request", "request_id":suffix, "request":{
+            decoder.decode_line(&json!({"type":"control_request", "request_id":suffix, "request":{
                 "subtype":"can_use_tool", "tool_use_id":format!("tool-{suffix}"), "tool_name":"Read"}}).to_string());
         }
         decoder.decision_resolved("a");
-        let cancelled = decoder.decode(r#"{"type":"control_cancel_request","request_id":"b"}"#);
+        let cancelled = decoder.decode_line(r#"{"type":"control_cancel_request","request_id":"b"}"#);
         assert!(cancelled.iter().any(|event| matches!(
             event,
             SessionEvent::Activity(ActivityEvent::Status {
@@ -2509,7 +2512,7 @@ mod tests {
         )));
         // No tool result has arrived. The next actual progress still resumes it.
         let progress =
-            decoder.decode(r#"{"type":"system","subtype":"task_progress","task_id":"task"}"#);
+            decoder.decode_line(r#"{"type":"system","subtype":"task_progress","task_id":"task"}"#);
         assert!(progress.iter().any(|event| matches!(
             event,
             SessionEvent::Activity(ActivityEvent::Status {
@@ -2524,19 +2527,19 @@ mod tests {
     fn ambiguous_tool_ids_do_not_guess_a_decision_owner_or_complete_another_childs_tool() {
         let mut decoder = Decoder::default();
         for child in ["alpha", "beta"] {
-            decoder.decode(&json!({"type":"assistant", "session_id":"root", "parent_tool_use_id":child,
+            decoder.decode_line(&json!({"type":"assistant", "session_id":"root", "parent_tool_use_id":child,
                 "message":{"content":[{"type":"tool_use","id":"shared-tool","name":"Read","input":{}}]}}).to_string());
         }
         let request = json!({"type":"control_request", "request_id":"ambiguous", "request":{
             "subtype":"can_use_tool", "tool_use_id":"shared-tool"}});
         assert!(matches!(
-            decoder.decode(&request.to_string()).as_slice(),
+            decoder.decode_line(&request.to_string()).as_slice(),
             [SessionEvent::Activity(ActivityEvent::Decision {
                 subject: None,
                 ..
             })]
         ));
-        decoder.decode(&json!({"type":"user", "session_id":"root", "parent_tool_use_id":"alpha",
+        decoder.decode_line(&json!({"type":"user", "session_id":"root", "parent_tool_use_id":"alpha",
             "message":{"content":[{"type":"tool_result","tool_use_id":"shared-tool","content":"done"}]}}).to_string());
         assert_eq!(
             decoder.tool_owner("shared-tool"),
@@ -2548,7 +2551,7 @@ mod tests {
     #[test]
     fn child_string_prompt_is_preserved_without_becoming_main_input() {
         let mut decoder = Decoder::default();
-        let events = decoder.decode(r#"{"type":"user","session_id":"root","parent_tool_use_id":"child","uuid":"prompt-frame","message":{"content":"child prompt"}}"#);
+        let events = decoder.decode_line(r#"{"type":"user","session_id":"root","parent_tool_use_id":"child","uuid":"prompt-frame","message":{"content":"child prompt"}}"#);
         assert!(events.iter().any(|event| matches!(event,
             SessionEvent::Activity(ActivityEvent::Content { id: Some(id), event: ExecutionEvent::Prompt { text }, .. })
             if id == "prompt-frame:0" && text == "child prompt")));
@@ -2572,12 +2575,12 @@ mod tests {
                 .last()
         };
         let mut decoder = Decoder::default();
-        decoder.decode(r#"{"type":"system","subtype":"init","session_id":"root","model":"model"}"#);
-        let early = decoder.decode(r#"{"type":"system","subtype":"task_started","task_id":"child","parent_task_id":"parent","task_type":"local_agent","description":"child"}"#);
+        decoder.decode_line(r#"{"type":"system","subtype":"init","session_id":"root","model":"model"}"#);
+        let early = decoder.decode_line(r#"{"type":"system","subtype":"task_started","task_id":"child","parent_task_id":"parent","task_type":"local_agent","description":"child"}"#);
         assert_eq!(discovered(&early).unwrap().parent, None, "its parent is unknown");
-        let parent = decoder.decode(r#"{"type":"system","subtype":"task_started","task_id":"parent","task_type":"local_agent","description":"parent"}"#);
+        let parent = decoder.decode_line(r#"{"type":"system","subtype":"task_started","task_id":"parent","task_type":"local_agent","description":"parent"}"#);
         let parent_key = discovered(&parent).unwrap().key;
-        let later = decoder.decode(r#"{"type":"system","subtype":"task_progress","task_id":"child","parent_task_id":"parent","task_type":"local_agent","description":"child"}"#);
+        let later = decoder.decode_line(r#"{"type":"system","subtype":"task_progress","task_id":"child","parent_task_id":"parent","task_type":"local_agent","description":"child"}"#);
         assert_eq!(discovered(&later).unwrap().parent, Some(Subject::Subagent(parent_key)));
     }
 
@@ -2610,7 +2613,7 @@ mod tests {
             .lines()
             .find(|line| line.contains(r#""subtype":"init""#))
             .expect("the capture has an init frame");
-        let events = Decoder::default().decode(init);
+        let events = Decoder::default().decode_line(init);
         assert!(events.iter().any(|event| matches!(
             event,
             SessionEvent::Handshake { version, tools }
@@ -2621,9 +2624,9 @@ mod tests {
     #[test]
     fn unknown_task_status_is_not_false_completion_and_bash_is_not_an_agent() {
         let mut decoder = Decoder::default();
-        decoder.decode(r#"{"type":"system","subtype":"init","session_id":"root","model":"model"}"#);
-        decoder.decode(r#"{"type":"system","subtype":"task_started","task_id":"agent","tool_use_id":"spawn","task_type":"local_agent"}"#);
-        let events = decoder.decode(r#"{"type":"system","subtype":"task_updated","task_id":"agent","patch":{"status":"future-status"}}"#);
+        decoder.decode_line(r#"{"type":"system","subtype":"init","session_id":"root","model":"model"}"#);
+        decoder.decode_line(r#"{"type":"system","subtype":"task_started","task_id":"agent","tool_use_id":"spawn","task_type":"local_agent"}"#);
+        let events = decoder.decode_line(r#"{"type":"system","subtype":"task_updated","task_id":"agent","patch":{"status":"future-status"}}"#);
         assert!(matches!(
             events.as_slice(),
             [SessionEvent::Activity(ActivityEvent::Status {
@@ -2631,7 +2634,7 @@ mod tests {
                 ..
             })]
         ));
-        assert!(decoder.decode(r#"{"type":"system","subtype":"task_started","task_id":"bash","task_type":"local_bash","owned_by_subagent":true}"#).is_empty());
+        assert!(decoder.decode_line(r#"{"type":"system","subtype":"task_started","task_id":"bash","task_type":"local_bash","owned_by_subagent":true}"#).is_empty());
         assert_eq!(decoder.agents.len(), 1);
     }
 
@@ -2641,7 +2644,7 @@ mod tests {
         for attribution in [json!("child-spawn"), json!(""), json!(false), json!({})] {
             let frame = json!({"type":"result", "parent_tool_use_id":attribution,
                 "session_id":"root", "result":"done", "usage":{"input_tokens":10}});
-            assert!(decoder.decode(&frame.to_string()).is_empty());
+            assert!(decoder.decode_line(&frame.to_string()).is_empty());
         }
     }
 
@@ -2663,7 +2666,7 @@ mod tests {
             json!(false),
         ] {
             let mut decoder = Decoder::default();
-            let events = decoder.decode(
+            let events = decoder.decode_line(
                 &json!({"type":"result", "subtype":"success",
                 "session_id":"root", "origin":origin})
                 .to_string(),
@@ -2678,7 +2681,7 @@ mod tests {
         }
         for origin in [json!(null), json!({"kind":"human"})] {
             let mut decoder = Decoder::default();
-            let events = decoder.decode(
+            let events = decoder.decode_line(
                 &json!({"type":"result", "subtype":"success",
                 "session_id":"root", "origin":origin})
                 .to_string(),

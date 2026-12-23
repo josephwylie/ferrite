@@ -516,13 +516,32 @@ impl CodexSession {
     /// it.
     fn run(
         process: Process,
-        (stdin, stdout, stderr): (ChildStdin, ChildStdout, ChildStderr),
+        pipes: (ChildStdin, ChildStdout, ChildStderr),
         unread: Vec<u8>,
         carried: Carried,
         config: &CodexConfig,
         handshake: Option<Handshake>,
         skills_ready: Option<SyncSender<Result<(), String>>>,
     ) -> io::Result<Self> {
+        let (mut session, reader, stderr) =
+            Self::open(process, pipes, unread, carried, config, handshake, skills_ready)?;
+        session.readers = Some(Readers {
+            stdout: reader.start(),
+            stderr: stderr.start("ferrite-codex-err"),
+        });
+        Ok(session)
+    }
+
+    /// `run`, its readers not yet started.
+    fn open(
+        process: Process,
+        (stdin, stdout, stderr): (ChildStdin, ChildStdout, ChildStderr),
+        unread: Vec<u8>,
+        carried: Carried,
+        config: &CodexConfig,
+        handshake: Option<Handshake>,
+        skills_ready: Option<SyncSender<Result<(), String>>>,
+    ) -> io::Result<(Self, Reader, Stderr)> {
         let stdout = Lines::new(stdout, unread)?;
         let stderr_tail = Arc::new(Mutex::new(carried.stderr));
         let stderr = Stderr::new(stderr, carried.stderr_unread, Arc::clone(&stderr_tail))?;
@@ -557,11 +576,8 @@ impl CodexSession {
             browser: config.browser.clone(),
             api_tools: config.api_tools.clone(),
         };
-        Ok(Self {
-            readers: Some(Readers {
-                stdout: reader.start(),
-                stderr: stderr.start("ferrite-codex-err"),
-            }),
+        let session = Self {
+            readers: None,
             shared,
             events,
             capabilities: carried.capabilities,
@@ -574,7 +590,8 @@ impl CodexSession {
             sandbox: carried.sandbox,
             next_request_id: carried.next_request_id,
             frozen: false,
-        })
+        };
+        Ok((session, reader, stderr))
     }
 
     /// Whether `freeze` would hand this Session over now
@@ -1170,6 +1187,34 @@ fn write_request(stdin: &Mutex<ChildStdin>, value: &serde_json::Value) -> io::Re
     stdin.flush()
 }
 
+/// A Session awaiting its handshake, its reader fed by hand (`LineProbe`):
+/// the answers to `initialize` and `thread/start` come first.
+#[cfg(any(test, feature = "test-support"))]
+pub(super) fn probe() -> io::Result<super::line_probe::LineProbe> {
+    let (process, pipes) = super::line_probe::no_cli()?;
+    let (steps, answered) = sync_channel(2);
+    let handshake = Handshake {
+        steps,
+        awaiting: 1,
+        resumed: false,
+    };
+    let (mut session, mut reader, _) = CodexSession::open(
+        process,
+        pipes,
+        Vec::new(),
+        Carried::default(),
+        &CodexConfig::default(),
+        Some(handshake),
+        None,
+    )?;
+    session.frozen = true;
+    let events = std::mem::replace(&mut session.events, sync_channel(0).1);
+    Ok(super::line_probe::LineProbe::new(events, move |line| {
+        let _ = &answered;
+        reader.take(line).is_ok()
+    }))
+}
+
 impl Drop for CodexSession {
     fn drop(&mut self) {
         // The reader holds the process too, until the server's output ends:
@@ -1288,8 +1333,11 @@ impl Reader {
     /// Take in one line of the server's output. A failed handshake is
     /// `Gone` too: spawn ends the Session.
     fn take(&mut self, text: &str) -> Result<(), Gone> {
+        let Ok(frame) = serde_json::from_str::<serde_json::Value>(text) else {
+            return Ok(());
+        };
         if let Some(handshake) = self.handshake.take() {
-            match wire::parse_response(text, handshake.awaiting) {
+            match wire::parse_response(&frame, handshake.awaiting) {
                 Some(Ok(_)) if handshake.awaiting == 1 => {
                     let _ = handshake.steps.send(Ok(HandshakeStep::Initialized));
                     self.handshake = Some(Handshake {
@@ -1298,7 +1346,7 @@ impl Reader {
                     });
                     return Ok(());
                 }
-                Some(Ok(result)) => return self.identify(handshake, &result),
+                Some(Ok(result)) => return self.identify(handshake, result),
                 Some(Err(error)) => {
                     let _ = handshake.steps.send(Err(error));
                     return Err(Gone);
@@ -1308,7 +1356,7 @@ impl Reader {
         }
         let startup_skills = match self.skills_ready.take() {
             None => false,
-            Some(ready) => match wire::parse_response(text, SKILLS_REQUEST_ID) {
+            Some(ready) => match wire::parse_response(&frame, SKILLS_REQUEST_ID) {
                 None => {
                     self.skills_ready = Some(ready);
                     false
@@ -1322,7 +1370,7 @@ impl Reader {
                     return Ok(());
                 }
                 Some(Ok(result)) => {
-                    *lock(&self.shared.skills) = wire::parse_skills(&result);
+                    *lock(&self.shared.skills) = wire::parse_skills(result);
                     let _ = ready.send(Ok(()));
                     // Let the catalog owner finish the pending startup read
                     // and refresh any invalidations received while it ran.
@@ -1342,10 +1390,7 @@ impl Reader {
             api_tools,
             ..
         } = self;
-        turns.observe(text, &shared.requests);
-        let Ok(frame) = serde_json::from_str::<serde_json::Value>(text) else {
-            return Ok(());
-        };
+        turns.observe(&frame, &shared.requests);
         let stdin = &shared.stdin;
         let main = turns.main_thread_id.as_deref();
         if wire::answer_browser(&frame, browser.as_ref(), stdin, &shared.owed)
@@ -1549,18 +1594,15 @@ impl MainTurnTracker {
         self.main_thread_id = Some(thread_id.to_owned());
     }
 
-    fn observe(&mut self, line: &str, requests: &Mutex<requests::Requests>) {
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
-            return;
-        };
-        let started = match value.get("method").and_then(serde_json::Value::as_str) {
+    fn observe(&mut self, frame: &serde_json::Value, requests: &Mutex<requests::Requests>) {
+        let started = match frame.get("method").and_then(serde_json::Value::as_str) {
             Some("turn/started") => true,
             Some("turn/completed") => false,
             _ => return,
         };
-        let params = &value["params"];
+        let params = &frame["params"];
         let (Some(thread_id), Some(turn_id)) =
-            (activity::frame_scope(&value), params["turn"]["id"].as_str())
+            (activity::frame_scope(frame), params["turn"]["id"].as_str())
         else {
             return;
         };

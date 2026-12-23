@@ -83,8 +83,11 @@ pub(super) fn response(reader: &mut impl BufRead, id: u64) -> io::Result<Value> 
                 "Codex closed during discovery",
             ));
         }
-        if let Some(result) = super::wire::parse_response(&line, id) {
-            return result.map_err(io::Error::other);
+        let Ok(frame) = serde_json::from_str(&line) else {
+            continue;
+        };
+        if let Some(result) = super::wire::parse_response(&frame, id) {
+            return result.cloned().map_err(io::Error::other);
         }
     }
 }

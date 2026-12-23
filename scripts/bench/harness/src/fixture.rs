@@ -9,9 +9,13 @@ use std::time::{Duration, Instant};
 use ferrite_core::checkout::WorkspaceChoice;
 use ferrite_core::doorbell::Sender;
 use ferrite_core::provider::Provider;
-use ferrite_core::activity::{ActivityEvent, ExecutionEvent};
+use ferrite_core::activity::{
+    ActivityEvent, AgentInfo, AgentKey, AgentStatus, ExecutionEvent, Subject, TranscriptCoverage,
+};
 use ferrite_core::progress::{Phase, ProgressEvent};
-use ferrite_core::{DecisionAnswer, Hunk, SessionEvent, ThreadId, ToolResult, TurnOutcome};
+use ferrite_core::{
+    DecisionAnswer, Hunk, SessionEvent, ThreadId, ToolResult, TurnOutcome, UsageDetails, UsageScope,
+};
 use ferrite_engine::engine::{Engine, SpawnRequest, Spawner};
 use ferrite_engine::providers::Session;
 use ferrite_engine::store::Store;
@@ -27,8 +31,8 @@ pub fn scratch(name: &str) -> PathBuf {
     dir
 }
 
-/// Only once process `pid` has exited: Windows will not delete a file a live
-/// process holds open.
+/// Removes the folders of process `pid`. Windows will not delete a file a live
+/// process holds open, so call it again once `pid` has exited.
 pub fn forget(pid: u32) {
     let _ = std::fs::remove_dir_all(root().join("default-store").join(pid.to_string()));
     let prefix = format!("{pid}-");
@@ -72,10 +76,13 @@ pub fn copy_dir(from: &Path, to: &Path) {
 
 pub type Feeds = Arc<Mutex<HashMap<ThreadId, Sender<SessionEvent>>>>;
 
+/// What the agent says in turn `n`, working in the checkout at `path`.
+pub type Script = fn(n: usize, path: &Path) -> Vec<SessionEvent>;
+
 #[derive(Clone)]
 pub struct Scripted {
     pub feeds: Feeds,
-    replying: Option<PathBuf>,
+    replying: Option<(Script, PathBuf)>,
 }
 
 impl Scripted {
@@ -86,22 +93,23 @@ impl Scripted {
         }
     }
 
-    pub fn replying(feeds: Feeds, checkout: &Path) -> Self {
+    pub fn replying(feeds: Feeds, script: Script, checkout: &Path) -> Self {
         Self {
             feeds,
-            replying: Some(checkout.to_path_buf()),
+            replying: Some((script, checkout.to_path_buf())),
         }
     }
 }
 
 impl Spawner for Scripted {
     fn spawn(&mut self, request: SpawnRequest) -> io::Result<Box<dyn Session>> {
+        let thread = request.thread.expect("the bench starts a Session only for a Thread");
         let (tx, rx) = ferrite_core::doorbell::channel();
         let _ = tx.send(SessionEvent::Init {
-            session_id: format!("bench-session-{}", request.thread),
+            session_id: format!("bench-session-{thread}"),
             model: "claude-bench".into(),
         });
-        self.feeds.lock().unwrap().insert(request.thread, tx.clone());
+        self.feeds.lock().unwrap().insert(thread, tx.clone());
         Ok(Box::new(Fed {
             rx,
             tx,
@@ -114,7 +122,7 @@ impl Spawner for Scripted {
 struct Fed {
     rx: Receiver<SessionEvent>,
     tx: Sender<SessionEvent>,
-    replying: Option<PathBuf>,
+    replying: Option<(Script, PathBuf)>,
     turns: usize,
 }
 
@@ -124,8 +132,8 @@ impl Session for Fed {
     }
 
     fn send(&mut self, _text: &str) -> io::Result<()> {
-        if let Some(checkout) = &self.replying {
-            for event in turn(self.turns, checkout) {
+        if let Some((script, checkout)) = &self.replying {
+            for event in script(self.turns, checkout) {
                 let _ = self.tx.send(event);
             }
             self.turns += 1;
@@ -262,36 +270,66 @@ pub fn main_content(id: &str, event: ExecutionEvent) -> SessionEvent {
     })
 }
 
-fn phase(phase: Phase) -> SessionEvent {
-    SessionEvent::Progress {
-        event: ProgressEvent::Phase {
-            phase,
-            detail: String::new(),
-        },
+/// Main, or the Subagent an event belongs to.
+type Owner<'a> = Option<&'a AgentKey>;
+
+fn content(owner: Owner, id: &str, event: ExecutionEvent) -> SessionEvent {
+    match owner {
+        None => main_content(id, event),
+        Some(key) => SessionEvent::Activity(ActivityEvent::Content {
+            key: key.clone(),
+            id: Some(id.to_string()),
+            event,
+        }),
     }
 }
 
-fn tool(
-    events: &mut Vec<SessionEvent>,
+fn phase(owner: Owner, phase: Phase) -> SessionEvent {
+    let event = ProgressEvent::Phase {
+        phase,
+        detail: String::new(),
+    };
+    match owner {
+        None => SessionEvent::Progress { event },
+        Some(key) => SessionEvent::Activity(ActivityEvent::Content {
+            key: key.clone(),
+            id: None,
+            event: ExecutionEvent::Progress { event },
+        }),
+    }
+}
+
+struct Call {
     id: String,
-    name: &str,
+    name: &'static str,
     input: serde_json::Value,
+}
+
+fn start(events: &mut Vec<SessionEvent>, owner: Owner, call: &Call) {
+    events.push(content(
+        owner,
+        &format!("{}-use", call.id),
+        ExecutionEvent::ToolStarted {
+            id: call.id.clone(),
+            name: call.name.into(),
+            input: call.input.clone(),
+        },
+    ));
+    events.push(phase(owner, Phase::Working));
+}
+
+fn complete(
+    events: &mut Vec<SessionEvent>,
+    owner: Owner,
+    call: Call,
     output: String,
     result: ToolResult,
 ) {
-    events.push(main_content(
-        &format!("{id}-use"),
-        ExecutionEvent::ToolStarted {
-            id: id.clone(),
-            name: name.into(),
-            input,
-        },
-    ));
-    events.push(phase(Phase::Working));
-    events.push(main_content(
-        &format!("{id}-result"),
+    events.push(content(
+        owner,
+        &format!("{}-result", call.id),
         ExecutionEvent::ToolCompleted {
-            id,
+            id: call.id,
             output,
             is_error: false,
             result,
@@ -299,103 +337,234 @@ fn tool(
     ));
 }
 
-pub fn turn(n: usize, checkout: &Path) -> Vec<SessionEvent> {
+/// Reads file `at` of the checkout, as call `toolu_read_{call}`.
+fn read(events: &mut Vec<SessionEvent>, owner: Owner, call: &str, at: usize, lines: usize, checkout: &Path) {
     let files = checkout_files();
-    let mut events = vec![phase(Phase::Thinking)];
-    let thinking = format!(
+    let call = Call {
+        id: format!("toolu_read_{call}"),
+        name: "Read",
+        input: serde_json::json!({
+            "file_path": checkout.join(&files[at % files.len()]).to_string_lossy()
+        }),
+    };
+    let output = rust_lines(lines, 40)
+        .iter()
+        .enumerate()
+        .map(|(at, line)| format!("{:>6}\t{line}", at + 1))
+        .collect::<Vec<_>>()
+        .join("\n");
+    start(events, owner, &call);
+    complete(events, owner, call, output, ToolResult::Opaque);
+}
+
+/// One round of tool calls, their ids ending in `round`: six Reads, three
+/// test runs and an Edit, about 60 KB of log.
+fn work(events: &mut Vec<SessionEvent>, owner: Owner, round: &str, n: usize, checkout: &Path) {
+    for at in 0..6 {
+        read(events, owner, &format!("{round}_{at}"), n * 6 + at, n + at, checkout);
+    }
+    for run in 0..3 {
+        let stdout = (0..90)
+            .map(|test| format!("        PASS [   0.{test:03}s] ferrite-pane transcript::tests::row_{round}_{run}_{test}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let call = Call {
+            id: format!("toolu_bash_{round}_{run}"),
+            name: "Bash",
+            input: serde_json::json!({
+                "command": "cargo nextest run -p ferrite-pane transcript",
+                "description": "Run the transcript tests",
+            }),
+        };
+        start(events, owner, &call);
+        let result = ToolResult::Command {
+            stdout: stdout.clone(),
+            stderr: String::new(),
+            exit_code: Some(0),
+            duration_ms: Some(4_200),
+        };
+        complete(events, owner, call, stdout, result);
+    }
+    let files = checkout_files();
+    let file = &files[(n * 5) % files.len()];
+    let path = checkout.join(file).to_string_lossy().into_owned();
+    let call = Call {
+        id: format!("toolu_edit_{round}"),
+        name: "Edit",
+        input: serde_json::json!({
+            "file_path": path,
+            "old_string": "let window = &blocks[at..];",
+            "new_string": "let window = &blocks[at.saturating_sub(1)..];",
+        }),
+    };
+    start(events, owner, &call);
+    let result = ToolResult::FileEdit {
+        path,
+        hunks: vec![Hunk {
+            old_start: 12,
+            old_lines: 3,
+            new_start: 12,
+            new_lines: 3,
+            lines: vec![
+                " pub fn reconcile(blocks: &[Block], at: usize) -> Option<RowId> {".into(),
+                "-    let window = &blocks[at..];".into(),
+                "+    let window = &blocks[at.saturating_sub(1)..];".into(),
+                "     window.iter().rev().find(|block| block.is_answer()).map(Block::row)".into(),
+            ],
+            section: None,
+        }],
+    };
+    complete(events, owner, call, format!("The file {file} has been updated."), result);
+}
+
+fn thinking(n: usize) -> String {
+    format!(
         "**Tracing the reconcile** I should read the transcript glue first, then the pane's rows, \
          and check whether turn {n} needs the path context rebuilt. {}",
         "The window keeps two hundred blocks and every delta lands on the newest one, so the cost \
          of each delta should be what it adds and nothing more. "
             .repeat(30)
-    );
-    for (at, delta) in deltas(&thinking, 120).into_iter().enumerate() {
-        events.push(main_content(&format!("msg-{n}-thinking"), ExecutionEvent::ThinkingDelta { text: delta }));
+    )
+}
+
+/// Main streams a message, `size` bytes a delta, with a phase after every
+/// other one.
+fn stream(
+    events: &mut Vec<SessionEvent>,
+    id: &str,
+    text: &str,
+    size: usize,
+    during: Phase,
+    delta: fn(String) -> ExecutionEvent,
+) {
+    for (at, text) in deltas(text, size).into_iter().enumerate() {
+        events.push(main_content(id, delta(text)));
         if at % 2 == 1 {
-            events.push(phase(Phase::Thinking));
+            events.push(phase(None, during));
         }
     }
+}
+
+/// Main's last answer in turn `n`, and the turn's end.
+fn finish(events: &mut Vec<SessionEvent>, n: usize, size: usize) {
     events.push(SessionEvent::ContentBoundary);
-    for read in 0..6 {
-        let file = &files[(n * 6 + read) % files.len()];
-        let output = rust_lines(n + read, 40)
-            .iter()
-            .enumerate()
-            .map(|(at, line)| format!("{:>6}\t{line}", at + 1))
-            .collect::<Vec<_>>()
-            .join("\n");
-        tool(
-            &mut events,
-            format!("toolu_read_{n}_{read}"),
-            "Read",
-            serde_json::json!({ "file_path": checkout.join(file).to_string_lossy() }),
-            output,
-            ToolResult::Opaque,
-        );
-    }
-    for run in 0..3 {
-        let stdout = (0..90)
-            .map(|test| format!("        PASS [   0.{test:03}s] ferrite-pane transcript::tests::row_{n}_{run}_{test}"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        tool(
-            &mut events,
-            format!("toolu_bash_{n}_{run}"),
-            "Bash",
-            serde_json::json!({
-                "command": "cargo nextest run -p ferrite-pane transcript",
-                "description": "Run the transcript tests",
-            }),
-            stdout.clone(),
-            ToolResult::Command {
-                stdout,
-                stderr: String::new(),
-                exit_code: Some(0),
-                duration_ms: Some(4_200),
-            },
-        );
-    }
-    let file = &files[(n * 5) % files.len()];
-    tool(
-        &mut events,
-        format!("toolu_edit_{n}"),
-        "Edit",
-        serde_json::json!({
-            "file_path": checkout.join(file).to_string_lossy(),
-            "old_string": "let window = &blocks[at..];",
-            "new_string": "let window = &blocks[at.saturating_sub(1)..];",
-        }),
-        format!("The file {file} has been updated."),
-        ToolResult::FileEdit {
-            path: checkout.join(file).to_string_lossy().into_owned(),
-            hunks: vec![Hunk {
-                old_start: 12,
-                old_lines: 3,
-                new_start: 12,
-                new_lines: 3,
-                lines: vec![
-                    " pub fn reconcile(blocks: &[Block], at: usize) -> Option<RowId> {".into(),
-                    "-    let window = &blocks[at..];".into(),
-                    "+    let window = &blocks[at.saturating_sub(1)..];".into(),
-                    "     window.iter().rev().find(|block| block.is_answer()).map(Block::row)".into(),
-                ],
-                section: None,
-            }],
-        },
-    );
-    events.push(SessionEvent::ContentBoundary);
-    events.push(phase(Phase::Answering));
-    for (at, delta) in deltas(&answer(n, &marker(n)), 70).into_iter().enumerate() {
-        events.push(main_content(&format!("msg-{n}-text"), ExecutionEvent::TextDelta { text: delta }));
-        if at % 2 == 1 {
-            events.push(phase(Phase::Answering));
-        }
-    }
+    events.push(phase(None, Phase::Answering));
+    let text = answer(n, &marker(n));
+    stream(events, &format!("msg-{n}-text"), &text, size, Phase::Answering, |text| {
+        ExecutionEvent::TextDelta { text }
+    });
     events.push(SessionEvent::TurnEnded {
         outcome: TurnOutcome::Completed,
         cost_usd: Some(0.05),
     });
+}
+
+/// A turn whose tool calls are all Main's, about 77 KB of log.
+pub fn solo_turn(n: usize, checkout: &Path) -> Vec<SessionEvent> {
+    let mut events = vec![phase(None, Phase::Thinking)];
+    let id = format!("msg-{n}-thinking");
+    stream(&mut events, &id, &thinking(n), 120, Phase::Thinking, |text| {
+        ExecutionEvent::ThinkingDelta { text }
+    });
+    events.push(SessionEvent::ContentBoundary);
+    work(&mut events, None, &n.to_string(), n, checkout);
+    finish(&mut events, n, 70);
     events
+}
+
+/// A turn that hands its work to one or two Subagents, about 1.1 MB of log
+/// and nine tenths of it theirs. Main's deltas are short, as Claude's are.
+fn delegating_turn(n: usize, checkout: &Path) -> Vec<SessionEvent> {
+    let mut events = vec![phase(None, Phase::Thinking)];
+    for step in 0..3 {
+        let id = format!("msg-{n}-thinking-{step}");
+        stream(&mut events, &id, &thinking(n), 45, Phase::Thinking, |text| {
+            ExecutionEvent::ThinkingDelta { text }
+        });
+        events.push(SessionEvent::ContentBoundary);
+        read(&mut events, None, &format!("{n}_{step}"), n + step, n + step, checkout);
+    }
+    for child in 0..1 + n % 2 {
+        delegate(&mut events, n, child, checkout);
+    }
+    finish(&mut events, n, 45);
+    events
+}
+
+/// Most Subagents are short and a few very long.
+const ROUNDS: [usize; 6] = [5, 3, 8, 5, 30, 6];
+
+fn delegate(events: &mut Vec<SessionEvent>, n: usize, child: usize, checkout: &Path) {
+    let brief = answer_paragraph(n + child);
+    let call = Call {
+        id: format!("toolu_agent_{n}_{child}"),
+        name: "Agent",
+        input: serde_json::json!({
+            "description": format!("Trace step {n}.{child}"),
+            "prompt": brief,
+            "subagent_type": "general-purpose",
+        }),
+    };
+    start(events, None, &call);
+    let key = AgentKey::new(Provider::Claude, "bench", &call.id);
+    let owner = Some(&key);
+    events.push(SessionEvent::Activity(ActivityEvent::Discovered(AgentInfo {
+        parent: Some(Subject::Main),
+        description: Some(format!("Trace step {n}.{child}")),
+        kind: Some("general-purpose".into()),
+        coverage: TranscriptCoverage::Live,
+        ..AgentInfo::new(key.clone())
+    })));
+    let status = |state| {
+        SessionEvent::Activity(ActivityEvent::Status {
+            key: key.clone(),
+            state,
+        })
+    };
+    events.push(status(AgentStatus::Working));
+    events.push(content(owner, &format!("{}-prompt", call.id), ExecutionEvent::Prompt { text: brief }));
+    for round in 0..ROUNDS[(n * 2 + child) % ROUNDS.len()] {
+        let name = format!("{n}_{child}_{round}");
+        for thought in 0..4 {
+            let text = answer_paragraph(n + round + thought);
+            let id = format!("msg-{name}-thinking-{thought}");
+            events.push(content(owner, &id, ExecutionEvent::Thinking { text }));
+        }
+        work(events, owner, &name, n + round, checkout);
+        for message in 0..12 {
+            usage(events, owner, &format!("msg-{name}-usage-{message}"), (round * 12 + message) as u64);
+        }
+    }
+    let report = answer_paragraph(n + child + 1);
+    let id = format!("{}-report", call.id);
+    events.push(content(owner, &id, ExecutionEvent::Text { text: report.clone() }));
+    events.push(status(AgentStatus::Idle));
+    complete(events, None, call, report, ToolResult::Opaque);
+}
+
+fn usage(events: &mut Vec<SessionEvent>, owner: Owner, id: &str, message: u64) {
+    let (input_tokens, output_tokens) = (2_000 + message, 400 + message);
+    let cached_input_tokens = 20_000 + 900 * message;
+    events.push(content(
+        owner,
+        id,
+        ExecutionEvent::TokenUsage {
+            total_tokens: input_tokens + cached_input_tokens + output_tokens,
+            input_tokens,
+            cached_input_tokens,
+            output_tokens,
+            reasoning_output_tokens: 0,
+            context_window: Some(200_000),
+        },
+    ));
+    let details = UsageDetails {
+        scope: UsageScope::Message,
+        input_tokens,
+        cached_input_tokens,
+        output_tokens,
+        reasoning_output_tokens: 0,
+    };
+    events.push(content(owner, id, ExecutionEvent::UsageDetails { details }));
 }
 
 fn settle(engine: &mut Engine) {
@@ -452,12 +621,12 @@ fn log_len(store: &Path, thread: ThreadId) -> u64 {
         .unwrap_or(0)
 }
 
-pub fn build_store(dir: &Path, plans: &[Planned]) {
+pub fn build_store(dir: &Path, script: Script, plans: &[Planned]) {
     let store_dir = dir.join("threads");
     let checkout = checkout();
     let feeds = Feeds::default();
     let store = Store::open(&store_dir).expect("open the fixture's Store");
-    let mut engine = Engine::try_new(store, Box::new(Scripted::replying(feeds, &checkout)))
+    let mut engine = Engine::try_new(store.clone(), Box::new(Scripted::replying(feeds, script, &checkout)))
         .expect("an Engine on the fixture's Store");
     let mut built = Built { threads: Vec::new() };
     for (index, plan) in plans.iter().enumerate() {
@@ -469,6 +638,7 @@ pub fn build_store(dir: &Path, plans: &[Planned]) {
         loop {
             let _ = engine.send(thread, format!("Carry on with step {turns} of the reconcile work."));
             settle(&mut engine);
+            store.settle_all();
             turns += 1;
             if log_len(&store_dir, thread) >= plan.log_bytes {
                 break;
@@ -490,4 +660,63 @@ pub fn build_store(dir: &Path, plans: &[Planned]) {
         *bytes = log_len(&store_dir, *thread);
     }
     built.save(dir);
+}
+
+/// One parked Thread with a log of `log_bytes`, all of it Main's.
+pub fn history(log_bytes: u64) -> PathBuf {
+    kept(&format!("history-{log_bytes}"), |dir| {
+        build_store(dir, solo_turn, &[Planned { log_bytes, parked: true }]);
+    })
+}
+
+/// `threads` open Threads with 2 MB logs, all of them Main's.
+pub fn open_threads(threads: usize) -> PathBuf {
+    kept(&format!("open-{threads}"), |dir| {
+        let plan = || Planned { log_bytes: 2_000_000, parked: false };
+        build_store(dir, solo_turn, &std::iter::repeat_with(plan).take(threads).collect::<Vec<_>>());
+    })
+}
+
+pub fn parked_threads(threads: usize) -> PathBuf {
+    kept(&format!("parked-{threads}"), |dir| {
+        let plan = || Planned { log_bytes: 8_000, parked: true };
+        build_store(dir, solo_turn, &std::iter::repeat_with(plan).take(threads).collect::<Vec<_>>());
+    })
+}
+
+/// One parked Thread shaped like a long orchestrating one: 180 MB of log,
+/// nine tenths of it Subagent content. Main says too little for any mark to
+/// name a replay base, so a revive reads the whole log.
+pub fn delegating_history() -> PathBuf {
+    kept("delegating-180mb", |dir| {
+        build_store(dir, delegating_turn, &[Planned { log_bytes: 180_000_000, parked: true }]);
+        let (thread, ..) = Built::load(dir).threads[0];
+        let log = std::fs::read(dir.join("threads").join(thread.to_string()).join("log.jsonl"))
+            .expect("read the built log");
+        let (mut marks, mut bases, mut subagents) = (0, 0, 0);
+        for line in log.split(|byte| *byte == b'\n').filter(|line| !line.is_empty()) {
+            let record: serde_json::Value = serde_json::from_slice(line).expect("a record");
+            if record["type"] == "mark" {
+                marks += 1;
+                bases += usize::from(!record["base"].is_null());
+            }
+            if record["observation"]["kind"] == "content" {
+                subagents += line.len();
+            }
+        }
+        let share = subagents as f64 / log.len() as f64;
+        eprintln!("bench: {marks} marks, {bases} name a base, {share:.2} of the bytes are Subagent content");
+        assert!(marks > 0 && bases == 0 && (0.85..0.95).contains(&share), "the log has another shape");
+    })
+}
+
+/// `delegating_history`, its Thread open.
+pub fn open_delegating_history() -> PathBuf {
+    kept("delegating-180mb-open", |dir| {
+        copy_dir(&delegating_history(), dir);
+        let store = Store::open(&dir.join("threads")).expect("open the fixture's Store");
+        for (thread, ..) in Built::load(dir).threads {
+            store.mark_open(thread).expect("mark the Thread open");
+        }
+    })
 }

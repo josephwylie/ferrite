@@ -1,9 +1,16 @@
 mod fixture;
+mod lines;
 mod scenarios;
 mod window;
 
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+
+use scenarios::{Before, Transcript};
+
+#[global_allocator]
+static ALLOCATOR: lines::Counting = lines::Counting;
 
 #[derive(Default)]
 pub struct Sample {
@@ -54,42 +61,204 @@ pub fn median(values: &[f64]) -> f64 {
 struct Metric {
     name: &'static str,
     what: &'static str,
-    cases: [&'static str; 2],
-    in_process: bool,
+    cases: &'static [Case],
+}
+
+struct Case {
+    name: &'static str,
+    what: &'static str,
+    run: fn() -> Sample,
 }
 
 const METRICS: &[Metric] = &[
     Metric {
         name: "stream-delta",
-        what: "suspect 1: window-thread time per stream delta on the focused Pane, 200 large Markdown Blocks against a near-empty transcript",
-        cases: ["heavy", "easy"],
-        in_process: false,
+        what: "window-thread time per stream delta on the focused Pane",
+        cases: &[
+            Case {
+                name: "heavy",
+                what: "after 200 Blocks: 100 Reads and 100 long answer paragraphs, interleaved",
+                run: || scenarios::stream(Transcript::Heavy, 0),
+            },
+            Case {
+                name: "easy",
+                what: "after one short answer",
+                run: || scenarios::stream(Transcript::Easy, 0),
+            },
+            Case {
+                name: "long-answer",
+                what: "into one answer that already holds 40 KB of Markdown prose",
+                run: || scenarios::stream(Transcript::LongAnswer, 0),
+            },
+        ],
     },
     Metric {
         name: "switch",
-        what: "suspect 2: time from a click on a Thread's nav row to its transcript drawn, 4 MB of history against 50 KB",
-        cases: ["4mb", "50kb"],
-        in_process: false,
+        what: "time from a click on a Thread's nav row to its transcript drawn",
+        cases: &[
+            Case {
+                name: "4mb",
+                what: "4 MB log, warm: another client had the Server revive it just before",
+                run: || scenarios::switch(fixture::history(4_000_000), Before::Revived),
+            },
+            Case {
+                name: "50kb",
+                what: "50 KB log, warm",
+                run: || scenarios::switch(fixture::history(50_000), Before::Revived),
+            },
+            Case {
+                name: "child180mb",
+                what: "180 MB log, 90% Subagent content, no replay base; cold: parked until the click",
+                run: || scenarios::switch(fixture::delegating_history(), Before::Parked),
+            },
+        ],
     },
     Metric {
         name: "server-start",
-        what: "suspect 3: time from starting `ferrited server` to its first reply, 20 open Threads against 1, ~2 MB logs each",
-        cases: ["n20", "n1"],
-        in_process: false,
+        what: "time from starting `ferrited server` to its first reply",
+        cases: &[
+            Case {
+                name: "n20",
+                what: "20 open Threads, 2 MB logs each",
+                run: || scenarios::server_start(fixture::open_threads(20)),
+            },
+            Case {
+                name: "n1",
+                what: "1 open Thread, 2 MB log",
+                run: || scenarios::server_start(fixture::open_threads(1)),
+            },
+            Case {
+                name: "big1",
+                what: "1 open Thread, `switch child180mb`'s log",
+                run: || scenarios::server_start(fixture::open_delegating_history()),
+            },
+        ],
     },
     Metric {
         name: "nav-parked",
-        what: "suspect 4: window-thread time per stream delta, 500 parked Threads against none",
-        cases: ["parked500", "parked0"],
-        in_process: false,
+        what: "window-thread time per stream delta, by how many Threads are parked",
+        cases: &[
+            Case {
+                name: "parked500",
+                what: "500 parked Threads",
+                run: || scenarios::stream(Transcript::Easy, 500),
+            },
+            Case {
+                name: "parked0",
+                what: "none",
+                run: || scenarios::stream(Transcript::Easy, 0),
+            },
+        ],
     },
     Metric {
         name: "stamp",
-        what: "suspect 5: one `checkout_stamp` of a 100k-file checkout against a 10-file one",
-        cases: ["files100k", "files10"],
-        in_process: true,
+        what: "one `checkout_stamp` of a checkout, on a warm cache",
+        cases: &[
+            Case {
+                name: "files100k",
+                what: "100k tracked files",
+                run: || scenarios::stamp(100_000),
+            },
+            Case {
+                name: "files10",
+                what: "10 tracked files",
+                run: || scenarios::stamp(10),
+            },
+        ],
+    },
+    Metric {
+        name: "provider-lines",
+        what: "a provider CLI's line to the events its Session sends, on the reader thread",
+        cases: &[
+            Case {
+                name: "claude-stream",
+                what: "4000 text deltas of a word each",
+                run: || lines::claude(false),
+            },
+            Case {
+                name: "claude-tool",
+                what: "60 Bash and Read results, 16 KB to 1.5 MB of text each",
+                run: || lines::claude(true),
+            },
+            Case {
+                name: "codex-stream",
+                what: "4000 text deltas of a word each",
+                run: || lines::codex(false),
+            },
+            Case {
+                name: "codex-tool",
+                what: "60 command results, 16 KB to 1.5 MB of text each",
+                run: || lines::codex(true),
+            },
+        ],
     },
 ];
+
+/// One row of the report: `case` run by `exe`.
+struct Side {
+    label: &'static str,
+    exe: PathBuf,
+    case: &'static Case,
+    samples: Vec<Sample>,
+    failed: u64,
+}
+
+impl Side {
+    fn new(label: &'static str, exe: &Path, case: &'static Case) -> Self {
+        Self {
+            label,
+            exe: exe.to_path_buf(),
+            case,
+            samples: Vec::new(),
+            failed: 0,
+        }
+    }
+
+    fn run(&mut self, metric: &Metric) {
+        let child = Command::new(&self.exe)
+            .args([metric.name, "--case", self.case.name])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .unwrap_or_else(|error| panic!("start {}: {error}", self.exe.display()));
+        let pid = child.id();
+        let output = child.wait_with_output().expect("wait for a run");
+        fixture::forget(pid);
+        let sample = String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .find_map(Sample::parse);
+        match sample {
+            Some(sample) if output.status.success() => self.samples.push(sample),
+            _ => self.failed += 1,
+        }
+    }
+
+    fn report(&self) {
+        let label = self.label;
+        let errors = self.samples.iter().map(|run| run.errors).sum::<u64>() + self.failed;
+        let Some(last) = self.samples.last() else {
+            println!("{label:<12} (no run finished) errors {errors}");
+            return;
+        };
+        for name in self.samples[0].values.keys() {
+            let values: Vec<f64> = self
+                .samples
+                .iter()
+                .filter_map(|run| run.values.get(name).copied())
+                .collect();
+            let min = values.iter().copied().fold(f64::INFINITY, f64::min);
+            let max = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            println!(
+                "{label:<12} {name:<26} {:>4} {:>10.3} {:>10.3} .. {:<8.3} {errors:>6}",
+                values.len(),
+                median(&values),
+                min,
+                max
+            );
+        }
+        println!("{label:<12} work: {}", last.work);
+    }
+}
 
 fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
     let at = args.iter().position(|arg| arg == name)?;
@@ -107,87 +276,65 @@ fn isolate() {
     std::env::set_var("FERRITE_STORE", store);
 }
 
+fn usage() -> ! {
+    eprintln!(
+        "usage: ferrite-bench <metric> [--runs N]\n       \
+         ferrite-bench <metric> --case <case> [--base <another ferrite-bench> [--runs N]]"
+    );
+    for metric in METRICS {
+        eprintln!("{}: {}", metric.name, metric.what);
+        for case in metric.cases {
+            eprintln!("  {:<12} {}", case.name, case.what);
+        }
+    }
+    std::process::exit(2);
+}
+
 fn main() {
     isolate();
     let args: Vec<String> = std::env::args().collect();
+    if let [_, mode, store] = args.as_slice() {
+        if mode == "serve" {
+            return window::ServerProcess::run(Path::new(store));
+        }
+    }
     let Some(metric) = args
         .get(1)
         .and_then(|name| METRICS.iter().find(|metric| metric.name == name))
     else {
-        eprintln!("usage: ferrite-bench <metric> [--runs N] [--case <case>]\nmetrics:");
-        for metric in METRICS {
-            eprintln!("  {:<13} {}", metric.name, metric.what);
-        }
-        std::process::exit(2);
+        usage()
     };
     let runs: usize = flag(&args, "--runs").and_then(|n| n.parse().ok()).unwrap_or(5);
-    if let Some(case) = flag(&args, "--case") {
-        scenarios::run(metric.name, case).print();
-        return;
-    }
-    let mut samples: BTreeMap<&str, Vec<Sample>> = BTreeMap::new();
-    let mut failed: BTreeMap<&str, u64> = BTreeMap::new();
-    if metric.in_process {
-        for (case, sample) in scenarios::alternate(metric.name, &metric.cases, runs) {
-            samples.entry(case).or_default().push(sample);
+    let case = flag(&args, "--case").map(|name| {
+        let named = metric.cases.iter().find(|case| case.name == name);
+        named.unwrap_or_else(|| usage())
+    });
+    let exe = std::env::current_exe().expect("the bench's own path");
+    let mut sides: Vec<Side> = match (case, flag(&args, "--base")) {
+        (Some(case), Some(base)) => {
+            println!("\n{} {}: base {} against new {}", metric.name, case.name, base, exe.display());
+            vec![Side::new("base", Path::new(base), case), Side::new("new", &exe, case)]
         }
-    } else {
-        let exe = std::env::current_exe().expect("the bench's own path");
-        for run in 0..runs {
-            for case in metric.cases {
-                eprintln!("bench: {} {case} run {}/{runs}", metric.name, run + 1);
-                let child = Command::new(&exe)
-                    .args([metric.name, "--case", case])
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::inherit())
-                    .spawn()
-                    .expect("start a run");
-                let pid = child.id();
-                let output = child.wait_with_output().expect("wait for a run");
-                fixture::forget(pid);
-                let sample = String::from_utf8_lossy(&output.stdout)
-                    .lines()
-                    .find_map(Sample::parse);
-                match sample {
-                    Some(sample) if output.status.success() => {
-                        samples.entry(case).or_default().push(sample)
-                    }
-                    _ => *failed.entry(case).or_default() += 1,
-                }
-            }
+        (Some(case), None) => {
+            (case.run)().print();
+            fixture::forget(std::process::id());
+            return;
+        }
+        (None, None) => metric.cases.iter().map(|case| Side::new(case.name, &exe, case)).collect(),
+        (None, Some(_)) => usage(),
+    };
+    for run in 0..runs {
+        for side in &mut sides {
+            eprintln!("bench: {} {} run {}/{runs}", metric.name, side.label, run + 1);
+            side.run(metric);
         }
     }
-    report(metric, &samples, &failed);
-}
-
-fn report(metric: &Metric, samples: &BTreeMap<&str, Vec<Sample>>, failed: &BTreeMap<&str, u64>) {
     println!("\n{}: {}", metric.name, metric.what);
     println!(
-        "{:<10} {:<26} {:>4} {:>10} {:>21} {:>6}",
+        "{:<12} {:<26} {:>4} {:>10} {:>21} {:>6}",
         "case", "value", "runs", "median", "range", "errors"
     );
-    for case in metric.cases {
-        let runs = samples.get(case).map(Vec::as_slice).unwrap_or_default();
-        let errors: u64 = runs.iter().map(|run| run.errors).sum::<u64>()
-            + failed.get(case).copied().unwrap_or(0);
-        let names: Vec<&String> = runs.first().map(|run| run.values.keys().collect()).unwrap_or_default();
-        if names.is_empty() {
-            println!("{case:<10} (no run finished) errors {errors}");
-        }
-        for name in names {
-            let values: Vec<f64> = runs.iter().filter_map(|run| run.values.get(name).copied()).collect();
-            let min = values.iter().copied().fold(f64::INFINITY, f64::min);
-            let max = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-            println!(
-                "{case:<10} {name:<26} {:>4} {:>10.3} {:>10.3} .. {:<8.3} {errors:>6}",
-                values.len(),
-                median(&values),
-                min,
-                max
-            );
-        }
-        if let Some(last) = runs.last() {
-            println!("{case:<10} work: {}", last.work);
-        }
+    for side in &sides {
+        side.report();
     }
 }

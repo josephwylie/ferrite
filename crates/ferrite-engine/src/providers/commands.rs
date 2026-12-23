@@ -297,8 +297,11 @@ fn query(
                 "Provider closed during command discovery",
             ));
         }
+        let Ok(frame) = serde_json::from_str(&line) else {
+            continue;
+        };
         if !initialized {
-            if let Some(result) = super::codex::wire::parse_response(&line, 1) {
+            if let Some(result) = super::codex::wire::parse_response(&frame, 1) {
                 result.map_err(io::Error::other)?;
                 write(&mut writer, json!({"method":"initialized"}))?;
                 write(
@@ -307,7 +310,7 @@ fn query(
                 )?;
                 initialized = true;
             }
-        } else if let Some(result) = super::codex::wire::parse_response(&line, 2) {
+        } else if let Some(result) = super::codex::wire::parse_response(&frame, 2) {
             let result = result.map_err(io::Error::other)?;
             if !result["data"].is_array() {
                 return Err(io::Error::new(
@@ -315,7 +318,7 @@ fn query(
                     "skills/list carried no data",
                 ));
             }
-            return Ok(super::codex::wire::parse_skills(&result));
+            return Ok(super::codex::wire::parse_skills(result));
         }
     }
 }
@@ -339,15 +342,16 @@ fn claude_initialize<T>(
                 "Provider closed during command discovery",
             ));
         }
-        if let Some(capabilities) = super::claude::wire::parse_capabilities(&line, "commands") {
+        let Ok(value) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        if let Some(capabilities) = super::claude::wire::parse_capabilities(&value, "commands") {
             return Ok(pick(capabilities));
         }
-        if let Ok(value) = serde_json::from_str::<Value>(&line) {
-            if value["response"]["request_id"] == "commands"
-                && value["response"]["subtype"] == "error"
-            {
-                return Err(io::Error::other(value["response"]["error"].to_string()));
-            }
+        if value["response"]["request_id"] == "commands"
+            && value["response"]["subtype"] == "error"
+        {
+            return Err(io::Error::other(value["response"]["error"].to_string()));
         }
     }
 }
