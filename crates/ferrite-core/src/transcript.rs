@@ -929,6 +929,20 @@ pub enum Input {
     /// Never recorded — a log that replayed itself would grow one revival
     /// line per restart.
     Revived,
+    /// Nothing the Subject ran runs any more: it settled, went away or lost
+    /// its Session. Never recorded: the log holds what said so.
+    Retired,
+    /// Another name of the Subject brought its records in among these. What
+    /// one name still ran when the other's turn ended runs no more from
+    /// here, and the Subject stands as the name heard from last did, in a
+    /// turn that has its prompt or not. `None` once a third name joins: this
+    /// says nothing of how that one stood. `join` tells this join from the
+    /// Subject's others.
+    /// Never recorded: the log holds the alias.
+    Joined {
+        stood: Option<(Status, bool)>,
+        join: u64,
+    },
     /// A highlighter's answer, arriving whenever it is ready.
     Highlighted {
         block: BlockId,
@@ -1018,6 +1032,10 @@ pub struct Transcript {
     highlighter: Arc<dyn Highlighter>,
     /// How many Blocks a Pane keeps before the oldest fall away.
     capacity: usize,
+    /// The turn that runs has its prompt, here or fallen away.
+    prompted: bool,
+    /// The same of the turn last heard of among what is over (`swap_past`).
+    past_prompted: bool,
     status: Status,
     model: Option<String>,
     session_id: Option<String>,
@@ -1095,6 +1113,16 @@ pub struct Transcript {
     /// The oldest Blocks were dropped, by the Block limit or the owner's
     /// content budget: what shows is not where the conversation began.
     earlier_dropped: bool,
+    /// While an input that settled another name of this Subject applies
+    /// (`apply_sparing`): the calls it does not end, each with the join that
+    /// brings the two names together.
+    spared: Option<std::collections::BTreeMap<String, u64>>,
+    /// Calls that ran on under one name when another's turn ended, by the
+    /// join of the two, and what each reads from there if nothing has
+    /// settled it by then.
+    cut: std::collections::BTreeMap<(u64, String), ToolState>,
+    /// The calls a join ended (`cut`): a later result still settles them.
+    cut_off: std::collections::BTreeSet<String>,
 }
 
 /// A test runner's progress, read off its output one complete line at a
@@ -1323,6 +1351,9 @@ pub(crate) struct Runtime {
     output_tails: std::collections::BTreeMap<String, OutputTail>,
     running_calls: std::collections::BTreeSet<String>,
     status: Status,
+    /// `None` from a Server that did not say: the log's replay does.
+    #[serde(default)]
+    prompted: Option<bool>,
     model: Option<String>,
     session_id: Option<String>,
     last_cost: Option<f64>,
@@ -1344,6 +1375,21 @@ pub(crate) struct Runtime {
     mcp_authorizations: std::collections::BTreeMap<String, String>,
     rate_limits: RateLimits,
     plan: Option<String>,
+}
+
+impl Runtime {
+    /// Its status, and whether the turn that runs has its prompt.
+    pub(crate) fn stands(&self) -> (Status, bool) {
+        (self.status, self.prompted == Some(true))
+    }
+
+    /// Another name of the same Subject joins: what it runs runs on here, and
+    /// its turn is this one's.
+    pub(crate) fn join(&mut self, other: Runtime) {
+        self.prompted = self.prompted.max(other.prompted);
+        self.running_calls.extend(other.running_calls);
+        self.output_tails.extend(other.output_tails);
+    }
 }
 
 /// Blocks a long-running Thread keeps in memory. Generous enough that a Pane
@@ -1373,6 +1419,8 @@ impl Transcript {
             section: OpenSection::default(),
             highlighter,
             capacity,
+            prompted: false,
+            past_prompted: false,
             status: Status::default(),
             model: None,
             session_id: None,
@@ -1411,6 +1459,9 @@ impl Transcript {
             pending_next_steps: None,
             clock: None,
             earlier_dropped: false,
+            spared: None,
+            cut: Default::default(),
+            cut_off: Default::default(),
         }
     }
 
@@ -1469,20 +1520,6 @@ impl Transcript {
         self.advance_revision();
     }
 
-    pub(crate) fn clear_activity(&mut self) -> Update {
-        if matches!(self.status, Status::Streaming | Status::Blocked) {
-            self.status = Status::Idle;
-        }
-        self.turn_started = None;
-        self.progress.disconnected();
-        let update = Update {
-            dirty: self.retire_tools(Retire::All),
-            ..Update::default()
-        };
-        self.advance_revision();
-        update
-    }
-
     pub(crate) fn runtime(&self) -> Runtime {
         Runtime {
             progress: self.progress.clone(),
@@ -1496,6 +1533,7 @@ impl Transcript {
                 })
                 .collect(),
             status: self.status,
+            prompted: Some(self.prompted),
             model: self.model.clone(),
             session_id: self.session_id.clone(),
             last_cost: self.last_cost,
@@ -1519,6 +1557,62 @@ impl Transcript {
         }
     }
 
+    /// The calls and visuals still running here.
+    fn running(&self) -> std::collections::BTreeSet<String> {
+        use crate::visual::Status;
+        self.blocks
+            .iter()
+            .filter_map(|block| match &block.body {
+                Body::Tool(tool) if tool.state == ToolState::Running => Some(tool.call.clone()),
+                Body::Visual(visual)
+                    if matches!(visual.status, Status::Drawing | Status::Checking) =>
+                {
+                    Some(visual.id.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The calls and visuals drawn here, however they stand.
+    pub(crate) fn calls(&self) -> std::collections::BTreeSet<String> {
+        self.blocks
+            .iter()
+            .filter_map(|block| match &block.body {
+                Body::Tool(tool) => Some(tool.call.clone()),
+                Body::Visual(visual) => Some(visual.id.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Two names have joined at `join`: what the end of one's turn cut short
+    /// under the other ends, keeping what it said until now.
+    fn end_cut(&mut self, join: u64) -> Vec<BlockId> {
+        use crate::visual::Status;
+        let cut = &self.cut;
+        let cut_off = &mut self.cut_off;
+        self.blocks
+            .iter_mut()
+            .filter_map(|block| {
+                match &mut block.body {
+                    Body::Tool(tool) if tool.state == ToolState::Running => {
+                        tool.state = cut.get(&(join, tool.call.clone()))?.clone();
+                        cut_off.insert(tool.call.clone());
+                    }
+                    Body::Visual(visual)
+                        if matches!(visual.status, Status::Drawing | Status::Checking)
+                            && cut.contains_key(&(join, visual.id.clone())) =>
+                    {
+                        visual.status = Status::Failed(VISUAL_UNFINISHED.into())
+                    }
+                    _ => return None,
+                }
+                Some(block.id)
+            })
+            .collect()
+    }
+
     pub(crate) fn restore_runtime(&mut self, runtime: Runtime) {
         self.progress = runtime.progress;
         self.output_tails = runtime.output_tails;
@@ -1528,7 +1622,10 @@ impl Transcript {
                     ToolState::Running if !runtime.running_calls.contains(&tool.call) => {
                         tool.state = ToolState::Unavailable
                     }
-                    ToolState::Unavailable if runtime.running_calls.contains(&tool.call) => {
+                    ToolState::Unavailable
+                        if runtime.running_calls.contains(&tool.call)
+                            && !self.cut_off.contains(&tool.call) =>
+                    {
                         tool.state = ToolState::Running
                     }
                     _ => {}
@@ -1536,6 +1633,7 @@ impl Transcript {
             }
         }
         self.status = runtime.status;
+        self.prompted = runtime.prompted.unwrap_or(self.prompted);
         self.model = runtime.model;
         self.session_id = runtime.session_id;
         self.last_cost = runtime.last_cost;
@@ -1792,7 +1890,9 @@ impl Transcript {
     }
 
     pub fn apply(&mut self, input: Input) -> Update {
+        let prompted = self.prompts(&input);
         let update = self.apply_inner(input);
+        self.prompted = prompted.unwrap_or(self.prompted);
         // Activity can resume without a prompt in this window (replay or a
         // revived Session). The previous turn's result must not follow it.
         if matches!(self.status, Status::Streaming | Status::Blocked) {
@@ -1809,6 +1909,19 @@ impl Transcript {
             _ => {}
         }
         self.advance_revision();
+        update
+    }
+
+    /// Apply what settled another name of this Subject: it ends none of
+    /// `calls`, and says nothing of whether this one's turn runs.
+    pub(crate) fn apply_sparing(
+        &mut self,
+        input: Input,
+        calls: &std::collections::BTreeMap<String, u64>,
+    ) -> Update {
+        self.spared = Some(calls.clone());
+        let update = self.apply(input);
+        self.spared = None;
         update
     }
 
@@ -1830,6 +1943,55 @@ impl Transcript {
             update.evicted.extend(trimmed);
         }
         update
+    }
+
+    /// Whether a turn that has its prompt runs after `input`. `None`: it says
+    /// nothing of that.
+    fn prompts(&self, input: &Input) -> Option<bool> {
+        match input {
+            Input::Prompt(_) | Input::Wake(_) => Some(true),
+            // Of another name's turn alone (`apply_sparing`).
+            Input::Retired if self.spared.is_some() => None,
+            Input::Retired
+            | Input::Revived
+            | Input::Event(SessionEvent::TurnEnded { .. } | SessionEvent::Closed { .. }) => Some(false),
+            Input::Joined { stood, .. } => stood.map(|(_, prompted)| prompted),
+            _ => None,
+        }
+    }
+
+    /// Whether a prompt is out here with its turn not yet ended.
+    pub(crate) fn prompted(&self) -> bool {
+        self.prompted
+    }
+
+    /// The turn that runs has its prompt (`ActivityInput::Prompted`).
+    pub(crate) fn mark_prompted(&mut self) {
+        self.prompted = true;
+    }
+
+    /// Hear `input` of a Subject whose rows are not kept.
+    pub(crate) fn hear_unshown(&mut self, input: &Input) {
+        self.prompted = self.prompts(input).unwrap_or(self.prompted);
+    }
+
+    /// Turn to the turn that what is over tells of, and back: its prompts and
+    /// ends are not those of the turn that runs.
+    pub(crate) fn swap_past(&mut self) {
+        std::mem::swap(&mut self.prompted, &mut self.past_prompted);
+    }
+
+    /// Whether `input`, just applied, is a prompt that joined a turn.
+    pub(crate) fn steered(&self, input: &Input) -> bool {
+        matches!(input, Input::Prompt(_) | Input::Wake(_))
+            && self.blocks.last().is_some_and(|block| block.steer)
+    }
+
+    /// The prompt just applied joined a turn whose own prompt is gone.
+    pub(crate) fn mark_steer(&mut self) {
+        if let Some(block) = self.blocks.last_mut() {
+            block.steer = true;
+        }
     }
 
     /// Drop every Block up to `through`, oldest first: the history its
@@ -1874,12 +2036,29 @@ impl Transcript {
             .iter()
             .position(|block| block.prompt_id.as_deref() == Some(prompt))
             .unwrap_or(0);
-        let evicted: Vec<BlockId> = self.blocks.drain(start..).map(|block| block.id).collect();
-        if evicted.is_empty() {
+        if start == self.blocks.len() {
             return Update::default();
         }
-        let cut = evicted[0];
-        self.reasoning_parts.retain(|_, id| *id < cut);
+        let evicted = self.blocks.drain(start..).map(|block| block.id).collect();
+        self.rewound();
+        // What replaced the last visual left went with the rest.
+        let last = self.blocks.iter_mut().rev().find_map(|block| match &mut block.body {
+            Body::Visual(visual) => Some((block.id, visual)),
+            _ => None,
+        });
+        let back = last.filter(|(_, visual)| visual.replaced).map(|(block, visual)| {
+            visual.replaced = false;
+            block
+        });
+        Update {
+            dirty: back.into_iter().collect(),
+            evicted,
+            ..Update::default()
+        }
+    }
+
+    /// Forget what the turns a rewind dropped left behind.
+    fn rewound(&mut self) {
         self.section.clear();
         self.thinking_open = false;
         self.thought = None;
@@ -1888,12 +2067,9 @@ impl Transcript {
         self.pending_next_steps = None;
         self.turn_diff = None;
         self.turn_outcome = None;
+        self.prompted = false;
         self.forget_evicted();
         self.advance_revision();
-        Update {
-            evicted,
-            ..Update::default()
-        }
     }
 
     /// The Block a reasoning summary part streams into, while it lives.
@@ -1906,9 +2082,9 @@ impl Transcript {
     /// Release what only evicted Blocks needed. One pass over the Blocks
     /// left, however many calls are remembered.
     fn forget_evicted(&mut self) {
-        let first = self.blocks.first().map(|block| block.id);
+        let blocks = &self.blocks;
         self.reasoning_parts
-            .retain(|_, id| first.is_some_and(|first| *id >= first));
+            .retain(|_, id| blocks.binary_search_by_key(id, |block| block.id).is_ok());
         let mut calls = std::collections::HashSet::new();
         let mut running = std::collections::HashSet::new();
         for block in &self.blocks {
@@ -2001,7 +2177,15 @@ impl Transcript {
                 self.clock = Some(at);
                 Update::default()
             }
-            Input::Rewind { prompt, .. } => self.truncate_from(&prompt),
+            Input::Rewind { prompt, .. } => {
+                // A turn is stopped before it is rewound. What came late from
+                // one the rewind drops leaves nothing running.
+                if matches!(self.status, Status::Streaming | Status::Blocked) {
+                    self.status = Status::Idle;
+                }
+                self.progress.end_turn();
+                self.truncate_from(&prompt)
+            }
             Input::Event(SessionEvent::ReasoningSummaryPart {
                 item_id,
                 summary_index,
@@ -2376,6 +2560,29 @@ impl Transcript {
                     ..Update::default()
                 }
             }
+            Input::Retired => {
+                if self.spared.is_none() {
+                    if matches!(self.status, Status::Streaming | Status::Blocked) {
+                        self.status = Status::Idle;
+                    }
+                    // A closed Session stays closed, and its turn is over too.
+                    self.turn_started = None;
+                    self.progress.disconnected();
+                }
+                Update {
+                    dirty: self.retire_tools(Retire::All),
+                    ..Update::default()
+                }
+            }
+            Input::Joined { stood, join } => {
+                if let Some((status, _)) = stood {
+                    self.status = status;
+                }
+                Update {
+                    dirty: self.end_cut(join),
+                    ..Update::default()
+                }
+            }
             Input::Revived => {
                 self.mcp_servers.clear();
                 self.mcp_authorizations.clear();
@@ -2436,12 +2643,7 @@ impl Transcript {
             // ran before any prompt (a subagent, working before its brief
             // lands) takes the first as its own prompt, not a steer.
             Input::Prompt(line) if self.status == Status::Streaming => {
-                let steer = self
-                    .blocks
-                    .iter()
-                    .rev()
-                    .take_while(|block| !matches!(block.body, Body::TurnEnd(_)))
-                    .any(|block| matches!(block.body, Body::Prompt(_)));
+                let steer = self.prompted;
                 let id = self.push(Body::Prompt(line));
                 if let Some(block) = self.blocks.last_mut() {
                     block.steer = steer;
@@ -2533,6 +2735,10 @@ impl Transcript {
                         dirty: vec![*block],
                         ..Update::default()
                     };
+                }
+                // It ran on after all, and settles as any running call does.
+                if self.cut_off.remove(&id) {
+                    self.resume(&id);
                 }
                 // A stop of the work reaches its call just before the handback.
                 let handback = self.tool(&id).is_some_and(|tool| {
@@ -2930,7 +3136,7 @@ impl Transcript {
     /// leaves background work running (`Retire::Foreground`); the Session's
     /// end does not.
     fn retire_tools(&mut self, retire: Retire) -> Vec<BlockId> {
-        let background: std::collections::HashSet<String> = match retire {
+        let mut kept: std::collections::HashSet<String> = match retire {
             Retire::Foreground | Retire::Stopped => self
                 .background_calls()
                 .filter(|tool| tool.in_background())
@@ -2938,26 +3144,38 @@ impl Transcript {
                 .collect(),
             Retire::All => Default::default(),
         };
-        self.output_tails.retain(|call, _| background.contains(call));
-        self.test_counts.retain(|call, _| background.contains(call));
+        let ended = if matches!(retire, Retire::Stopped) {
+            ToolState::Stopped
+        } else {
+            ToolState::Unavailable
+        };
+        if let Some(spared) = &self.spared {
+            // Only a turn's end cuts calls short, and the first one does.
+            if !matches!(retire, Retire::All) {
+                for call in self.running() {
+                    if let Some(join) = spared.get(&call) {
+                        self.cut.entry((*join, call)).or_insert(ended.clone());
+                    }
+                }
+            }
+            kept.extend(spared.keys().cloned());
+        }
+        self.output_tails.retain(|call, _| kept.contains(call));
+        self.test_counts.retain(|call, _| kept.contains(call));
         self.blocks
             .iter_mut()
             .filter_map(|block| match &mut block.body {
                 Body::Tool(tool)
-                    if tool.state == ToolState::Running && !background.contains(&tool.call) =>
+                    if tool.state == ToolState::Running && !kept.contains(&tool.call) =>
                 {
-                    tool.state = if matches!(retire, Retire::Stopped) {
-                        ToolState::Stopped
-                    } else {
-                        ToolState::Unavailable
-                    };
+                    tool.state = ended.clone();
                     Some(block.id)
                 }
                 Body::Visual(visual)
                     if matches!(
                         visual.status,
                         crate::visual::Status::Drawing | crate::visual::Status::Checking
-                    ) =>
+                    ) && !kept.contains(&visual.id) =>
                 {
                     visual.status = crate::visual::Status::Failed(VISUAL_UNFINISHED.into());
                     Some(block.id)
@@ -3106,6 +3324,18 @@ impl Transcript {
         }
     }
 
+    /// Call `call` ended only because the turn of another name of its
+    /// Subject did.
+    fn resume(&mut self, call: &str) {
+        for block in &mut self.blocks {
+            if let Body::Tool(tool) = &mut block.body {
+                if tool.call == call {
+                    tool.state = ToolState::Running;
+                }
+            }
+        }
+    }
+
     /// A result lands on the row that started the call — which is rarely the
     /// tail by the time it arrives.
     fn settle_tool(
@@ -3155,6 +3385,11 @@ impl Transcript {
             return None;
         };
         (!std::mem::replace(&mut tool.image, true)).then_some(block.id)
+    }
+
+    /// Whether a row of call `id` is here.
+    pub(crate) fn draws(&self, id: &str) -> bool {
+        self.tool(id).is_some() || self.visual_index(id).is_some()
     }
 
     /// The row of call `call`, newest first.
@@ -3234,7 +3469,9 @@ impl Transcript {
         } else {
             crate::visual::Status::Shown
         };
-        let replaces = !is_error && visual.replace;
+        // Said again, it replaces no other.
+        let shown = visual.status == crate::visual::Status::Shown;
+        let replaces = !is_error && visual.replace && !shown;
         if visual.status != status {
             visual.status = status;
             dirty.push(self.blocks[index].id);
@@ -6374,6 +6611,19 @@ mod tests {
                 .map(|(_, visual)| visual.id)
                 .collect();
             assert_eq!(replaced, vec!["v2".to_string(), "v3".to_string()]);
+        }
+
+        #[test]
+        fn a_result_said_again_replaces_no_second_visual() {
+            let mut t = Transcript::default();
+            for (id, replace) in [("v1", false), ("v2", false), ("v3", true)] {
+                start(&mut t, id, json!({"title": "A", "html": "<p>", "replace": replace}));
+                complete(&mut t, id, "ok", false);
+            }
+            complete(&mut t, "v3", "ok", false);
+            let rows = visuals(&t);
+            let replaced: Vec<bool> = rows.iter().map(|(_, visual)| visual.replaced).collect();
+            assert_eq!(replaced, [false, true, false]);
         }
 
         #[test]

@@ -25,6 +25,17 @@ fn prompts(cockpit: &Cockpit, thread: ThreadKey) -> Vec<(String, Option<String>)
         .collect()
 }
 
+/// The words of the prompts `thread`'s Main transcript shows.
+fn texts(cockpit: &Cockpit, thread: ThreadKey) -> Vec<String> {
+    prompts(cockpit, thread).into_iter().map(|(text, _)| text).collect()
+}
+
+/// The words of the prompts `thread`'s queue shows.
+fn waiting(cockpit: &Cockpit, thread: ThreadKey) -> Vec<String> {
+    let queue = cockpit.thread(thread).unwrap().queue();
+    queue.iter().map(|item| item.text.clone()).collect()
+}
+
 /// Two finished turns, `one` and `two`, on Session `sess-1`.
 fn two_turns(name: &str) -> (Cockpit, Fake, ThreadKey) {
     let (mut cockpit, fake) = cockpit(name);
@@ -103,6 +114,106 @@ fn a_rewind_never_races_a_running_turn() {
     let refused = cockpit.rewind(thread, &first, false, false).now().unwrap_err().to_string();
     assert!(refused.contains("turn is running"), "{refused}");
     assert!(fake.rewinds.borrow().is_empty());
+}
+
+/// The agent takes a while to answer a rewind. A prompt sent meanwhile
+/// waits for the answer: the cut would take it with the turns it drops.
+#[test]
+fn a_prompt_sent_before_a_rewind_is_answered_goes_out_after_it() {
+    use ferrite_engine::providers::{Cut, Rewound};
+    let sends: [fn(&mut Cockpit, ThreadKey); 2] = [
+        |cockpit, thread| drop(cockpit.send(thread, "three".into())),
+        |cockpit, thread| drop(cockpit.queue(thread, "three".into())),
+    ];
+    let answers = [
+        (Cut::InPlace, vec!["one", "three"]),
+        (Cut::Refused("not now".into()), vec!["one", "two", "three"]),
+    ];
+    for send in sends {
+        for (cut, shown) in answers.clone() {
+            let (mut cockpit, fake, thread) = two_turns("rewind-unanswered");
+            let second = prompts(&cockpit, thread)[1].1.clone().unwrap();
+            *fake.answer_later.borrow_mut() = true;
+            cockpit.rewind(thread, &second, false, false).now().unwrap();
+            cockpit.pump();
+            send(&mut cockpit, thread);
+            cockpit.pump();
+            assert_eq!(texts(&cockpit, thread), ["one", "two"], "{cut:?}");
+            assert_eq!(waiting(&cockpit, thread), ["three"], "it waits, in sight");
+
+            let answer = fake.unanswered.borrow_mut().pop().unwrap();
+            answer.send(Ok(Rewound { cut: cut.clone(), files: None })).unwrap();
+            cockpit.pump();
+            cockpit.pump();
+            assert_eq!(texts(&cockpit, thread), shown, "{cut:?}");
+            assert!(waiting(&cockpit, thread).is_empty());
+            live(&fake).send(text("third")).unwrap();
+            cockpit.pump();
+            assert!(cockpit.thread(thread).unwrap().transcript().turn_started().is_some());
+
+            live(&fake).send(ended()).unwrap();
+            cockpit.pump();
+            cockpit.park(thread).now().unwrap();
+            cockpit.revive(thread).now().unwrap();
+            assert_eq!(texts(&cockpit, thread), shown, "read back from the log: {cut:?}");
+        }
+    }
+}
+
+/// `three`, sent while the agent leaves a rewind unanswered, shows in the
+/// queue alone. Once `ends` ends the wait without a cut, it shows as sent
+/// alone, and the agent is handed it once.
+fn a_prompt_goes_out_once_when(name: &str, ends: impl FnOnce(&mut Cockpit, &Fake)) {
+    let (mut cockpit, fake, thread) = two_turns(name);
+    let second = prompts(&cockpit, thread)[1].1.clone().unwrap();
+    *fake.answer_later.borrow_mut() = true;
+    cockpit.rewind(thread, &second, false, false).now().unwrap();
+    cockpit.pump();
+    let _ = cockpit.send(thread, "three".into());
+    for _ in 0..3 {
+        cockpit.pump();
+        assert_eq!(texts(&cockpit, thread), ["one", "two"]);
+        assert_eq!(waiting(&cockpit, thread), ["three"], "it waits, in sight");
+    }
+
+    ends(&mut cockpit, &fake);
+    for _ in 0..3 {
+        cockpit.pump();
+        let shown = [texts(&cockpit, thread), waiting(&cockpit, thread)].concat();
+        assert_eq!(shown, ["one", "two", "three"], "never lost, never twice");
+    }
+    assert_eq!(texts(&cockpit, thread), ["one", "two", "three"]);
+    assert_eq!(
+        cockpit.take_retrieved_prompt(thread).and_then(|ask| ask.now().unwrap()),
+        None,
+        "nor handed back to the Composer too"
+    );
+    let native = fake.native.borrow().iter().map(|(_, text)| text.clone()).collect::<Vec<_>>();
+    let handed = [native, fake.sent.borrow().clone()].concat();
+    assert_eq!(handed.iter().filter(|text| *text == "three").count(), 1, "{handed:?}");
+
+    live(&fake).send(text("third")).unwrap();
+    live(&fake).send(ended()).unwrap();
+    cockpit.pump();
+    cockpit.park(thread).now().unwrap();
+    cockpit.revive(thread).now().unwrap();
+    assert_eq!(texts(&cockpit, thread), ["one", "two", "three"], "read back from the log");
+}
+
+#[test]
+fn a_prompt_held_behind_a_rewind_goes_out_once_when_the_agent_never_answers() {
+    let clock = ferrite_core::clock::ThreadFixture::install(ferrite_core::clock::now());
+    a_prompt_goes_out_once_when("rewind-timeout", |_, _| clock.advance(Duration::from_secs(31)));
+}
+
+#[test]
+fn a_prompt_held_behind_a_rewind_goes_out_once_when_the_agent_dies() {
+    a_prompt_goes_out_once_when("rewind-agent-dies", |cockpit, fake| {
+        live(fake).send(SessionEvent::Closed { reason: "the agent crashed".into() }).unwrap();
+        cockpit.pump();
+        // The answer it owed goes with its process.
+        fake.unanswered.borrow_mut().clear();
+    });
 }
 
 #[test]

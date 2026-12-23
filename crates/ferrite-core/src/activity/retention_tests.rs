@@ -9,7 +9,7 @@
 //! from the live view), and a revival's notice, which is not a record.
 
 use super::*;
-use crate::transcript::{Block, Body};
+use crate::transcript::{Block, Body, ToolState};
 use crate::FileEdit;
 
 /// Deterministic xorshift, so a failing seed replays exactly. It also
@@ -291,6 +291,43 @@ fn trimmed_history_reads_as_a_rebuild_from_the_retained_records() {
     trimmed_histories_read_as_rebuilds(20);
 }
 
+/// Earlier history is said to be gone once a row of it is, and not when the
+/// records that fell away drew none.
+#[test]
+fn records_that_drew_no_row_fall_away_unsaid() {
+    let mut activity = Activity::new(ActivityLimits {
+        content_bytes_per_subject: 300,
+        ..ActivityLimits::default()
+    });
+    let said = |activity: &Activity| {
+        let main = &activity.main;
+        let partial = main.coverage() == TranscriptCoverage::Partial;
+        (partial, main.transcript.earlier_dropped())
+    };
+    let words = |id: &str, event| {
+        let id = Some(id.into());
+        let said = SessionEvent::Activity(ActivityEvent::MainContent { id, event });
+        ActivityInput::Replay(Input::Event(said))
+    };
+    for plan in 0..10 {
+        let label = crate::account::AccountLabel {
+            plan: Some(format!("plan {plan}")),
+            ..Default::default()
+        };
+        let label = SessionEvent::AccountLabel(label);
+        activity.apply(ActivityInput::Replay(Input::Event(label)));
+    }
+    assert!(activity.main.records.len() < 10, "the limit was reached");
+    let snapshot = |text: String| words("first", ExecutionEvent::TextSnapshot { text });
+    activity.apply(words("first", ExecutionEvent::TextDelta { text: "a".into() }));
+    activity.apply(snapshot("b".into()));
+    assert_eq!(said(&activity), (false, false));
+
+    activity.apply(words("second", ExecutionEvent::TextDelta { text: "c".into() }));
+    activity.apply(snapshot("d".repeat(300)));
+    assert_eq!(said(&activity), (true, true));
+}
+
 /// The same property over five times the seeds, for rarer interleavings.
 #[test]
 #[ignore = "soak: the full seed sweep"]
@@ -370,6 +407,282 @@ fn trimmed_histories_read_as_rebuilds(seeds: u64) {
         in_place > rebuilds,
         "trimming should mostly evict in place: {in_place} in place, {rebuilds} rebuilt"
     );
+}
+
+/// A steer joined a turn whose own prompt then fell away. Redrawn from what
+/// is left, it still does not begin a turn, and nor does the next.
+#[test]
+fn a_steer_outlives_the_prompt_of_the_turn_it_joined() {
+    let mut activity = Activity::new(ActivityLimits {
+        content_bytes_per_subject: 300,
+        ..ActivityLimits::default()
+    });
+    let prompt = |text: &str| ActivityInput::Replay(Input::Prompt(text.into()));
+    let words = |event| {
+        let id = Some("words".into());
+        let said = SessionEvent::Activity(ActivityEvent::MainContent { id, event });
+        ActivityInput::Replay(Input::Event(said))
+    };
+    let snapshot = |text: String| words(ExecutionEvent::TextSnapshot { text });
+    let prompts = |activity: &Activity| -> Vec<_> {
+        let blocks = activity.main.transcript.blocks().iter();
+        let prompts = blocks.filter_map(|block| match &block.body {
+            Body::Prompt(text) => Some((text.clone(), block.steer)),
+            _ => None,
+        });
+        prompts.collect()
+    };
+    activity.apply(prompt(&"a".repeat(200)));
+    activity.apply(prompt("and"));
+    let text = "b".repeat(150);
+    activity.apply(words(ExecutionEvent::TextDelta { text }));
+    assert_eq!(prompts(&activity), [("and".into(), true)]);
+    activity.apply(snapshot("c".repeat(150)));
+    assert_eq!(prompts(&activity), [("and".into(), true)]);
+
+    activity.apply(snapshot("d".repeat(299)));
+    assert!(prompts(&activity).is_empty());
+    activity.apply(prompt("!"));
+    assert_eq!(prompts(&activity), [("!".into(), true)]);
+}
+
+/// History content starts no turn, in a rebuild either: the prompt after it
+/// is no steer, and drops the next steps offered before it.
+#[test]
+fn a_rebuild_starts_no_turn_with_history_content() {
+    let key = AgentKey::new(Provider::Claude, "root", "a");
+    let say = |id: &str, event| ActivityEvent::Content {
+        key: key.clone(),
+        id: Some(id.into()),
+        event,
+    };
+    let text = |text: &str| text.to_owned();
+    let mut activity = Activity::default();
+    activity.apply(ActivityInput::Connect { generation: 1 });
+    for event in [
+        ActivityEvent::HistoryContent {
+            key: key.clone(),
+            id: Some("past".into()),
+            event: ExecutionEvent::Text { text: text("before") },
+        },
+        say(
+            "steps",
+            ExecutionEvent::ToolStarted {
+                id: "steps".into(),
+                name: "mcp__ferrite__next_steps".into(),
+                input: serde_json::json!({"next": ["Commit"]}),
+            },
+        ),
+        say("brief", ExecutionEvent::Prompt { text: text("go") }),
+        say("words", ExecutionEvent::TextDelta { text: text("a") }),
+        // Rebuilds.
+        say("words", ExecutionEvent::TextSnapshot { text: text("b") }),
+        say(
+            "end",
+            ExecutionEvent::TurnEnded {
+                outcome: TurnOutcome::Completed,
+                cost_usd: None,
+            },
+        ),
+    ] {
+        let update = activity.apply(ActivityInput::Observe {
+            generation: 1,
+            event: event.clone(),
+            at: Instant::now(),
+        });
+        assert!(!update.rejected, "{event:?}");
+    }
+    let subject = activity.view().subject(&Subject::Subagent(key)).unwrap();
+    let mut blocks = subject.transcript().blocks().iter();
+    assert!(!blocks.any(|block| matches!(block.body, Body::NextSteps(_))));
+}
+
+/// A Subagent is gone in the middle of a turn, and another name joins it. The
+/// next prompt begins a turn, in a rebuild as it did live.
+#[test]
+fn a_rebuild_leaves_joined_names_as_the_join_did() {
+    let [a, b] = ["a", "b"].map(|id| AgentKey::new(Provider::Claude, "root", id));
+    let say = |key: &AgentKey, id: &str, event| ActivityEvent::Content {
+        key: key.clone(),
+        id: Some(id.into()),
+        event,
+    };
+    let text = |text: &str| text.to_owned();
+    let mut activity = Activity::default();
+    activity.apply(ActivityInput::Connect { generation: 1 });
+    let mut rows = |event: ActivityEvent| -> Vec<_> {
+        let update = activity.apply(ActivityInput::Observe {
+            generation: 1,
+            event: event.clone(),
+            at: Instant::now(),
+        });
+        assert!(!update.rejected, "{event:?}");
+        let subject = activity.view().subject(&Subject::Subagent(a.clone())).unwrap();
+        let blocks = subject.transcript().blocks().iter();
+        blocks.map(|block| (block.body.clone(), block.steer)).collect()
+    };
+    rows(say(&a, "of a", ExecutionEvent::TextDelta { text: text("a") }));
+    rows(say(&b, "of b", ExecutionEvent::TextDelta { text: text("b") }));
+    rows(ActivityEvent::Status {
+        key: a.clone(),
+        state: AgentStatus::NotFound,
+    });
+    let steps = ExecutionEvent::ToolStarted {
+        id: "steps".into(),
+        name: "mcp__ferrite__next_steps".into(),
+        input: serde_json::json!({"next": ["Commit"]}),
+    };
+    rows(say(&a, "steps", steps));
+    rows(ActivityEvent::Alias {
+        from: b.clone(),
+        to: a.clone(),
+    });
+    rows(say(&a, "go", ExecutionEvent::Prompt { text: text("go") }));
+    let ended = ExecutionEvent::TurnEnded {
+        outcome: TurnOutcome::Completed,
+        cost_usd: None,
+    };
+    rows(say(&a, "end", ended));
+    let mut live = rows(say(&a, "words", ExecutionEvent::TextDelta { text: text("c") }));
+    let mut rebuilt = rows(say(&a, "words", ExecutionEvent::TextSnapshot { text: text("d") }));
+    // The words themselves are what the snapshot says anew.
+    live.pop();
+    rebuilt.pop();
+    assert_eq!(rebuilt, live);
+    assert!(live.contains(&(Body::Prompt(text("go")), false)));
+}
+
+/// Two names join before either says a thing. It changes nothing of how what
+/// they say later reads beside a third name's.
+#[test]
+fn a_join_of_silent_names_says_nothing_of_a_third() {
+    let [a, b, c] = ["a", "b", "c"].map(|id| AgentKey::new(Provider::Claude, "root", id));
+    let prompt = |key: &AgentKey, text: &str| ActivityEvent::Content {
+        key: key.clone(),
+        id: Some(text.into()),
+        event: ExecutionEvent::Prompt { text: text.into() },
+    };
+    let alias = |from: &AgentKey, to: &AgentKey| ActivityEvent::Alias {
+        from: from.clone(),
+        to: to.clone(),
+    };
+    let steers = |silent: Vec<ActivityEvent>| -> Vec<_> {
+        let mut activity = Activity::default();
+        activity.apply(ActivityInput::Connect { generation: 1 });
+        let said = [prompt(&a, "one")]
+            .into_iter()
+            .chain(silent)
+            .chain([prompt(&b, "two"), alias(&b, &a)]);
+        for event in said {
+            activity.apply(ActivityInput::Observe {
+                generation: 1,
+                event,
+                at: Instant::now(),
+            });
+        }
+        let subject = activity.view().subject(&Subject::Subagent(a.clone())).unwrap();
+        let blocks = subject.transcript().blocks().iter();
+        blocks.map(|block| block.steer).collect()
+    };
+    let joined = vec![introduced(&b), introduced(&c), alias(&c, &b)];
+    assert_eq!(steers(joined), steers(vec![introduced(&b)]));
+}
+
+/// A Subagent that fails, says more and fails again ended two turns. Told
+/// twice of one failure, it ended one.
+#[test]
+fn each_turn_a_subagent_fails_ends_with_a_row_live_replayed_and_rebuilt() {
+    use crate::thread_log::LogRecord;
+    let key = AgentKey::new(Provider::Claude, "root", "a");
+    let say = |id: &str, event| ActivityEvent::Content {
+        key: key.clone(),
+        id: Some(id.into()),
+        event,
+    };
+    let text = |text: &str| text.to_owned();
+    let failed = ActivityEvent::Status {
+        key: key.clone(),
+        state: AgentStatus::Failed,
+    };
+    let (mut live, mut replayed) = (Activity::default(), Activity::default());
+    live.apply(ActivityInput::Connect { generation: 1 });
+    let mut hear = |event: ActivityEvent| {
+        live.apply(ActivityInput::Observe {
+            generation: 1,
+            event: event.clone(),
+            at: Instant::now(),
+        });
+        let line = LogRecord::of(&Input::Event(SessionEvent::Activity(event)), None);
+        replayed.apply(ActivityInput::Replay(line.unwrap().input().unwrap()));
+        [&live, &replayed].map(|activity| -> Vec<_> {
+            let view = activity.view();
+            let subject = view.subject(&Subject::Subagent(key.clone())).unwrap();
+            let blocks = subject.transcript().blocks().iter();
+            blocks
+                .map(|block| matches!(block.body, Body::TurnEnd(_)))
+                .collect()
+        })
+    };
+    hear(say("one", ExecutionEvent::TextDelta { text: text("a") }));
+    hear(failed.clone());
+    assert_eq!(hear(failed.clone()), [[false, true], [false, true]]);
+    hear(say("two", ExecutionEvent::TextDelta { text: text("b") }));
+    let twice = [false, true, false, true];
+    assert_eq!(hear(failed), [twice, twice]);
+    let snapshot = ExecutionEvent::TextSnapshot { text: text("c") };
+    assert_eq!(hear(say("two", snapshot)), [twice, twice], "rebuilt");
+}
+
+/// Two names of one Subagent join, and the prompt that began its turn falls
+/// away. The steer sent under one name is there once, and still a steer.
+#[test]
+fn a_steer_under_one_name_stays_one_once_two_join() {
+    let [a, b] = ["a", "b"].map(|id| AgentKey::new(Provider::Claude, "root", id));
+    let say = |key: &AgentKey, id: &str, event| ActivityEvent::Content {
+        key: key.clone(),
+        id: Some(id.into()),
+        event,
+    };
+    let prompt = |key, text: &str| {
+        let text = text.to_owned();
+        say(key, &text.clone(), ExecutionEvent::Prompt { text })
+    };
+    let text = "b".repeat(150);
+    let words = say(&b, "words", ExecutionEvent::TextDelta { text });
+    let text = "c".repeat(150);
+    let again = say(&b, "words", ExecutionEvent::TextSnapshot { text });
+    for (from, to) in [(&a, &b), (&b, &a)] {
+        let alias = ActivityEvent::Alias {
+            from: from.clone(),
+            to: to.clone(),
+        };
+        let mut activity = Activity::new(ActivityLimits {
+            content_bytes_per_subject: 300,
+            ..ActivityLimits::default()
+        });
+        activity.apply(ActivityInput::Connect { generation: 1 });
+        let mut prompts = |event: &ActivityEvent| -> Vec<_> {
+            let update = activity.apply(ActivityInput::Observe {
+                generation: 1,
+                event: event.clone(),
+                at: Instant::now(),
+            });
+            assert!(!update.rejected, "{event:?}");
+            let subject = activity.view().subject(&Subject::Subagent(a.clone())).unwrap();
+            let blocks = subject.transcript().blocks().iter();
+            let prompts = blocks.filter_map(|block| match &block.body {
+                Body::Prompt(text) => Some((text.len(), block.steer)),
+                _ => None,
+            });
+            prompts.collect()
+        };
+        prompts(&prompt(&a, &"a".repeat(200)));
+        assert_eq!(prompts(&prompt(&a, "and")), [(200, false), (3, true)]);
+        prompts(&words);
+        assert_eq!(prompts(&alias), [(3, true)], "{from:?} is {to:?}");
+        assert_eq!(prompts(&again), [(3, true)], "rebuilt: {from:?} is {to:?}");
+        assert_eq!(prompts(&prompt(&b, "!")), [(3, true), (1, true)]);
+    }
 }
 
 #[test]
@@ -461,4 +774,283 @@ fn a_finished_calls_payload_is_held_as_its_bounded_preview() {
         "the records keep {} bytes",
         state.bytes
     );
+}
+
+/// A rewind keeps rows that calls of the dropped turns landed on, and the
+/// clock those turns set. Any later rebuild must keep them too.
+#[test]
+fn a_rebuild_after_a_rewind_reads_as_before_it() {
+    let mut activity = Activity::default();
+    let mut replay = |input: Input| {
+        activity.apply(ActivityInput::Replay(input));
+        activity.main.transcript.blocks().to_vec()
+    };
+    let prompt = |id: &str| {
+        [
+            Input::Prompt(id.into()),
+            Input::PromptObservation {
+                sent_at: "7:00 pm".into(),
+                prompt_id: Some(id.into()),
+            },
+        ]
+    };
+    let call = |id: &str, name: &str, input: serde_json::Value| {
+        Input::Event(SessionEvent::ToolStarted {
+            id: id.into(),
+            name: name.into(),
+            input,
+        })
+    };
+    let result = |id: &str| {
+        Input::Event(SessionEvent::ToolCompleted {
+            id: id.into(),
+            output: "done".into(),
+            is_error: false,
+            result: ToolResult::Opaque,
+        })
+    };
+    let visual = |id: &str, replace: bool| {
+        let input = serde_json::json!({ "title": "t", "html": "<p>", "replace": replace });
+        call(id, crate::visual::CLAUDE_NAME, input)
+    };
+    let _ = prompt("first").map(&mut replay);
+    replay(call("slow", "Bash", serde_json::json!({ "command": "make" })));
+    replay(visual("chart", false));
+    replay(result("chart"));
+    replay(Input::ClockObservation { at: "7:01 pm".into() });
+    let _ = prompt("second").map(&mut replay);
+    replay(visual("better", true));
+    replay(result("better"));
+    replay(result("slow"));
+    replay(Input::Event(SessionEvent::TurnEnded {
+        outcome: TurnOutcome::Interrupted,
+        cost_usd: None,
+    }));
+    replay(Input::Event(SessionEvent::TextDelta { text: "late".into() }));
+    let rewound = replay(Input::Rewind {
+        prompt: "second".into(),
+        dropped: 1,
+    });
+    let states = |blocks: &[Block]| -> Vec<String> {
+        blocks
+            .iter()
+            .filter_map(|block| match &block.body {
+                Body::Tool(tool) => Some(format!("{:?}", tool.state)),
+                Body::Visual(visual) => Some(format!("replaced: {}", visual.replaced)),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(states(&rewound), ["Ok", "replaced: false"]);
+    let _ = prompt("third").map(&mut replay);
+    let spoken = replay(Input::Event(SessionEvent::Activity(ActivityEvent::MainContent {
+        id: Some("message".into()),
+        event: ExecutionEvent::Text { text: "words".into() },
+    })));
+    let rebuilt = replay(Input::Event(SessionEvent::Activity(ActivityEvent::MainContent {
+        id: None,
+        event: ExecutionEvent::Retract {
+            ids: vec!["message".into()],
+        },
+    })));
+    let read = |blocks: &[Block]| -> Vec<(Body, Option<String>, bool)> {
+        let blocks = blocks.iter();
+        blocks.map(|block| (block.body.clone(), block.at.clone(), block.steer)).collect()
+    };
+    assert_eq!(read(&rebuilt), read(&spoken[..spoken.len() - 1]));
+}
+
+/// What first tells of the agent `key` names: a log's word of one nothing
+/// introduced is not taken for an agent's (`Activity::only_a_call`).
+fn introduced(key: &AgentKey) -> ActivityEvent {
+    ActivityEvent::Discovered(AgentInfo {
+        description: Some("build it".into()),
+        ..AgentInfo::new(key.clone())
+    })
+}
+
+/// A turn that ends under one name of a Subagent, between a call of the
+/// other name and what that call says next.
+#[test]
+fn joined_names_read_the_same_live_replayed_and_rebuilt() {
+    use crate::thread_log::LogRecord;
+    let [a, b] = ["a", "b"].map(|id| AgentKey::new(Provider::Claude, "root", id));
+    let say = |key: &AgentKey, id: Option<&str>, event| ActivityEvent::Content {
+        key: key.clone(),
+        id: id.map(str::to_owned),
+        event,
+    };
+    let started = say(
+        &a,
+        None,
+        ExecutionEvent::ToolStarted {
+            id: "call".into(),
+            name: "Bash".into(),
+            input: serde_json::json!({ "command": "make" }),
+        },
+    );
+    let finished = |is_error, result| {
+        say(
+            &a,
+            None,
+            ExecutionEvent::ToolCompleted {
+                id: "call".into(),
+                output: "done".into(),
+                is_error,
+                result,
+            },
+        )
+    };
+    let known = introduced(&b);
+    let words = say(&a, Some("words"), ExecutionEvent::Text { text: "words".into() });
+    let unsaid = say(&a, None, ExecutionEvent::Retract { ids: vec!["words".into()] });
+    let row = |activity: &Activity| {
+        let subject = activity.view().subject(&Subject::Subagent(a.clone())).unwrap();
+        let tool = subject.transcript().tool("call").unwrap();
+        (tool.state.clone(), tool.background.is_some())
+    };
+    let done = finished(false, ToolResult::Opaque);
+    let failed = finished(true, ToolResult::Opaque);
+    let launched = finished(false, ToolResult::Background { task: "b-1".into() });
+    // A call's own result says how it ended, before the join or after it.
+    // One without a result ended with the turn: stopped, if that was.
+    let (ok, error) = (Some(ToolState::Ok), Some(ToolState::Failed("done".into())));
+    let cases = [
+        (vec![done.clone()], vec![], ok.clone()),
+        (vec![failed.clone()], vec![], error.clone()),
+        (vec![launched.clone()], vec![], None),
+        (vec![launched], vec![done.clone()], ok.clone()),
+        (vec![], vec![], None),
+        (vec![], vec![done], ok),
+        (vec![], vec![failed], error),
+    ];
+    let ends = [
+        (AgentStatus::Interrupted, ToolState::Stopped),
+        (AgentStatus::Idle, ToolState::Unavailable),
+        (AgentStatus::Failed, ToolState::Unavailable),
+    ];
+    for ((before, after, settled), (end, open)) in
+        cases.into_iter().flat_map(|case| ends.clone().map(|end| (case.clone(), end)))
+    {
+        let state = settled.unwrap_or(open);
+        let ended = ActivityEvent::Status { key: b.clone(), state: end };
+        for (from, to) in [(&a, &b), (&b, &a)] {
+            let alias = ActivityEvent::Alias {
+                from: from.clone(),
+                to: to.clone(),
+            };
+            let heard = [known.clone(), started.clone(), ended.clone()]
+                .into_iter()
+                .chain(before.clone())
+                .chain([alias])
+                .chain(after.clone())
+                .chain([words.clone()]);
+            let (mut live, mut replayed) = (Activity::default(), Activity::default());
+            live.apply(ActivityInput::Connect { generation: 1 });
+            for event in heard {
+                live.apply(ActivityInput::Observe {
+                    generation: 1,
+                    event: event.clone(),
+                    at: Instant::now(),
+                });
+                let line = LogRecord::of(&Input::Event(SessionEvent::Activity(event)), None);
+                replayed.apply(ActivityInput::Replay(line.unwrap().input().unwrap()));
+            }
+            let case = format!("{end:?}, {before:?}, then {from:?} is {to:?}, then {after:?}");
+            assert_eq!(row(&live).0, state, "{case}");
+            assert_eq!(row(&live), row(&replayed), "{case}");
+            let shown = row(&replayed);
+            replayed.apply(ActivityInput::ReplayEvent(unsaid.clone()));
+            assert_eq!(row(&replayed), shown, "rebuilt: {case}");
+        }
+    }
+}
+
+/// One name of a Subagent settles while a call of the other prints on. Once
+/// the two join, the call still shows all it printed. It prints on, unless a
+/// turn ended: then it runs no more.
+#[test]
+fn a_join_keeps_what_a_running_call_has_printed() {
+    use crate::thread_log::LogRecord;
+    let [a, b] = ["a", "b"].map(|id| AgentKey::new(Provider::Claude, "root", id));
+    let say = |id: Option<&str>, event| ActivityEvent::Content {
+        key: a.clone(),
+        id: id.map(str::to_owned),
+        event,
+    };
+    let prints = |text: &str| {
+        let id = "call".into();
+        say(None, ExecutionEvent::ToolOutputDelta { id, text: text.into() })
+    };
+    let prompt = |text: &str| say(None, ExecutionEvent::Prompt { text: text.into() });
+    let started = say(
+        None,
+        ExecutionEvent::ToolStarted {
+            id: "call".into(),
+            name: "Bash".into(),
+            input: serde_json::json!({ "command": "make" }),
+        },
+    );
+    let hear = |live: &mut Activity, replayed: &mut Activity, event: ActivityEvent| {
+        live.apply(ActivityInput::Observe {
+            generation: 1,
+            event: event.clone(),
+            at: Instant::now(),
+        });
+        let line = LogRecord::of(&Input::Event(SessionEvent::Activity(event)), None);
+        replayed.apply(ActivityInput::Replay(line.unwrap().input().unwrap()));
+    };
+    let rows = |activity: &Activity| -> Vec<(Body, bool)> {
+        let subject = activity.view().subject(&Subject::Subagent(a.clone())).unwrap();
+        let blocks = subject.transcript().blocks().iter();
+        blocks.map(|block| (block.body.clone(), block.steer)).collect()
+    };
+    let call = |activity: &Activity| {
+        let subject = activity.view().subject(&Subject::Subagent(a.clone())).unwrap();
+        subject.transcript().tool("call").map(|tool| {
+            let output = tool.output.as_ref().map(|output| output.text.clone());
+            (tool.state.clone(), output, tool.result_line.clone())
+        })
+    };
+    let shows = |state, output: &str, line: &str| Some((state, Some(output.into()), Some(line.into())));
+    let settled = [
+        (AgentStatus::NotLoaded, ToolState::Running),
+        (AgentStatus::Unknown, ToolState::Running),
+        (AgentStatus::Idle, ToolState::Unavailable),
+        (AgentStatus::Failed, ToolState::Unavailable),
+        (AgentStatus::Interrupted, ToolState::Stopped),
+    ];
+    for (state, reads) in settled {
+        for (from, to) in [(&a, &b), (&b, &a)] {
+            let case = format!("{state:?}, then {from:?} is {to:?}");
+            let (mut live, mut replayed) = (Activity::default(), Activity::default());
+            live.apply(ActivityInput::Connect { generation: 1 });
+            let mut both = |event| {
+                hear(&mut live, &mut replayed, event);
+                assert_eq!(rows(&live), rows(&replayed), "{case}");
+                (rows(&live), call(&live))
+            };
+            both(introduced(&a));
+            both(introduced(&b));
+            both(prompt("build it"));
+            both(started.clone());
+            both(ActivityEvent::Status { key: b.clone(), state });
+            both(prints("one\ntw"));
+            both(prints("o\nthr"));
+            let before = both(prompt("quickly"));
+            let joined = both(ActivityEvent::Alias { from: from.clone(), to: to.clone() });
+            assert_eq!(joined.1, shows(reads.clone(), "one\ntwo\nthr", "thr"), "{case}");
+            let printed = both(prints("ee"));
+            if reads == ToolState::Running {
+                assert_eq!(joined, before, "{case}");
+                assert_eq!(printed.1, shows(reads.clone(), "one\ntwo\nthree", "three"), "{case}");
+            } else {
+                assert_eq!(printed, joined, "{case}");
+            }
+            both(say(Some("words"), ExecutionEvent::Text { text: "words".into() }));
+            let ids = vec!["words".into()];
+            let rebuilt = both(say(None, ExecutionEvent::Retract { ids }));
+            assert_eq!(rebuilt, printed, "rebuilt: {case}");
+        }
+    }
 }

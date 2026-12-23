@@ -148,6 +148,28 @@ impl BlockNode {
         }
     }
 
+    /// Whether the block's height can change while its text and style do not:
+    /// an image that loads, or something the host draws.
+    pub(super) fn settles_late(&self, node_cx: &NodeContext) -> bool {
+        let mut images = Vec::new();
+        self.collect_image_urls(&mut images);
+        !images.is_empty() || self.is_drawn_by_host(node_cx)
+    }
+
+    fn is_drawn_by_host(&self, node_cx: &NodeContext) -> bool {
+        match self {
+            Self::Custom(_) => true,
+            Self::CodeBlock(_) => node_cx.code_block_view.is_some(),
+            Self::Root { children, .. }
+            | Self::Blockquote { children, .. }
+            | Self::List { children, .. }
+            | Self::ListItem { children, .. } => {
+                children.iter().any(|child| child.is_drawn_by_host(node_cx))
+            }
+            _ => false,
+        }
+    }
+
     /// Combine all children, omitting the empt parent nodes.
     pub(super) fn compact(self) -> BlockNode {
         match self {

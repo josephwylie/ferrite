@@ -2960,6 +2960,10 @@ pub enum Live {
         generation: u64,
     },
     Disconnect,
+    /// The turn that runs in `subject` has its prompt.
+    Prompted {
+        subject: WireSubject,
+    },
     AnswerSubmitted {
         handle: WireHandle,
     },
@@ -3415,6 +3419,9 @@ pub fn outgoing(input: &ActivityInput, duration: Option<Duration>) -> Outgoing {
             generation: *generation,
         }),
         ActivityInput::Disconnect => live(Live::Disconnect),
+        ActivityInput::Prompted(subject) => live(Live::Prompted {
+            subject: subject.into(),
+        }),
         ActivityInput::AnswerSubmitted { handle } => live(Live::AnswerSubmitted {
             handle: handle.into(),
         }),
@@ -3461,6 +3468,7 @@ fn main_outgoing(input: &Input, duration: Option<Duration>) -> Outgoing {
             replayed: false,
         },
         Input::Revived => Live::Revived,
+        Input::Retired | Input::Joined { .. } => return Outgoing::Local,
         Input::Event(SessionEvent::ToolDraft { id, name, input }) => {
             return Outgoing::ToolDraft {
                 id: id.clone(),
@@ -3622,6 +3630,7 @@ pub fn incoming(
                     generation: *generation,
                 },
                 Live::Disconnect => ActivityInput::Disconnect,
+                Live::Prompted { subject } => ActivityInput::Prompted(subject.try_into().ok()?),
                 Live::AnswerSubmitted { handle } => ActivityInput::AnswerSubmitted {
                     handle: handle.into(),
                 },

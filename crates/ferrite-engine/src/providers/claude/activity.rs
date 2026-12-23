@@ -2270,7 +2270,7 @@ mod tests {
                     "output_file":file.to_str().unwrap(),"summary":summary}),
             ]
             .iter()
-            .flat_map(|frame| decoder.decode(&frame.to_string()))
+            .flat_map(|frame| decoder.decode(frame))
             .filter_map(|event| match event {
                 SessionEvent::Activity(ActivityEvent::MainContent {
                     event: ExecutionEvent::ToolCompleted { output, result, .. },
