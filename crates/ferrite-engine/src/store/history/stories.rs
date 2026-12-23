@@ -1,6 +1,8 @@
 //! Threads that live on after they were opened (`lived`), told step by step:
 //! what once went wrong.
 
+use std::time::Duration;
+
 use ferrite_core::activity::{ActivityEvent, AgentKey, AgentStatus, ExecutionEvent};
 use ferrite_core::progress::{Phase, ProgressEvent};
 use ferrite_core::provider::Provider;
@@ -33,6 +35,18 @@ impl Story {
 
     fn input(mut self, input: Input) -> Self {
         let line = LogRecord::of(&input, None).expect("a line of a log");
+        let line = serde_json::to_string(&line).unwrap() + "\n";
+        self.0.push(Step::Line(line));
+        self
+    }
+
+    /// `call` failed, having run for `took`.
+    fn failed(mut self, call: &str, took: Duration) -> Self {
+        let ended = Input::Event(SessionEvent::Activity(ActivityEvent::MainContent {
+            id: None,
+            event: settled(call, true),
+        }));
+        let line = LogRecord::of(&ended, Some(took)).expect("a line of a log");
         let line = serde_json::to_string(&line).unwrap() + "\n";
         self.0.push(Step::Line(line));
         self
@@ -225,6 +239,22 @@ fn a_visual_told_twice_how_it_went_replaces_one() {
         .main(None, settled("third", false))
         .main(None, settled("third", true))
         .turns(1)
+        .then([Step::Open, Step::Connect])
+        .lives();
+}
+
+#[test]
+fn a_failure_after_its_turn_ended_says_how_long_its_call_took() {
+    Story::new()
+        .prompt("ask")
+        .main(None, started("one"))
+        .main(None, started("two"))
+        .activity(ActivityEvent::BackgroundTurnEnded {
+            outcome: TurnOutcome::Interrupted,
+            cost_usd: None,
+        })
+        .failed("one", Duration::from_secs(2))
+        .prompt("ask again")
         .then([Step::Open, Step::Connect])
         .lives();
 }

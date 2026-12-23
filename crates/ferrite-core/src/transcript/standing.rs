@@ -226,6 +226,13 @@ impl Transcript {
         std::mem::take(&mut self.landed)
     }
 
+    /// How long `call` ran is known now, which its row shows.
+    pub(crate) fn timed(&mut self, call: &str) {
+        let of = |block: &&Block| block.body.call().is_some_and(|of| of == call);
+        let row = self.unseen().iter().rfind(of).map(|row| row.id);
+        self.landed.extend(row);
+    }
+
     /// Drop every Block, for a rebuild to draw those still open.
     pub(crate) fn shed(&mut self) {
         self.blocks.clear();

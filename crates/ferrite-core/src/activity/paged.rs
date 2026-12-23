@@ -316,6 +316,7 @@ impl Activity {
         let update = self.replay(input);
         for (subject, call, took) in line.record.durations() {
             if let Some(state) = self.state_mut(&subject) {
+                state.transcript.timed(&call);
                 state.timings.insert(call, ToolTiming::Done(took));
             }
         }
