@@ -2,11 +2,12 @@
 //! Claude keeps of what it read, so what a prompt came to is counted at the
 //! agent and in the log: once in each, whatever the step, once the operator
 //! has sent again what stands in the Composer as unsent. Where the provider
-//! cannot say what its agent read, a prompt it may have comes back too, and
-//! the operator is told so.
+//! cannot say what its agent read, a prompt it may have comes back too. The
+//! operator is told so then, and only then.
 
 use super::*;
 use ferrite_core::prompt_queue::FollowUp;
+use ferrite_core::thread_log::Went;
 use ferrite_core::{QueueEvent, QueuedPrompt};
 
 const PROMPT: &str = "0f8e2c1a-5b7d-4e3f-9a10-2c4b6d8e0f12";
@@ -59,6 +60,19 @@ fn reached(dir: &Path) -> usize {
 /// How many times the prompt is history in the Thread's log.
 fn logged(dir: &Path) -> usize {
     restart::logged(dir, FIRST, TEXT)
+}
+
+/// Whether, by the Thread's log, nobody can say that an agent did not read
+/// the prompt: it was handed to one that keeps no word of what it read, or to
+/// a Claude that had not named its conversation yet.
+fn doubted(dir: &Path) -> bool {
+    let read = Store::open(dir.join("threads")).unwrap().load(FIRST).unwrap();
+    let held = read.held_prompts().into_iter().find(|held| held.id == PROMPT);
+    match held.map(|held| held.went) {
+        Some(Went::To(to)) if to.provider == Provider::Claude => to.session.is_none(),
+        Some(Went::To(to)) => to.provider != Provider::Codex,
+        _ => false,
+    }
 }
 
 /// Whether the agent comes to the prompt before the crash: folds it in,
@@ -202,20 +216,27 @@ fn lives_through(provider: Provider, agent: Agent, then: Then, crash: Crash) {
             std::fs::write(memory(&home(&after)), read).unwrap();
         }
         slow::crash_after(None);
+        let doubted = doubted(&after);
 
         let again = serve_agents(after.clone(), None);
         let mut window = attach(&again.address);
         window.watch(FIRST, None);
         window.until(|window| window.said(FIRST).iter().any(|block| block.contains(EARLIER)));
         let codex = (provider == Provider::Codex).then(|| resumes_codex(&again, &mut window, keeps)).flatten();
+        if !keeps {
+            until_none_queued(&mut window);
+        }
         let back = taken_back(&mut window);
         let had = reached(&after);
-        let had_warning = window.said(FIRST).iter().any(|block| block.contains("may already have it"));
+        let warning = window.said(FIRST).into_iter().find(|block| block.contains("may already have it"));
+        let had_warning = warning.is_some();
         println!("PROMPT {provider:?}, {agent:?}, {then:?}, {crash:?}, step {steps}: told {told}, reached {had}, kept {keeps}, given back {}, warned {had_warning}", back.len());
         assert!(back.iter().all(|text| text == TEXT), "{back:?}");
         assert!(told || had == 0, "step {steps}: it reached the agent, and the window was not told");
         let places = had + back.len() + usize::from(keeps);
         assert!(!told || places >= 1, "step {steps}: told, and lost");
+        let unsure = doubted && !back.is_empty();
+        assert_eq!(had_warning, unsure, "step {steps}: whether an agent may have it is in doubt: {doubted}, and told {warning:?}");
         let twice = places > 1;
         assert!(!twice || !says_what_it_read && had_warning, "step {steps}: the agent has it and the Composer too, or either twice");
         if twice {
@@ -246,6 +267,11 @@ fn lives_through(provider: Provider, agent: Agent, then: Then, crash: Crash) {
             return;
         }
     }
+}
+
+/// Wait until the Server has found out what became of what was queued.
+fn until_none_queued(window: &mut Window) {
+    window.until(|window| window.mirrors.view(FIRST).is_some_and(|view| view.queue().is_empty()));
 }
 
 /// What stands in the Composer as unsent.
@@ -365,6 +391,7 @@ fn two_prompts_keep_their_order_across_a_crash() {
         let mut window = attach(&again.address);
         window.watch(FIRST, None);
         window.until(|window| window.said(FIRST).iter().any(|block| block.contains(EARLIER)));
+        until_none_queued(&mut window);
         let all: Vec<String> = heard.into_iter().chain(taken_back(&mut window)).collect();
         println!("TWO step {steps}: told {told}, {all:?}");
         assert!(all.len() >= told, "step {steps}: told, and lost: {all:?}");
