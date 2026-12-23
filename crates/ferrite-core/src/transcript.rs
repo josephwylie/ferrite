@@ -2348,15 +2348,14 @@ impl Transcript {
                         }
                     }
                 }
-                let id = self.push(Body::TurnEnd(TurnEnd {
-                    outcome: TurnOutcome::Completed,
-                    elapsed_ms: Some(elapsed_ms),
-                    completed_at: Some(completed_at),
-                    input_tokens,
-                    output_tokens,
-                }));
                 Update {
-                    dirty: vec![id],
+                    dirty: self.end_row(TurnEnd {
+                        outcome: TurnOutcome::Completed,
+                        elapsed_ms: Some(elapsed_ms),
+                        completed_at: Some(completed_at),
+                        input_tokens,
+                        output_tokens,
+                    }),
                     ..Update::default()
                 }
             }
@@ -2798,13 +2797,13 @@ impl Transcript {
                     self.latest_reasoning_part = None;
                     self.turn_outcome = Some(TurnOutcome::Interrupted);
                     dirty.extend(self.place_next_steps());
-                    dirty.push(self.push(Body::TurnEnd(TurnEnd {
+                    dirty.extend(self.end_row(TurnEnd {
                         outcome: TurnOutcome::Interrupted,
                         elapsed_ms: None,
                         completed_at: None,
                         input_tokens: None,
                         output_tokens: None,
-                    })));
+                    }));
                 }
                 Update {
                     dirty,
@@ -3179,13 +3178,13 @@ impl Transcript {
                 // dollar value appears anywhere (#22 operator amendment); a
                 // completed turn ends without a row.
                 if !completed {
-                    dirty.push(self.push(Body::TurnEnd(TurnEnd {
+                    dirty.extend(self.end_row(TurnEnd {
                         outcome: outcome.clone(),
                         elapsed_ms: None,
                         completed_at: None,
                         input_tokens: None,
                         output_tokens: None,
-                    })));
+                    }));
                 }
                 self.turn_outcome = Some(outcome);
                 Update {
@@ -3292,13 +3291,13 @@ impl Transcript {
                     let outcome = TurnOutcome::Error(TurnEnd::UNFINISHED.into());
                     self.turn_outcome = Some(outcome.clone());
                     dirty.extend(self.place_next_steps());
-                    dirty.push(self.push(Body::TurnEnd(TurnEnd {
+                    dirty.extend(self.end_row(TurnEnd {
                         outcome,
                         elapsed_ms: None,
                         completed_at: None,
                         input_tokens: None,
                         output_tokens: None,
-                    })));
+                    }));
                 }
                 self.status = Status::Closed;
                 dirty.push(self.push(Body::Notice(reason)));
@@ -3688,7 +3687,6 @@ impl Transcript {
         dirty
     }
 
-    /// Append a Block that no further text can join.
     /// Whether a compaction runs.
     fn compacting(&self) -> bool {
         self.blocks
@@ -3732,12 +3730,15 @@ impl Transcript {
         }))
     }
 
+    /// The row a turn leaves as it ends, and the rows that settle with it.
+    fn end_row(&mut self, end: TurnEnd) -> Vec<BlockId> {
+        let settled = self.settle_compaction();
+        let row = self.push(Body::TurnEnd(end));
+        settled.into_iter().chain([row]).collect()
+    }
+
+    /// Append a Block that no further text can join.
     fn push(&mut self, body: Body) -> BlockId {
-        if matches!(body, Body::TurnEnd(_)) {
-            let settled = self.settle_compaction();
-            let held = settled.filter(|id| self.hides(*id));
-            self.landed.extend(held);
-        }
         self.thinking_open = false;
         let id = self.mint();
         let at = (!matches!(body, Body::Prompt(_)))

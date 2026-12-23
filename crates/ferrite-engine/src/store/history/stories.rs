@@ -281,6 +281,22 @@ fn a_prompt_after_a_question_was_withdrawn_joins_the_turn_that_runs() {
 }
 
 #[test]
+fn a_compaction_that_its_turns_end_settles_is_drawn_settled() {
+    Story::new()
+        .prompt("ask")
+        .then([Step::Open, Step::Connect])
+        .main(None, phase(Phase::Compacting))
+        .input(Input::CompletionObservation {
+            elapsed_ms: 1,
+            completed_at: "7:31 pm".into(),
+            input_tokens: None,
+            output_tokens: None,
+            account: None,
+        })
+        .lives();
+}
+
+#[test]
 fn a_refused_permission_mode_is_said_once_and_kept() {
     let refused = || {
         Step::Hear(Input::Event(SessionEvent::ControlRefused {

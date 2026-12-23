@@ -66,20 +66,23 @@ impl World {
     }
 
     fn event(&mut self, event: SessionEvent) {
-        let took = (matches!(
-            event,
-            SessionEvent::ToolCompleted { .. }
-                | SessionEvent::Activity(
-                    ActivityEvent::Content {
-                        event: ExecutionEvent::ToolCompleted { .. },
-                        ..
-                    } | ActivityEvent::MainContent {
-                        event: ExecutionEvent::ToolCompleted { .. },
-                        ..
-                    }
-                )
-        ))
-        .then(|| std::time::Duration::from_millis(self.rng.below(5000)));
+        let result = match &event {
+            SessionEvent::ToolCompleted { result, .. }
+            | SessionEvent::Activity(
+                ActivityEvent::Content {
+                    event: ExecutionEvent::ToolCompleted { result, .. },
+                    ..
+                }
+                | ActivityEvent::MainContent {
+                    event: ExecutionEvent::ToolCompleted { result, .. },
+                    ..
+                },
+            ) => Some(result),
+            _ => None,
+        };
+        // A call that goes on in the background has no time yet.
+        let ended = result.filter(|result| !matches!(result, ToolResult::Background { .. }));
+        let took = ended.map(|_| std::time::Duration::from_millis(self.rng.below(5000)));
         self.writer.record_event(&event, took).unwrap();
     }
 
