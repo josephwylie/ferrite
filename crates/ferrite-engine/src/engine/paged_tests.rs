@@ -142,7 +142,8 @@ fn a_hand_off_reads_whole_only_what_it_holds() {
         let read = engine.log_bytes_read() - before;
         assert_eq!(read > 600_000, held, "{read} bytes of the log were read");
         assert_eq!(engine.threads[&thread].prompt_history.entries().len(), 2);
-        assert!(asked(&mut engine, thread) > 600_000, "no index is kept");
+        let first = asked(&mut engine, thread);
+        assert!(first > asked(&mut engine, thread), "no index is kept");
         engine.set_watched([thread].into());
     }
 }
