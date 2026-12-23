@@ -628,9 +628,9 @@ fn hold_tools(view: &Entity<CockpitView>, thread: ThreadKey, cx: &mut gpui::Visu
         let file = view.thread_path(thread, cx).unwrap().join("src/lib.rs");
         view.open_in_files(thread, file, None, true, cx);
         view.upsert_surface(thread, SurfaceId::Changes, cx);
-        view.ensure_diff(ferrite_tools::changes::Diff::PullRequest(ferrite_core::pull_request::PrTarget::thread(thread, 1)), cx);
         view.ensure_browser(thread, cx);
         view.fixture_pr_snapshot(thread, super::pr::snapshot(ferrite_core::protocol::WirePrState::Open), cx);
+        view.ensure_diff(ferrite_tools::changes::Diff::PullRequest(ferrite_core::pull_request::PrTarget::thread(thread, 48)), cx);
         view.background.update(cx, |background, cx| background.turn(thread, "call-1".into(), cx));
     });
     tick(cx);

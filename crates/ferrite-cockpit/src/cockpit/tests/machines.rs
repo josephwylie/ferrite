@@ -2682,6 +2682,7 @@ fn a_review_of_a_machines_thread_reads_its_checkout_there(cx: &mut TestAppContex
             .output()
             .expect("git");
         assert!(out.status.success(), "git {args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap()
     };
     git(&["branch", "-M", "main"]);
     git(&["checkout", "-q", "-b", "dev"]);
@@ -2754,13 +2755,14 @@ fn a_review_of_a_machines_thread_reads_its_checkout_there(cx: &mut TestAppContex
     cx.simulate_input("keep it");
     cx.simulate_keystrokes("enter");
     tick(cx);
+    let commit = ferrite_reviewr::git::abbreviate_oid(&git(&["rev-parse", "HEAD"]));
     assert_eq!(
         comments(cx),
         [
             ("notes.md:1".into(), "why notes?".into()),
-            ("nav.rs:1".into(), "keep it".into()),
+            (format!("nav.rs:1 (as of commit {commit})"), "keep it".into()),
         ],
-        "a commit's lines take comments as the uncommitted work's do"
+        "a commit's lines take comments too, and say whose lines they are"
     );
 }
 

@@ -1,5 +1,6 @@
 use super::*;
 use ferrite_core::protocol::WireReviewState;
+use ferrite_reviewr::ferrite::FileSides;
 use ferrite_reviewr::model::ChangeKind;
 use gpui::TestAppContext;
 
@@ -17,6 +18,10 @@ fn sides(path: &str, old: &str, new: &str) -> FileSides {
         },
         sides: Ok((old.into(), new.into())),
     }
+}
+
+fn built(files: Vec<FileSides>) -> Vec<DiffFile> {
+    files.into_iter().map(|sides| DiffFile::of(sides, false)).collect()
 }
 
 fn files() -> Vec<FileSides> {
@@ -48,11 +53,16 @@ fn open(
     let mut cx = gpui::VisualTestContext::from_window(*window, cx);
     let review = window.update(&mut cx, |host, _, _| host.0.clone()).unwrap();
     review.update_in(&mut cx, |review, window, cx| {
-        review.show(Scope::Uncommitted, files, cx);
+        review.show(Scope::Uncommitted, built(files), cx);
         window.focus(&review.focus, cx);
     });
     cx.run_until_parked();
     (review, cx)
+}
+
+/// The prompt the comments wait in.
+fn composer<'a>(review: &'a ReviewView, cx: &'a gpui::App) -> &'a Composer {
+    review.rows.read(cx).composer().expect("the Pane's").read(cx)
 }
 
 /// The production key table, built as the app builds it. The actions
@@ -92,18 +102,17 @@ fn bind_production_keys(cx: &mut gpui::App) {
 fn a_comment_from_the_keys_rides_the_next_prompt(cx: &mut TestAppContext) {
     let (review, mut cx) = open(files(), cx);
     let cx = &mut cx;
-    review.read_with(cx, |review, _| {
-        assert_eq!(review.selection, None, "nothing picked until asked");
-        assert_eq!(review.lines[0], Line::File(0), "the file's row first");
-        assert_eq!(review.lines.len(), 4, "the first file open");
+    review.read_with(cx, |review, cx| {
+        let rows = review.rows.read(cx);
+        assert_eq!(rows.picked_lines(), None, "nothing picked until asked");
+        assert_eq!(rows.line_count(), 4, "the first file open");
     });
     cx.simulate_keystrokes("down down shift-down c");
     cx.simulate_input("why two?");
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     review.read_with(cx, |review, cx| {
-        assert!(review.editor.is_none(), "the field closes on ⏎");
-        let composer = review.composer.read(cx);
+        let composer = composer(review, cx);
         assert_eq!(composer.attachment_count(), 1);
         let comment = composer.review_comments().get(0).expect("one comment");
         assert_eq!(comment.location(), "src/a.rs:1-2");
@@ -112,7 +121,7 @@ fn a_comment_from_the_keys_rides_the_next_prompt(cx: &mut TestAppContext) {
         assert_eq!(composer.prompt(), "src/a.rs:1-2\n+let a = 2;\n a\nwhy two?");
     });
     assert!(
-        cx.debug_bounds("review-comment").is_some(),
+        cx.debug_bounds("diff-comment").is_some(),
         "the comment hangs under its lines"
     );
     // A twin by the mouse: the card's add saves it too, and ⌫ takes back
@@ -120,20 +129,20 @@ fn a_comment_from_the_keys_rides_the_next_prompt(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("c");
     cx.simulate_input("why two?");
     let add = cx
-        .debug_bounds("review-comment-save")
+        .debug_bounds("diff-comment-save")
         .expect("the card's add");
     cx.simulate_click(add.center(), gpui::Modifiers::none());
     cx.run_until_parked();
     let count = |cx: &mut gpui::VisualTestContext| {
         review.read_with(cx, |review, cx| {
-            review.composer.read(cx).review_comments().len()
+            composer(review, cx).review_comments().len()
         })
     };
     assert_eq!(count(cx), 2);
     cx.simulate_keystrokes("backspace");
     assert_eq!(count(cx), 1);
     let remove = cx
-        .debug_bounds("review-uncomment")
+        .debug_bounds("diff-uncomment")
         .expect("the card's close");
     cx.simulate_click(remove.center(), gpui::Modifiers::none());
     cx.run_until_parked();
@@ -143,71 +152,6 @@ fn a_comment_from_the_keys_rides_the_next_prompt(cx: &mut TestAppContext) {
         assert_eq!(review.scope(), Scope::Branch, "⇥ steps the scope");
         assert!(review.diff.is_none(), "until the cockpit reads it");
     });
-}
-
-/// A file's row opens and folds it; a press dragged over the rows
-/// stretches the pick, held inside the file it began in; a press alone
-/// picks one row again.
-#[gpui::test]
-fn a_drag_stretches_the_pick_within_its_file(cx: &mut TestAppContext) {
-    let mut two = files();
-    two.push(sides("src/b.rs", "let b = 1;\nb\n", "let b = 2;\nb\n"));
-    let (review, mut cx) = open(two, cx);
-    let cx = &mut cx;
-    let line =
-        |cx: &mut gpui::VisualTestContext, selector| cx.debug_bounds(selector).expect("drawn");
-    let none = gpui::Modifiers::none();
-    let lines = |cx: &mut gpui::VisualTestContext| review.read_with(cx, |r, _| r.lines.len());
-    assert_eq!(lines(cx), 5, "the second file folded");
-    let second = line(cx, "review-line-4").center();
-    cx.simulate_click(second, none);
-    assert_eq!(lines(cx), 8, "a press opens it");
-    let (from, over) = (
-        line(cx, "review-line-1").center(),
-        line(cx, "review-line-2").center(),
-    );
-    let past = line(cx, "review-line-5").center();
-    cx.simulate_mouse_down(from, MouseButton::Left, none);
-    cx.simulate_mouse_move(over, MouseButton::Left, none);
-    let picked = |cx: &mut gpui::VisualTestContext| review.read_with(cx, |r, _| r.selection);
-    assert_eq!(picked(cx), Some(Selection { anchor: 1, head: 2 }));
-    cx.simulate_mouse_move(past, MouseButton::Left, none);
-    cx.simulate_mouse_up(past, MouseButton::Left, none);
-    cx.run_until_parked();
-    assert_eq!(
-        picked(cx),
-        Some(Selection { anchor: 1, head: 3 }),
-        "held at the file's last row"
-    );
-    let comment = cx.debug_bounds("review-add-comment").expect("shown");
-    assert!(line(cx, "review-line-3").contains(&comment.center()));
-    cx.simulate_click(over, none);
-    assert_eq!(picked(cx), Some(Selection::at(2)), "a press picks one row");
-}
-
-/// A long unchanged run folds; ⏎ on the fold opens it in place.
-#[gpui::test]
-fn a_fold_opens_in_place(cx: &mut TestAppContext) {
-    let old: String = (1..=20).map(|n| format!("line {n}\n")).collect();
-    let new = old.replace("line 20\n", "line twenty\n");
-    let (review, mut cx) = open(vec![sides("notes.txt", &old, &new)], cx);
-    let cx = &mut cx;
-    let rows = |cx: &mut gpui::VisualTestContext| review.read_with(cx, |r, _| r.lines.len());
-    let folded = rows(cx);
-    assert!(folded < 22, "the unchanged head folds: {folded} lines");
-    cx.simulate_keystrokes("down");
-    assert_eq!(
-        review.read_with(cx, |r, _| r.selection),
-        Some(Selection::at(2)),
-        "the first ↓ picks the first line, past the fold"
-    );
-    cx.simulate_keystrokes("up enter");
-    cx.run_until_parked();
-    assert_eq!(
-        rows(cx),
-        22,
-        "the file's row and every line, the change two"
-    );
 }
 
 /// `/` opens the search; its results open a file whole, whose lines
@@ -244,14 +188,14 @@ fn a_found_file_opens_whole_and_takes_comments(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     review.read_with(cx, |review, cx| {
-        let comment = review.composer.read(cx).review_comments().get(0).cloned();
+        let comment = composer(review, cx).review_comments().get(0).cloned();
         let comment = comment.expect("a file comment");
         assert_eq!(comment.location(), "README.md:2");
         assert!(!comment.diff_anchored);
     });
     cx.simulate_keystrokes("m");
     cx.run_until_parked();
-    assert!(cx.debug_bounds("review-markdown-0").is_some(), "rendered");
+    assert!(cx.debug_bounds("diff-markdown-0").is_some(), "rendered");
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     assert!(review.read_with(cx, |r, _| r.file_open().is_none()), "back");
@@ -359,24 +303,6 @@ fn an_empty_approval_shows_its_verdict_in_the_slot(cx: &mut TestAppContext) {
         pr_comment_head(&approval),
         "cy \u{b7} review \u{b7} approved"
     );
-}
-
-/// ⌘F finds in the rows and steps between occurrences.
-#[gpui::test]
-fn find_steps_through_the_rows(cx: &mut TestAppContext) {
-    let (review, mut cx) = open(files(), cx);
-    let cx = &mut cx;
-    cx.simulate_keystrokes("cmd-f");
-    cx.simulate_input("let");
-    cx.run_until_parked();
-    let count = |cx: &mut gpui::VisualTestContext| {
-        review.read_with(cx, |r, _| r.find.as_ref().and_then(|find| find.count()))
-    };
-    assert_eq!(count(cx), Some("1 of 2".into()));
-    cx.simulate_keystrokes("enter");
-    assert_eq!(count(cx), Some("2 of 2".into()));
-    cx.simulate_keystrokes("escape");
-    assert!(review.read_with(cx, |r, _| r.find.is_none()));
 }
 
 /// In the commits scope ⇧↓ stretches the pick to a run of commits and
@@ -542,25 +468,6 @@ fn the_base_picker_picks_a_branch_or_a_typed_revision(cx: &mut TestAppContext) {
     assert_eq!(*picked.borrow(), ["feature/x", "v1.2.0"]);
 }
 
-/// The gutter holds four digits, as the prototype's `  42 -`; a file
-/// past them widens it for every file shown, so the numbers line up; a
-/// fold counts the lines it hides.
-#[gpui::test]
-fn long_files_widen_the_gutter(cx: &mut TestAppContext) {
-    let (review, mut cx) = open(files(), cx);
-    let cx = &mut cx;
-    let digits = |cx: &mut gpui::VisualTestContext| review.read_with(cx, |r, _| r.gutter);
-    assert_eq!(digits(cx), GUTTER_DIGITS);
-    let old: String = (1..=10_004).map(|n| format!("line {n}\n")).collect();
-    let new = old.replace("line 1\n", "line one\n");
-    review.update(cx, |review, cx| {
-        let mut two = files();
-        two.push(sides("notes.txt", &old, &new));
-        review.show(Scope::Uncommitted, two, cx)
-    });
-    assert_eq!(digits(cx), 5, "five digits, the folded tail counted");
-}
-
 /// In a narrow slot the scopes give way, and the diff's `+N −N` and the
 /// close stay whole inside the head.
 #[gpui::test]
@@ -581,30 +488,10 @@ fn a_narrow_head_keeps_the_stat_in_view(cx: &mut TestAppContext) {
     }
 }
 
-/// A line's indent becomes padding, and its highlights follow its
-/// code; a run over the indent alone goes.
-#[test]
-fn a_line_hangs_at_its_indent() {
-    let style = HighlightStyle::default();
-    let (cells, code, runs) = hang(
-        "\t  let x = 1;",
-        vec![(0..2, style), (3..6, style), (1..9, style)],
-    );
-    assert_eq!(cells, 6);
-    assert_eq!(code, "let x = 1;");
-    let ranges: Vec<_> = runs.into_iter().map(|(range, _)| range).collect();
-    assert_eq!(ranges, vec![0..3, 0..6]);
-}
-
 /// Notes speak in sentences: reviewr's lower-case notices take a
 /// capital, and its states that are no fault read plainly.
 #[gpui::test]
 fn notes_read_in_sentence_case(cx: &mut TestAppContext) {
-    assert_eq!(
-        sentence("binary file \u{b7} no line comments"),
-        "Binary file \u{b7} no line comments"
-    );
-    assert_eq!(sentence(""), "");
     let (review, mut cx) = open(files(), cx);
     let cx = &mut cx;
     review.read_with(cx, |review, _| {

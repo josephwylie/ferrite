@@ -161,16 +161,9 @@ impl CockpitView {
         self.send_again(index, thread, prompt, cx);
     }
 
-    /// The branch `thread`'s checkout is on: as git last said, else as the
-    /// Thread was bound.
+    /// The branch `thread`'s checkout is on, as last read.
     pub(in crate::cockpit) fn thread_branch(&self, thread: ferrite_core::ThreadKey) -> Option<SharedString> {
-        let facts = self.facts.get(thread)?;
-        facts
-            .status
-            .as_ref()
-            .and_then(|status| status.branch.clone())
-            .map(SharedString::from)
-            .or_else(|| facts.branch.clone())
+        self.facts.get(thread)?.branch.clone()
     }
 }
 

@@ -26,6 +26,7 @@
 //! the pull request, every file or a base comes back here to be read.
 
 use super::*;
+use ferrite_pane::diff::DiffFile;
 use ferrite_review::{
     BasePicked, BasesAsked, CloseAsked, CommitPicked, FileOpened, FilesAsked, MenuAsked, PrAsked,
     ReviewView, ScopePicked, Searched,
@@ -261,10 +262,11 @@ impl CockpitView {
             Scope::LastTurn => Read::LastTurn,
         };
         let files = self.cockpit.update(cx, |cockpit, _| cockpit.review_diff(thread.machine(), &workspace, read));
-        land(
+        land_built(
             review,
             files,
             cx,
+            built,
             move |review| review.scope() == scope,
             move |review, files, cx| review.show(scope, files, cx),
             ReviewView::fail,
@@ -285,10 +287,11 @@ impl CockpitView {
         let files = self
             .cockpit
             .update(cx, |cockpit, _| cockpit.review_diff(thread.machine(), &workspace, Read::Commits(pick.clone())));
-        land(
+        land_built(
             review,
             files,
             cx,
+            built,
             move |review| review.commit() == Some(&pick),
             |review, files, cx| review.show(Scope::Commits, files, cx),
             ReviewView::fail,
@@ -595,7 +598,7 @@ impl CockpitView {
 
 /// Hand a review's read to `show` once it lands — or say why it could
 /// not be read — unless `current` says the review moved on meanwhile.
-fn land<T: 'static>(
+fn land<T: Send + 'static>(
     review: Entity<ReviewView>,
     answer: std::io::Result<std::sync::mpsc::Receiver<std::io::Result<T>>>,
     cx: &mut Context<CockpitView>,
@@ -603,9 +606,29 @@ fn land<T: 'static>(
     show: impl FnOnce(&mut ReviewView, T, &mut Context<ReviewView>) + 'static,
     fail: impl FnOnce(&mut ReviewView, String, &mut Context<ReviewView>) + 'static,
 ) {
+    land_built(review, answer, cx, |read| read, current, show, fail);
+}
+
+/// The files read, ready to draw.
+fn built(files: Vec<ferrite_reviewr::ferrite::FileSides>) -> Vec<DiffFile> {
+    files.into_iter().map(|sides| DiffFile::of(sides, false)).collect()
+}
+
+/// `land`, what was read `build` off the UI thread into what is shown.
+#[allow(clippy::too_many_arguments)]
+fn land_built<T: Send + 'static, U: Send + 'static>(
+    review: Entity<ReviewView>,
+    answer: std::io::Result<std::sync::mpsc::Receiver<std::io::Result<T>>>,
+    cx: &mut Context<CockpitView>,
+    build: impl FnOnce(T) -> U + Send + 'static,
+    current: impl Fn(&ReviewView) -> bool + 'static,
+    show: impl FnOnce(&mut ReviewView, U, &mut Context<ReviewView>) + 'static,
+    fail: impl FnOnce(&mut ReviewView, String, &mut Context<ReviewView>) + 'static,
+) {
     let review = review.downgrade();
     cx.spawn(async move |_, cx| {
         let read = ferrite_ui::answer::answered(answer, cx).await;
+        let read = cx.background_executor().spawn(async move { read.map(build) }).await;
         review
             .update(cx, |review, cx| {
                 if !current(review) {

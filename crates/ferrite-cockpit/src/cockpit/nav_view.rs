@@ -809,7 +809,7 @@ impl CockpitView {
             status,
             project: facts.and_then(|facts| facts.project_label.clone()),
             selected: false,
-            branch: facts.and_then(Self::checkout_branch),
+            branch: facts.and_then(|facts| facts.branch.clone()),
             worktree: facts.and_then(|facts| facts.worktree.clone()),
             pr: self.facts.pr(key).map(nav::NavPr::of),
             provider: open
@@ -823,16 +823,6 @@ impl CockpitView {
             elsewhere: self.elsewhere_row(key, cx),
         };
         row
-    }
-
-    /// The branch a checkout is on: the live status's, else the cached one.
-    pub(super) fn checkout_branch(facts: &crate::facts::ThreadFacts) -> Option<SharedString> {
-        facts
-            .status
-            .as_ref()
-            .and_then(|status| status.branch.clone())
-            .map(SharedString::from)
-            .or_else(|| facts.branch.clone())
     }
 
     /// When a Thread was last used, for `sort: recent`. A Thread with no
@@ -917,13 +907,13 @@ impl CockpitView {
         }
     }
 
-    /// Refresh checkout labels and their branch status without ever waiting
-    /// for Git — or `gh` — in GPUI's pump. The same trip asks git which
-    /// worktrees each Thread's repo has, and hands the answer to the core:
-    /// that is how a binding follows the agent into a worktree it made
-    /// (`workspace::follow`), and the labels re-read on the very next pass.
-    /// Git runs only for a Thread whose checkouts' files moved since its
-    /// labels were read (`checkouts_stamp`): an idle window starts none.
+    /// Refresh the open Threads' branch labels, and the Changes row of a
+    /// Details card that shows, without ever waiting for Git in GPUI's
+    /// pump. The same trip asks which worktrees each Thread's repo has, and
+    /// hands the answer to the core: that is how a binding follows the
+    /// agent into a worktree it made (`workspace::follow`), and the labels
+    /// re-read on the very next pass. Git runs only for what moved
+    /// (`branch_reads`): an idle window starts none.
     /// None of it for another machine: no git here can read its checkouts,
     /// and its Server sends each Thread's branch in its digest.
     pub(crate) fn refresh_branches(&mut self, cx: &mut Context<Self>) {
@@ -942,6 +932,11 @@ impl CockpitView {
         // Before anything is read: a creation that finishes from here on
         // is judged by the next pass, not by this one.
         let taken_at = std::time::Instant::now();
+        let shows_work = self
+            .prefs
+            .settings
+            .context_card_preferences
+            .visible(ferrite_core::settings::ContextCardItem::Changes);
         // A worktree a Main just made is named only by a listing taken
         // after it finished, whatever the files said before.
         let listing_wanted = self.cockpit.read(cx).wants_worktree_listing();
@@ -958,36 +953,11 @@ impl CockpitView {
                     open.session_project_root(),
                     open.workspace(),
                 )?;
-                let project = open
-                    .project_id()
-                    .and_then(|project| {
-                        self.cockpit
-                            .read(cx)
-                            .registry(thread.machine())
-                            .reading()
-                            .project(project)
-                    });
-                let directories = project
-                    .map(|project| {
-                        project
-                            .directories()
-                            .enumerate()
-                            .map(|(index, directory)| {
-                                let checkout = if index == 0 { cwd } else { directory };
-                                let label = directory
-                                    .file_name()
-                                    .map(|name| name.to_string_lossy().into_owned())
-                                    .unwrap_or_else(|| directory.display().to_string());
-                                (SharedString::from(label), checkout.to_path_buf())
-                            })
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default();
                 Some(branch_reads::Target {
                     thread,
                     cwd: cwd.to_path_buf(),
-                    directories,
                     repo,
+                    work_shown: shows_work && self.details_shown(thread, cx),
                 })
             })
             .collect();
@@ -998,19 +968,9 @@ impl CockpitView {
             let mut said = cx.background_executor().spawn(async move { read.run() }).await;
             this.update(cx, |view, cx| {
                 view.branch_reads.landed(&mut said);
-                let branch_reads::Said { branches, listings, .. } = said;
-                let labels = view.facts.set_branches(
-                    branches
-                        .iter()
-                        .map(|(thread, _, status, _)| (*thread, status.clone()))
-                        .collect(),
-                );
-                let roots = view.facts.set_project_branches(
-                    branches
-                        .into_iter()
-                        .map(|(thread, _, _, project_branches)| (thread, project_branches))
-                        .collect(),
-                );
+                let branch_reads::Said { branches, work, listings, .. } = said;
+                let mut relabelled = view.facts.set_branches(branches);
+                relabelled.extend(view.facts.set_work(work));
                 let mut moved = false;
                 for (thread, listing) in listings {
                     if view.cockpit.update(cx, |cockpit, _| cockpit.worktrees_listed(thread, listing, taken_at)) {
@@ -1024,9 +984,9 @@ impl CockpitView {
                 // row. A binding that moved, everything.
                 if moved {
                     cx.notify();
-                } else if !labels.is_empty() || !roots.is_empty() {
-                    for thread in labels.iter().chain(&roots) {
-                        view.notify_thread_pane(*thread, cx);
+                } else if !relabelled.is_empty() {
+                    for thread in relabelled {
+                        view.notify_thread_pane(thread, cx);
                     }
                     view.notify_part(parts::Part::Nav, cx);
                     view.notify_frame(cx);

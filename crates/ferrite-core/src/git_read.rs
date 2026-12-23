@@ -1,19 +1,21 @@
 //! A checkout as git reads it, for a window and a Server alike: its
-//! branch, its drift and work against its base, the repo's default
-//! branch, branches and worktrees, and the stamp that says whether any
-//! of it moved. Each read runs the operator's own `git` without its
-//! optional locks, never on a UI thread. Making and removing worktrees
-//! is the Server's (`workspace`).
+//! branch, its work against its base, the repo's default branch, branches
+//! and worktrees, and whether that work may have moved (`CheckoutWatch`).
+//! What a small file answers is read from it (`files`); the rest runs the
+//! operator's own `git` without its optional locks. Never on a UI thread.
+//! Making and removing worktrees is the Server's (`workspace`).
 
-use crate::checkout::{BranchDiff, BranchStatus, DiffBase, ListedWorktree, RepoListing};
+use crate::checkout::{BranchDiff, DiffBase, ListedWorktree, RepoListing};
 use crate::spawn::NoConsoleWindow;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-mod stamp;
+mod files;
+mod watch;
 
-pub use stamp::{checkout_stamp, head_of};
+pub use files::{head_of, worktree_names};
+pub use watch::CheckoutWatch;
 
 /// A git operation failed, or could not be run at all.
 #[derive(Debug)]
@@ -39,22 +41,28 @@ impl std::error::Error for GitError {}
 /// The checkout the tree at `cwd` is on (#29's display-only header): the
 /// branch by name, or the short commit id for a detached HEAD. `None` where
 /// `cwd` is not a git checkout at all — a header has nothing honest to say
-/// there. Callers cache the answer on a stated cadence; nothing renders
-/// through this per frame.
+/// there. A branch costs one small file read; git runs only where `HEAD`'s
+/// file cannot name one.
 pub fn checkout_branch(cwd: &Path) -> Option<String> {
-    if stamp::outside_any_repository(cwd) {
+    if files::outside_any_repository(cwd) {
         return None;
     }
-    let branch = git(cwd, &["branch", "--show-current"]).ok()?;
-    let branch = branch.trim();
-    if !branch.is_empty() {
-        return Some(branch.to_string());
-    }
-    // Detached HEAD: `--show-current` answers nothing; the short commit id
-    // is the honest name of what is checked out.
-    let head = git(cwd, &["rev-parse", "--short", "HEAD"]).ok()?;
-    let head = head.trim();
-    (!head.is_empty()).then(|| head.to_string())
+    current_branch(cwd).or_else(|| {
+        // Detached HEAD: the short commit id is the honest name of what is
+        // checked out.
+        let head = git(cwd, &["rev-parse", "--short", "HEAD"]).ok()?;
+        let head = head.trim();
+        (!head.is_empty()).then(|| head.to_string())
+    })
+}
+
+/// The branch checked out at `cwd`; `None` on a detached HEAD.
+fn current_branch(cwd: &Path) -> Option<String> {
+    files::head_branch(cwd).or_else(|| {
+        let branch = git(cwd, &["branch", "--show-current"]).ok()?;
+        let branch = branch.trim();
+        (!branch.is_empty()).then(|| branch.to_string())
+    })
 }
 
 /// The branch a repo calls its default: what `origin/HEAD` points at, else
@@ -63,7 +71,7 @@ pub fn checkout_branch(cwd: &Path) -> Option<String> {
 /// facts cache and never from a frame. Outside any repository it is `main`,
 /// and asks git nothing.
 pub fn default_branch(cwd: &Path) -> String {
-    if stamp::outside_any_repository(cwd) {
+    if files::outside_any_repository(cwd) {
         return pick_default_branch(None, |_| false);
     }
     let origin = git(
@@ -99,16 +107,18 @@ pub fn pick_default_branch(origin_head: Option<&str>, has_branch: impl Fn(&str) 
         .to_string()
 }
 
-/// Count the checkout's work against its base, off the UI thread.
-/// `detached` is `git status`'s word: a detached HEAD has no branch to
-/// compare, only its uncommitted work.
-pub fn branch_diff(cwd: &Path, detached: bool) -> Option<BranchDiff> {
+/// Count the checkout's work against its base, off the UI thread. A
+/// detached HEAD has no branch to compare, only its uncommitted work.
+/// `None` where `cwd` is not a checkout at all.
+pub fn branch_diff(cwd: &Path) -> Option<BranchDiff> {
     use ferrite_reviewr::git::{self as review, ResolvedBase};
+    if files::outside_any_repository(cwd) {
+        return None;
+    }
     // The Changes Surface's own base chain: the operator's pick, else the
     // default branch, origin's before the local one.
-    let base = (!detached)
-        .then(|| review::resolve_base(cwd, None).ok()?.status.winner)
-        .flatten()
+    let base = current_branch(cwd)
+        .and_then(|_| review::resolve_base(cwd, None).ok()?.status.winner)
         .and_then(|base| Some((review::merge_base(cwd, base.oid())?, base)));
     let (old, against) = match base {
         Some((merge_base, base)) => {
@@ -135,62 +145,6 @@ pub fn branch_diff(cwd: &Path, detached: bool) -> Option<BranchDiff> {
         added: files.iter().map(|file| file.additions).sum(),
         removed: files.iter().map(|file| file.deletions).sum(),
     })
-}
-
-/// Read the checkout's drift, off the UI thread. One `git status
-/// --porcelain=v2 --branch` answers branch, upstream, ahead/behind and dirt
-/// together; `branch_diff` then counts the work against its base. `None`
-/// where `cwd` is not a checkout at all.
-pub fn branch_status(cwd: &Path) -> Option<BranchStatus> {
-    if stamp::outside_any_repository(cwd) {
-        return None;
-    }
-    let listed = git(cwd, &["status", "--porcelain=v2", "--branch"]).ok()?;
-    let mut status = BranchStatus::default();
-    let mut detached = false;
-    for line in listed.lines() {
-        if let Some(head) = line.strip_prefix("# branch.head ") {
-            let head = head.trim();
-            detached = head == "(detached)";
-            if !detached {
-                status.branch = Some(head.to_string());
-            }
-        } else if let Some(upstream) = line.strip_prefix("# branch.upstream ") {
-            status.upstream = Some(upstream.trim().to_string());
-        } else if let Some(ab) = line.strip_prefix("# branch.ab ") {
-            let mut counts = ab.split_whitespace();
-            status.ahead = counts.next().and_then(parse_signed).unwrap_or(0);
-            status.behind = counts.next().and_then(parse_signed).unwrap_or(0);
-        } else if !line.starts_with('#') && !line.trim().is_empty() {
-            status.dirty += 1;
-        }
-    }
-    if status.branch.is_none() {
-        // Detached HEAD: the short commit id is the honest name.
-        status.branch = git(cwd, &["rev-parse", "--short", "HEAD"])
-            .ok()
-            .map(|head| head.trim().to_string())
-            .filter(|head| !head.is_empty());
-    }
-    status.changes = branch_diff(cwd, detached);
-    Some(status)
-}
-
-/// The files git tracks in the checkout `cwd` is in though an ignore rule
-/// matches them (force-added, or committed into an ignored folder), from
-/// the checkout's top: `git status` reports on them, but a walk that
-/// honours the ignores never meets them, so `checkout_stamp` reads them by
-/// name. Empty outside a checkout, or when git cannot say.
-pub fn tracked_ignored(cwd: &Path) -> Vec<PathBuf> {
-    let Some((top, _)) = stamp::checkout_dirs(cwd) else {
-        return Vec::new();
-    };
-    ferrite_reviewr::git::tracked_ignored(top).into_iter().map(PathBuf::from).collect()
-}
-
-/// `+3` / `-0` as git writes them in porcelain v2.
-fn parse_signed(token: &str) -> Option<u32> {
-    token.trim_start_matches(['+', '-']).parse::<u32>().ok()
 }
 
 /// The local branches of `repo`, in git's own ref order. The workspace
@@ -282,16 +236,17 @@ pub fn canonical(path: &Path) -> PathBuf {
 }
 
 thread_local! {
-    /// How many `git` processes this thread has started.
+    /// How many `git` processes `git` has started on this thread.
     static GIT_SPAWNS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-/// How many `git` processes the calling thread has started through this
-/// module. A `git` call is milliseconds at best and seconds on a busy repo,
+/// How many `git` processes the calling thread has started, here and in the
+/// review core. A `git` call is milliseconds at best and seconds on a busy repo,
 /// so the UI's own thread must start none: its tests hold it to zero across
 /// a frame and a pump, and every read here belongs off that thread.
 pub fn git_spawns_on_this_thread() -> u64 {
     GIT_SPAWNS.with(std::cell::Cell::get)
+        + ferrite_reviewr::git::GIT_COMMANDS.with(std::cell::Cell::get) as u64
 }
 
 /// Run one git command against `repo`, answering its stdout.
@@ -326,7 +281,7 @@ mod tests {
     use super::*;
 
     /// In a folder no repository holds, a checkout's branch, default
-    /// branch and status answer as git's failure there does, and no git
+    /// branch and work answer as git's failure there does, and no git
     /// starts. A bare repository is one git finds, so its reads still ask.
     #[test]
     fn a_folder_in_no_repository_is_read_without_git() {
@@ -336,7 +291,7 @@ mod tests {
         let before = git_spawns_on_this_thread();
         assert_eq!(checkout_branch(&plain.join("deeper")), None);
         assert_eq!(default_branch(&plain), "main");
-        assert!(branch_status(&plain).is_none());
+        assert!(branch_diff(&plain).is_none());
         assert_eq!(git_spawns_on_this_thread(), before, "no git ran");
 
         git(&plain, &["init", "-q", "--bare", "-b", "trunk", "bare.git"]).unwrap();

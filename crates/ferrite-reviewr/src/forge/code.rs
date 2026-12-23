@@ -3,20 +3,22 @@ use std::sync::atomic::AtomicBool;
 
 use serde_json::Value;
 
-use super::{GhError, PrView, READ_DEADLINE, gh, github_repository, graphql, within};
+use super::{GhError, PrView, READ_DEADLINE, gh, graphql, numbered_repository, within};
 use crate::diff::{Notice, over_byte_budget};
 use crate::ferrite::{FileSides, MAX_REVIEW};
 use crate::git::RepoTarget;
 use crate::model::{ChangeKind, ChangedFile};
 
-/// Published files at the PR's merge base and head, with complete context on both sides.
+/// Published files at the merge base and head of pull request `number`, the one at `url` where
+/// that is known, with complete context on both sides.
 pub fn diff_numbered(
     repo: &Path,
     config: &crate::config::PluginConfig,
     number: u64,
+    url: Option<&str>,
 ) -> Result<Vec<FileSides>, String> {
-    let target =
-        github_repository(repo, config).map_err(|view| crate::ferrite::pr_note(&view, "PR"))?;
+    let target = numbered_repository(repo, config, number, url)
+        .map_err(|view| crate::ferrite::pr_note(&view, "PR"))?;
     within(READ_DEADLINE, Err("The forge did not answer".into()), |cancelled| {
         read(repo, &target, number, cancelled)
             .map_err(|error| crate::ferrite::pr_note(&PrView::from(error), "PR"))
@@ -205,6 +207,29 @@ mod tests {
             file_sides(&file, &json!({"text":old}), &json!({"text":new})),
             Ok((old.into(), new.into()))
         );
+    }
+
+    /// A fork's clone has two repositories with a #48: the address says whose it is, and only an
+    /// address of that very pull request on GitHub is believed.
+    #[test]
+    fn a_forks_pull_request_is_read_from_the_fork() {
+        let (dir, git) = crate::test_support::test_repo();
+        git(&["remote", "add", "upstream", "https://github.com/acme/r.git"]);
+        git(&["remote", "add", "origin", "https://github.com/me/r.git"]);
+        let owner = |url: Option<&str>| {
+            let config = crate::config::PluginConfig::default();
+            let target = numbered_repository(dir.path(), &config, 48, url).unwrap();
+            format!("{}/{}", target.owner(), target.name())
+        };
+        assert_eq!(owner(Some("https://github.com/me/r/pull/48")), "me/r");
+        for unknown in [
+            None,
+            Some("https://github.com/me/r/pull/47"),
+            Some("http://github.com/me/r/pull/48"),
+            Some("https://github.com/me/r/issues/48"),
+        ] {
+            assert_eq!(owner(unknown), "acme/r", "{unknown:?}");
+        }
     }
 
     #[test]

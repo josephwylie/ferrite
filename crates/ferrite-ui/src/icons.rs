@@ -133,6 +133,7 @@ icons![
     "globe",
     "minimize",
     "chevrons-down-up",
+    "chevrons-up-down",
     "list",
     "code",
     "pin",
@@ -379,6 +380,8 @@ pub const GLOBE: &str = "icons/globe.svg";
 pub const MINIMIZE: &str = "icons/minimize.svg";
 /// Files: collapse every folder.
 pub const COLLAPSE_ALL: &str = "icons/chevrons-down-up.svg";
+/// Changes: open every file (`COLLAPSE_ALL`'s undo).
+pub const EXPAND_ALL: &str = "icons/chevrons-up-down.svg";
 /// Files: the tree's door; Changes: its file list; the sidebar's
 /// project filter and the Thread details card's toggle.
 pub const LIST: &str = "icons/list.svg";

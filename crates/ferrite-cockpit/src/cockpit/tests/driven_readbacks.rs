@@ -92,81 +92,61 @@ fn a_shot_draws_the_words_an_element_shows() {
 
 /// A File tab half scrolled out of the Panel's strip, its middle under the
 /// strip's right chevron: a click by selector is refused, not pressed on
-/// the chevron in its place, and a pointer on the tab's title where it
-/// shows picks it with the first press.
+/// the chevron in its place, and a pointer on the tab where it shows picks
+/// it with the first press.
 #[test]
 fn a_half_hidden_tab_is_refused_by_selector_and_picked_where_it_shows() {
-    use ferrite_ui::theme::{MARK, S1, S3};
+    use ferrite_ui::theme::S5;
     let mut driver = driver("driven-half-hidden-tab");
     let dir = scratch("driven-half-hidden-tab-file");
     std::fs::create_dir_all(&dir).unwrap();
-    let file = dir.join("outside.txt");
-    std::fs::write(&file, "outside the checkout\n").unwrap();
-    // A tab ahead of the File tab, so the File tab starts far enough along
-    // the strip that widening the Panel can bring its edge inside the tab.
+    // Enough that each tab is its icon alone, one width on every platform,
+    // and the strip scrolls.
+    let files: Vec<_> = (0..20).map(|at| dir.join(format!("{at}.txt"))).collect();
+    for file in &files {
+        std::fs::write(file, "outside the checkout\n").unwrap();
+        driver.update(|view, window, cx| view.open_preview(file.clone(), None, window, cx));
+    }
+    let settle = |driver: &mut Driver| (0..60).for_each(|_| driver.tick(16));
     driver.update(|view, _, cx| {
         let thread = view.panes[0].thread().unwrap();
-        view.upsert_surface(thread, SurfaceId::Changes, cx);
+        view.activate_surface(thread, &SurfaceId::Overview, cx);
     });
-    driver.update(|view, window, cx| view.open_preview(file.clone(), None, window, cx));
-    for _ in 0..30 {
-        driver.tick(16);
-    }
-    assert!(driver.click("panel-tab-Overview", MouseButton::Left, 1, Modifiers::default()).is_some());
-    for _ in 0..60 {
-        driver.tick(16);
-    }
+    settle(&mut driver);
     let shown = |driver: &mut Driver| {
         driver.read(|view, _| {
             let thread = view.panes[0].thread().unwrap();
             view.active_surface(thread)
         })
     };
-    let title_at = |tab: gpui::Bounds<gpui::Pixels>| {
-        tab.left() + px(S3 + MARK + S1)
-    };
-    // Where the tabs end depends on how wide their words draw, which differs
-    // between platforms' fonts. Drag the Panel wider, as the operator does,
-    // until the strip's fixed right edge falls between the File tab's title
-    // and its middle.
+    let selector = |at: usize| format!("panel-tab-File-{at}.txt");
     let strip = driver.bounds("panel-tabs").expect("the strip is drawn");
-    let tab = driver.bounds("panel-tab-File-outside.txt").expect("its tab stays");
-    let widen = (title_at(tab) + tab.center().x) / 2. - strip.right();
-    assert!(
-        widen > px(0.),
-        "the premise: only a narrower Panel would clip the tab {tab:?} in {strip:?}"
-    );
+    // How far past the strip's right edge each tab's first `S5` ends.
+    let past = |driver: &mut Driver, at: usize| driver.bounds(&selector(at)).expect("its tab stays").left() + px(S5) - strip.right();
+    let at = (0..files.len()).min_by_key(|&at| past(&mut driver, at).abs()).unwrap();
+    // The Panel dragged by that much, as the operator does, cuts it there.
+    let widen = past(&mut driver, at);
     let edge = driver.bounds("panel-edge").expect("the Panel's edge").center();
     for event in crate::hands::drag(edge, gpui::point(edge.x - widen, edge.y)) {
         driver.mouse(event);
     }
-    for _ in 0..30 {
-        driver.tick(16);
-    }
+    settle(&mut driver);
     let strip = driver.bounds("panel-tabs").expect("the strip is drawn");
-    let tab = driver.bounds("panel-tab-File-outside.txt").expect("its tab stays");
-    let title = title_at(tab);
+    let tab = driver.bounds(&selector(at)).expect("its tab stays");
     assert!(
-        title < strip.right() && tab.center().x > strip.right(),
-        "the premise: the tab {tab:?} shows its title's start, not its middle, in {strip:?}"
+        tab.left() < strip.right() && tab.center().x > strip.right(),
+        "the premise: the tab {tab:?} shows its start, not its middle, in {strip:?}"
     );
 
-    let refused = driver.aim("panel-tab-File-outside.txt").unwrap_err();
+    let refused = driver.aim(&selector(at)).unwrap_err();
     assert!(refused.contains("out of sight"), "{refused}");
-    assert_eq!(
-        driver.click("panel-tab-File-outside.txt", MouseButton::Left, 1, Modifiers::default()),
-        None
-    );
-    assert_eq!(
-        driver.bounds("panel-tab-File-outside.txt"),
-        Some(tab),
-        "nothing was pressed: the strip did not scroll"
-    );
+    assert_eq!(driver.click(&selector(at), MouseButton::Left, 1, Modifiers::default()), None);
+    assert_eq!(driver.bounds(&selector(at)), Some(tab), "nothing was pressed: the strip did not scroll");
     assert_eq!(shown(&mut driver), Some(SurfaceId::Overview));
 
-    let at = gpui::point((title + strip.right()) / 2., tab.center().y);
-    driver.click_at(at, MouseButton::Left, 1, Modifiers::default());
-    assert_eq!(shown(&mut driver), Some(SurfaceId::File(file)), "the first press picks the tab");
+    let point = gpui::point((tab.left() + strip.right()) / 2., tab.center().y);
+    driver.click_at(point, MouseButton::Left, 1, Modifiers::default());
+    assert_eq!(shown(&mut driver), Some(SurfaceId::File(files[at].clone())), "the first press picks the tab");
     driver.close();
 }
 

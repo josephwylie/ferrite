@@ -95,6 +95,8 @@ pub(crate) fn marks(
 /// `runs` (ordered, non-overlapping highlights of one line) with each of
 /// `washes` laid under its range as a background: a run a wash crosses is
 /// split at its edges. Unhighlighted text a wash covers gets the wash alone.
+/// A comment's grey cannot be read on a wash: there it takes the code's own
+/// ink, still italic.
 pub fn washed(
     runs: Vec<(Range<usize>, HighlightStyle)>,
     washes: &[(Range<usize>, Paint)],
@@ -123,15 +125,27 @@ pub fn washed(
             let mut style = run.map(|(_, style)| *style).unwrap_or_default();
             if let Some((_, ink)) = wash {
                 style.background_color = Some((*ink).into());
+                if style.color == Some(rgb(SYN_COMMENT).into()) {
+                    style.color = Some(rgb(SYN_PLAIN).into());
+                }
             }
             Some((span, style))
         })
         .collect()
 }
 
+/// `runs` inked as [`washed`] inks them, for a highlight under `range` that
+/// is painted apart from the text: a selection's.
+pub fn over_highlight(
+    runs: Vec<(Range<usize>, HighlightStyle)>,
+    range: Range<usize>,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    washed(runs, &[(range, TRANSPARENT)])
+}
+
 /// One occurrence: the host's unit it lies in, and its ordinal among that
 /// unit's occurrences.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Hit {
     pub unit: usize,
     pub ordinal: usize,
@@ -261,10 +275,10 @@ impl Find {
         self.active = active.checked_sub(1).filter(|at| *at < count);
     }
 
-    /// Stay on `hit` when it is still found: the text moved under the
-    /// same query.
+    /// Stay on `hit`, the text having moved under the same query; with it
+    /// gone, go on to the next one after.
     pub fn keep(&mut self, hit: Hit) {
-        if let Some(at) = self.hits.iter().position(|found| *found == hit) {
+        if let Some(at) = self.hits.iter().position(|found| *found >= hit) {
             self.active = Some(at);
         }
     }
@@ -435,6 +449,22 @@ mod tests {
         let bare = washed(Vec::new(), &washes);
         assert_eq!(bare.len(), 1);
         assert_eq!(bare[0].0, 2..6);
+    }
+
+    #[test]
+    fn a_comment_can_be_read_where_it_is_highlighted() {
+        use crate::rich::syntax_style;
+        use ferrite_core::transcript::Class;
+        let runs = vec![(0..4, syntax_style(Class::Keyword)), (4..12, syntax_style(Class::Comment))];
+        let ink = |lines: &[(Range<usize>, HighlightStyle)], at: usize| {
+            lines.iter().find(|(range, _)| range.contains(&at)).unwrap().1.color
+        };
+        for lines in [washed(runs.clone(), &[(2..8, FIND_MARK)]), over_highlight(runs.clone(), 2..8)] {
+            assert_eq!(ink(&lines, 5), Some(rgb(SYN_PLAIN).into()));
+            assert_eq!(ink(&lines, 9), Some(rgb(SYN_COMMENT).into()), "off the highlight it is as it was");
+            assert_eq!(ink(&lines, 3), runs[0].1.color, "code keeps its hue");
+            assert!(lines.iter().all(|(range, run)| range.start < 4 || run.font_style == Some(gpui::FontStyle::Italic)));
+        }
     }
 
     #[gpui::test]
