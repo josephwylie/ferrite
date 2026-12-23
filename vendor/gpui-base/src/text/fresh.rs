@@ -99,6 +99,16 @@ impl FreshTally {
         });
     }
 
+    /// The bytes of the view's text counted so far this frame.
+    pub(super) fn counted(&self) -> usize {
+        self.next
+    }
+
+    /// Count `len` bytes of text that has not changed and does not paint.
+    pub(super) fn skip(&mut self, len: usize) {
+        self.next += len;
+    }
+
     /// Where `root`'s text (`len` bytes) starts in the view's text; text
     /// it holds past the last frame's end is a new run, stamped `now`.
     /// `None` while the first frame only learns where the text ends.

@@ -503,7 +503,9 @@ impl<E: Element> Drawable<E> {
         cx: &mut App,
     ) -> Size<Pixels> {
         if matches!(&self.phase, ElementDrawPhase::Start) {
+            let outer = mem::replace(&mut window.root_available_space, available_space);
             self.request_layout(window, cx);
+            window.root_available_space = outer;
         }
 
         let layout_id = match mem::take(&mut self.phase) {
