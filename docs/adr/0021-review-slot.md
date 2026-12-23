@@ -139,8 +139,10 @@ take reviewr itself instead, so its fixes and features keep arriving.
    prompt text at the send seam (`Composer::prompt` →
    `ferrite::attach`): the operator's words, a blank line, then reviewr's
    export (`export::format_all`): per comment, sorted by file and line,
-   its location (`path:12-14`, `(removed)` for old-side lines), its marked
-   rows and what was said, a blank line between. Every Provider reads the
+   its location (`path:12-14`, `(removed)` for old-side lines, the commit
+   for one made on a commit's diff), its marked
+   rows and what was said, a blank line between. The location is where the
+   lines stand by then (the 2026-12-23 amendment). Every Provider reads the
    same text; queueing, history and handover need nothing new. Round
    trips that put text back on the line (history recall, a held prompt
    merged back) read only the line and its files (`Composer::editable`).
@@ -240,3 +242,31 @@ are gone). The panel gives way while it is open, as phase 7a said, and
 showing the panel closes it, so *Open file at this line* closes the Review
 and opens the file in the Panel. A Review opened from the palette takes the
 keyboard from its first frame, since its column is drawn from that frame.
+
+## Amendment (2026-12-22): one diff view, shared with the Panel
+
+The Review and the Panel's Changes each drew a diff of their own, and
+Changes' had no numbers, no folds to open and no comments. There is now one,
+`ferrite_pane::diff::DiffView`, and the Review, the Changes and a pull
+request's Code (ADR 0039) are its hosts. A host reads the files, builds them
+off the UI thread (`DiffFile::of`) and hands them over (`show`); the view
+keeps the pick, the folds, the reviewed marks, the find and the comments.
+It offers comments only where its host gives it a Composer.
+
+- **Syntax colours are back**, in the transcript's code theme, with the
+  changed words of a paired line washed deeper: the operator reads code in
+  Changes, and asked for them there over the prototype's one ink.
+- **Only the lines in view are laid out.** gpui's `list` measures each row,
+  so the comments under a line no longer rule out virtualising.
+
+## Amendment (2026-12-23): a comment is sent where its lines stand
+
+A comment was drawn at its lines' new place and sent with the number it was
+made at, so an agent edited the wrong one of several equal lines. Where its
+lines stand is now one answer (`ferrite::stands`), kept on the comment and
+read by both. Each diff that shows the worktree says what it read, and while
+a comment waits the window's sweep reads its file again, so it holds with no
+diff in view. With every quoted line changed or gone the location says so and
+names the line they come after, never one as theirs. A comment restored from
+a saved draft has only its snippet: where that reads the same in more than
+one place, the location says `about line N`.

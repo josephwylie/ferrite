@@ -101,11 +101,11 @@ impl NavView {
     fn move_cursor(&mut self, next: Option<NavCursor>, window: &mut Window, cx: &mut Context<Self>) {
         let painter = Some(cx.entity_id());
         if let Some(old) = self.cursor.take() {
-            ferrite_ui::motion::hover_row_in(old.key, painter)(&false, window, cx);
+            ferrite_ui::motion::turn_row(&old.key, false, painter, window, cx);
         }
         self.cursor_bounds.set(None);
         if let Some(next) = &next {
-            ferrite_ui::motion::hover_row_in(next.key.clone(), painter)(&true, window, cx);
+            ferrite_ui::motion::turn_row(&next.key, true, painter, window, cx);
             self.reveal.set(true);
         }
         self.cursor = next;

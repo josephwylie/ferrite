@@ -1,7 +1,7 @@
 //! What the nav and the Pane head say about a Thread that costs more than
-//! an O(1) read: its checkout branch (a `git` call), its Project label, a
-//! parked Thread's provider (its row) and the wall card (a walk of every
-//! Block). Cached here and refreshed by *moment* — a Pane
+//! an O(1) read: its checkout branch (a file read, or a `git` call), its
+//! Project label, a parked Thread's provider (its row) and the wall card (a
+//! walk of every Block). Cached here and refreshed by *moment* — a Pane
 //! opened, a Thread streamed or was acted on, the watchdog's tick, the
 //! parked set changed — never per frame. Which of the four facts a moment
 //! refreshes is this module's knowledge alone, so a new door that opens,
@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant, SystemTime};
 
 use ferrite_client::cockpit::Cockpit;
-use ferrite_core::checkout::{BranchStatus, WorkspaceBinding};
+use ferrite_core::checkout::{BranchDiff, WorkspaceBinding};
 use ferrite_core::delegate::Delegating;
 use ferrite_core::docview::FileChange;
 use ferrite_core::provider::Provider;
@@ -36,10 +36,9 @@ pub struct ThreadFacts {
     /// header reads the repo and not the binding. A cwd outside any
     /// checkout has no text.
     pub branch: Option<SharedString>,
-    /// What the checkout's second header line says (#29): drift against the
-    /// upstream and the working tree's dirt. Collected on the same slow
-    /// cadence as the branch itself, and `None` until it has been.
-    pub status: Option<BranchStatus>,
+    /// The lines the checkout's work adds and removes, as last counted
+    /// while the Thread's Details card showed them.
+    pub work: Option<BranchDiff>,
     /// The branch's PR and its CI, when `gh` can answer: the row's label
     /// and the checks card both read it, on its own cadence (`pr`).
     pub pr: crate::pr::PrReading,
@@ -54,8 +53,6 @@ pub struct ThreadFacts {
     /// The Thread on another machine that delegated this one, from its
     /// digest: the Lineage's delegated-from row.
     pub delegated_from: Option<DelegatedFrom>,
-    /// Directory label and branch for every root attached to the Project.
-    pub project_branches: Vec<(SharedString, SharedString)>,
     /// The Project the Thread recorded (#29) — what the nav filter matches
     /// on, so a Thread whose Project is unknown appears under `All
     /// Projects` alone rather than being quietly filed under someone
@@ -96,7 +93,7 @@ pub struct ThreadFacts {
     pub changed_files: Vec<FileChange>,
     main_busy: bool,
     /// Whether `branch` has been asked for (a `None` answer included), so a
-    /// parked row's checkout costs one `git` call, ever.
+    /// parked row's checkout is read once, ever.
     branch_asked: bool,
 }
 /// What a stream moved of a Thread's facts (`Facts::streamed`).
@@ -229,28 +226,31 @@ impl Facts {
             .collect()
     }
 
-    /// Adopt checkout labels and their status, collected away from the UI
-    /// thread. The two travel together because one `git status` answers
-    /// both, and a branch name without its drift would draw a header that
-    /// contradicts itself for a tick. Answers the Threads whose labels moved.
-    pub fn set_branches(
+    /// Adopt checkout labels, read away from the UI thread. Answers the
+    /// Threads whose labels moved.
+    pub fn set_branches(&mut self, branches: Vec<(ThreadKey, Option<SharedString>)>) -> Vec<ThreadKey> {
+        self.adopt(branches, |facts| &mut facts.branch)
+    }
+
+    /// Adopt what the checkouts' work was counted at, likewise.
+    pub fn set_work(&mut self, work: Vec<(ThreadKey, Option<BranchDiff>)>) -> Vec<ThreadKey> {
+        self.adopt(work, |facts| &mut facts.work)
+    }
+
+    fn adopt<T: PartialEq>(
         &mut self,
-        branches: Vec<(ThreadKey, Option<BranchStatus>)>,
+        read: Vec<(ThreadKey, T)>,
+        fact: impl Fn(&mut ThreadFacts) -> &mut T,
     ) -> Vec<ThreadKey> {
-        let mut changed = Vec::new();
-        for (thread, status) in branches {
-            let facts = self.threads.entry(thread).or_default();
-            let branch = status
-                .as_ref()
-                .and_then(|status| status.branch.clone())
-                .map(SharedString::from);
-            if facts.branch != branch || facts.status != status {
-                changed.push(thread);
+        let mut moved = Vec::new();
+        for (thread, read) in read {
+            let fact = fact(self.threads.entry(thread).or_default());
+            if *fact != read {
+                *fact = read;
+                moved.push(thread);
             }
-            facts.branch = branch;
-            facts.status = status;
         }
-        changed
+        moved
     }
 
     /// Whether to ask `gh` for the Thread's PR now (`PrReading::ask`).
@@ -287,23 +287,6 @@ impl Facts {
         self.get(thread)?
             .watching
             .of_pr(pr.number, pr.url.as_deref())
-    }
-
-    /// Adopt each Project root's branch; answers the Threads whose branches
-    /// moved.
-    pub fn set_project_branches(
-        &mut self,
-        branches: Vec<(ThreadKey, Vec<(SharedString, SharedString)>)>,
-    ) -> Vec<ThreadKey> {
-        let mut changed = Vec::new();
-        for (thread, project_branches) in branches {
-            let facts = self.threads.entry(thread).or_default();
-            if facts.project_branches != project_branches {
-                changed.push(thread);
-            }
-            facts.project_branches = project_branches;
-        }
-        changed
     }
 
     /// The parked set changed — a park, a revive, an import, a rename, or
@@ -354,7 +337,7 @@ impl Facts {
             facts.project_label = project_label(cockpit, project, meta.workspace.as_ref());
             // The checkout, for a parked Thread, in the order that costs
             // least: the registry already knows a worktree's branch, and a
-            // main checkout is asked `git` exactly once, ever.
+            // main checkout is read exactly once, ever.
             if facts.branch.is_none() && !facts.branch_asked {
                 facts.branch_asked = true;
                 let checkout = match meta.workspace {
@@ -603,9 +586,10 @@ impl Lookups {
         self.branches.is_empty() && self.default_branches.is_empty()
     }
 
-    /// Run the lookups: blocking `git` calls, so call this from a
-    /// background task.
+    /// Run the lookups, each checkout once however many Threads share it:
+    /// blocking reads, so call this from a background task.
     pub fn run(self) -> Answers {
+        let mut read: HashMap<std::path::PathBuf, Option<String>> = HashMap::new();
         Answers {
             default_branches: self
                 .default_branches
@@ -618,7 +602,10 @@ impl Lookups {
                 .branches
                 .into_iter()
                 .map(|(thread, checkout)| {
-                    (thread, ferrite_core::git_read::checkout_branch(&checkout))
+                    let branch = read
+                        .entry(checkout)
+                        .or_insert_with_key(|checkout| ferrite_core::git_read::checkout_branch(checkout));
+                    (thread, branch.clone())
                 })
                 .collect(),
         }
@@ -660,9 +647,8 @@ mod tests {
     fn a_threads_facts_keep_two_machines_threads_apart() {
         let (here, there) = (ThreadKey::fixture(0, 3), ThreadKey::fixture(1, 3));
         let mut facts = Facts::default();
-        let branches = vec![("repo".into(), "main".into())];
-        assert_eq!(facts.set_project_branches(vec![(here, branches.clone())]), [here]);
-        assert_eq!(facts.get(here).unwrap().project_branches, branches);
+        assert_eq!(facts.set_branches(vec![(here, Some("main".into()))]), [here]);
+        assert_eq!(facts.get(here).unwrap().branch.as_deref(), Some("main"));
         assert!(facts.get(there).is_none());
         facts.retain_threads(|thread| thread != there);
         assert!(facts.get(here).is_some(), "forgetting the machine's keeps this one's");

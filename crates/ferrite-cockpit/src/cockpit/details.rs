@@ -45,6 +45,7 @@ impl CockpitView {
         let focus = card.focus.clone();
         window.focus(&focus, cx);
         self.refresh_context(thread, cx);
+        self.refresh_branches_soon(cx);
         cx.notify();
     }
 
@@ -127,6 +128,12 @@ impl CockpitView {
     /// Thread does.
     fn details_standing(&self, index: usize, cx: &gpui::App) -> bool {
         self.panes[index].thread().is_some() && self.panes[index].read(cx).details.is_open()
+    }
+
+    /// Whether `thread`'s card is open.
+    pub(super) fn details_shown(&self, thread: ThreadKey, cx: &gpui::App) -> bool {
+        self.pane_for(thread)
+            .is_some_and(|index| self.details_standing(index, cx))
     }
 
     /// How much further in from the board's right edge a toast stands to

@@ -66,6 +66,8 @@ pub(super) struct InProcess {
     /// Its pull requests read by number, their diffs, and its lists.
     forge_numbered: HashMap<(PathBuf, u64), ReviewPullRequest>,
     forge_diffs: HashMap<(PathBuf, u64), Vec<FileSides>>,
+    /// The address each published diff was asked for at.
+    forge_diffs_asked: Vec<Option<String>>,
     forge_lists: HashMap<(PathBuf, WirePrFilter), ReviewPullRequests>,
     /// The checkouts whose whole-PR reads wait for a test's answer
     /// (`fixture_hold_pr_reads`), and the reads waiting.
@@ -87,6 +89,7 @@ pub(super) struct InProcess {
     browser_accepts: bool,
     /// Its Factory, answering Factory asks as a Server's would.
     factory: factory::FactoryFixture,
+    changes_watched: std::sync::Arc<ferrite_core::changes::Watches>,
     /// What its Server said besides its Engine, for the next `poll`.
     heard: Vec<ServerMessage>,
 }
@@ -110,6 +113,7 @@ impl InProcess {
             forge_fixture: HashMap::new(),
             forge_numbered: HashMap::new(),
             forge_diffs: HashMap::new(),
+            forge_diffs_asked: Vec::new(),
             forge_lists: HashMap::new(),
             forge_held: HashSet::new(),
             held_reads: Vec::new(),
@@ -120,6 +124,7 @@ impl InProcess {
             session_roots: Vec::new(),
             browser_accepts: false,
             factory: Default::default(),
+            changes_watched: Default::default(),
             heard: Vec::new(),
         }
     }
@@ -419,15 +424,28 @@ impl Link for InProcess {
         &mut self,
         request: ferrite_core::changes::Request,
     ) -> io::Result<Receiver<io::Result<ferrite_core::changes::Snapshot>>> {
+        let watched = self.changes_watched.clone();
         Ok(read_here(move || {
-            ferrite_core::changes::execute(request)?
+            ferrite_core::changes::execute(request, &watched)?
                 .snapshot()
                 .ok_or_else(|| "Missing Changes snapshot".into())
         }))
     }
 
     fn set_file_staged(&mut self, request: ferrite_core::changes::Request) -> io::Result<Receiver<io::Result<()>>> {
-        Ok(read_here(move || ferrite_core::changes::execute(request).map(|_| ())))
+        let watched = self.changes_watched.clone();
+        Ok(read_here(move || ferrite_core::changes::execute(request, &watched).map(|_| ())))
+    }
+
+    fn changes_revision(
+        &mut self,
+        request: ferrite_core::changes::Request,
+    ) -> io::Result<Receiver<io::Result<Option<String>>>> {
+        let watched = self.changes_watched.clone();
+        Ok(read_here(move || match ferrite_core::changes::execute(request, &watched)? {
+            ferrite_core::changes::Reply::Revision { revision } => Ok(revision),
+            _ => Err("Missing Changes revision".into()),
+        }))
     }
 
     fn file_operation(
@@ -482,16 +500,18 @@ impl Link for InProcess {
         &mut self,
         path: &Path,
         number: u64,
+        url: Option<&str>,
     ) -> io::Result<Receiver<io::Result<Vec<FileSides>>>> {
+        self.forge_diffs_asked.push(url.map(Into::into));
         if let Some(files) = self.forge_diffs.get(&(checkout_key(path), number)).cloned() {
             return Ok(read_here(move || Ok(files)));
         }
         if self.has_forge_fixture(path) {
             return Ok(read_here(|| Err("No published diff fixture for this pull request".to_string())));
         }
-        let (path, forge) = (path.to_path_buf(), self.forge.clone());
+        let (path, forge, url) = (path.to_path_buf(), self.forge.clone(), url.map(String::from));
         Ok(read_here(move || {
-            ferrite_reviewr::forge::diff_numbered(&path, &forge, number)
+            ferrite_reviewr::forge::diff_numbered(&path, &forge, number, url.as_deref())
         }))
     }
 
@@ -1007,6 +1027,11 @@ impl Cockpit {
 
     pub fn fixture_forge_diff(&mut self, path: PathBuf, number: u64, files: Vec<ferrite_reviewr::ferrite::FileSides>) {
         self.fixture().forge_diffs.insert((checkout_key(&path), number), files);
+    }
+
+    /// The address each published diff was asked for at, since the last call.
+    pub fn take_forge_diffs_asked(&mut self) -> Vec<Option<String>> {
+        std::mem::take(&mut self.fixture().forge_diffs_asked)
     }
 
     /// A fixture world's list of the repository the checkout at `path`
