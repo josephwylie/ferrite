@@ -938,9 +938,13 @@ pub enum Input {
     /// one name still ran when the other's turn ended runs no more from
     /// here, and the Subject stands as the name heard from last did, in a
     /// turn that has its prompt or not. `None` once a third name joins: this
-    /// says nothing of how that one stood.
+    /// says nothing of how that one stood. `join` tells this join from the
+    /// Subject's others.
     /// Never recorded: the log holds the alias.
-    Joined { stood: Option<(Status, bool)> },
+    Joined {
+        stood: Option<(Status, bool)>,
+        join: u64,
+    },
     /// A highlighter's answer, arriving whenever it is ready.
     Highlighted {
         block: BlockId,
@@ -1110,11 +1114,13 @@ pub struct Transcript {
     /// content budget: what shows is not where the conversation began.
     earlier_dropped: bool,
     /// While an input that settled another name of this Subject applies
-    /// (`apply_sparing`): the calls it does not end.
-    spared: Option<std::collections::BTreeSet<String>>,
-    /// Calls that ran on under one name when another's turn ended, and what
-    /// each reads once the two join, if no result has settled it by then.
-    cut: std::collections::BTreeMap<String, ToolState>,
+    /// (`apply_sparing`): the calls it does not end, each with the join that
+    /// brings the two names together.
+    spared: Option<std::collections::BTreeMap<String, u64>>,
+    /// Calls that ran on under one name when another's turn ended, by the
+    /// join of the two, and what each reads from there if nothing has
+    /// settled it by then.
+    cut: std::collections::BTreeMap<(u64, String), ToolState>,
     /// The calls a join ended (`cut`): a later result still settles them.
     cut_off: std::collections::BTreeSet<String>,
 }
@@ -1568,23 +1574,23 @@ impl Transcript {
             .collect()
     }
 
-    /// The names have joined: what the end of one's turn cut short under
-    /// the other ends, keeping what it said until now.
-    fn end_cut(&mut self) -> Vec<BlockId> {
+    /// Two names have joined at `join`: what the end of one's turn cut short
+    /// under the other ends, keeping what it said until now.
+    fn end_cut(&mut self, join: u64) -> Vec<BlockId> {
         use crate::visual::Status;
-        let cut = std::mem::take(&mut self.cut);
+        let cut = &self.cut;
         let cut_off = &mut self.cut_off;
         self.blocks
             .iter_mut()
             .filter_map(|block| {
                 match &mut block.body {
                     Body::Tool(tool) if tool.state == ToolState::Running => {
-                        tool.state = cut.get(&tool.call)?.clone();
+                        tool.state = cut.get(&(join, tool.call.clone()))?.clone();
                         cut_off.insert(tool.call.clone());
                     }
                     Body::Visual(visual)
                         if matches!(visual.status, Status::Drawing | Status::Checking)
-                            && cut.contains_key(&visual.id) =>
+                            && cut.contains_key(&(join, visual.id.clone())) =>
                     {
                         visual.status = Status::Failed(VISUAL_UNFINISHED.into())
                     }
@@ -1896,7 +1902,7 @@ impl Transcript {
     pub(crate) fn apply_sparing(
         &mut self,
         input: Input,
-        calls: &std::collections::BTreeSet<String>,
+        calls: &std::collections::BTreeMap<String, u64>,
     ) -> Update {
         self.spared = Some(calls.clone());
         let update = self.apply(input);
@@ -2542,13 +2548,13 @@ impl Transcript {
                     ..Update::default()
                 }
             }
-            Input::Joined { stood } => {
+            Input::Joined { stood, join } => {
                 if let Some((status, prompted)) = stood {
                     self.status = status;
                     self.prompted = prompted;
                 }
                 Update {
-                    dirty: self.end_cut(),
+                    dirty: self.end_cut(join),
                     ..Update::default()
                 }
             }
@@ -3113,11 +3119,13 @@ impl Transcript {
         if let Some(spared) = &self.spared {
             // Only a turn's end cuts calls short, and the first one does.
             if !matches!(retire, Retire::All) {
-                for call in self.running().intersection(spared) {
-                    self.cut.entry(call.clone()).or_insert(ended.clone());
+                for call in self.running() {
+                    if let Some(join) = spared.get(&call) {
+                        self.cut.entry((*join, call)).or_insert(ended.clone());
+                    }
                 }
             }
-            kept.extend(spared.iter().cloned());
+            kept.extend(spared.keys().cloned());
         }
         self.output_tails.retain(|call, _| kept.contains(call));
         self.test_counts.retain(|call, _| kept.contains(call));

@@ -247,6 +247,39 @@ fn a_status_alone_introduces_no_subagent() {
     assert_eq!(thread.rows(&Subject::Subagent(a)), []);
 }
 
+/// Three names of one Subagent join, two at a time. The second join changes
+/// nothing the first one settled, and loses nothing printed since.
+#[test]
+fn a_second_join_leaves_what_the_first_did() {
+    let [a, b, c] = ["a", "b", "c"].map(agent);
+    let subject = Subject::Subagent(a.clone());
+    let begun = || {
+        let mut thread = Lived::new();
+        for key in [&a, &b, &c] {
+            thread.activity(introduced(key));
+        }
+        thread.says(&a, prompt("build it"));
+        thread.says(&a, call());
+        thread.stands(&c, AgentStatus::Idle);
+        thread
+    };
+
+    let mut stopped = begun();
+    stopped.stands(&b, AgentStatus::Interrupted);
+    stopped.joins(&b, &a);
+    assert_eq!(stopped.call(&subject).0, ToolState::Stopped);
+    stopped.joins(&c, &a);
+    assert_eq!(stopped.call(&subject).0, ToolState::Stopped);
+
+    let mut printing = begun();
+    printing.joins(&b, &a);
+    printing.says(&a, prints("compiling\n"));
+    let printed = Some("compiling\n".to_string());
+    assert_eq!(printing.call(&subject), (ToolState::Running, printed.clone()));
+    printing.joins(&c, &a);
+    assert_eq!(printing.call(&subject), (ToolState::Unavailable, printed));
+}
+
 /// Joined names stand as the one heard from last does, whichever of the two
 /// the join keeps: a prompt into its running turn is a steer.
 #[test]

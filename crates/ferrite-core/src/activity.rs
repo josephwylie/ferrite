@@ -410,18 +410,22 @@ struct Record {
     /// Block up to the newest that any trimmed record wrote.
     reach: Option<BlockId>,
     /// Set once two names of the Subject join, on what settled one of them:
-    /// the calls of the other, which it did not end.
-    spares: Option<BTreeSet<String>>,
+    /// the calls of the other, which it did not end, each with the join
+    /// (its sequence) that brought it in.
+    spares: Option<BTreeMap<String, u64>>,
 }
 
 impl Record {
-    /// Another name of the Subject joins, which started `calls`.
-    fn spare(&mut self, calls: &BTreeSet<String>) {
+    /// Another name of the Subject joins at `join`, which started `calls`.
+    fn spare(&mut self, calls: &BTreeSet<String>, join: u64) {
         match &mut self.input {
             Input::Retired | Input::Event(SessionEvent::TurnEnded { .. }) => {
-                self.spares.get_or_insert_default().extend(calls.iter().cloned());
+                let spares = self.spares.get_or_insert_default();
+                for call in calls {
+                    spares.entry(call.clone()).or_insert(join);
+                }
             }
-            Input::Joined { stood } => *stood = None,
+            Input::Joined { stood, .. } => *stood = None,
             _ => {}
         }
     }
@@ -2433,11 +2437,11 @@ impl Activity {
                 runtime.transcript.join(older.transcript.runtime());
                 let calls = target.state.transcript.calls();
                 for record in &mut source.state.records {
-                    record.spare(&calls);
+                    record.spare(&calls, self.sequence);
                 }
                 let calls = source.state.transcript.calls();
                 for record in &mut target.state.records {
-                    record.spare(&calls);
+                    record.spare(&calls, self.sequence);
                 }
                 target.ran = if source_is_newer {
                     source.ran.or(target.ran)
@@ -2475,7 +2479,8 @@ impl Activity {
                 target.state.records = records.into();
                 target.state.bytes = target.state.records.iter().map(|record| record.bytes).sum();
                 let stood = Some((status, target.state.transcript.prompted()));
-                let joined = Input::Joined { stood };
+                let join = self.sequence;
+                let joined = Input::Joined { stood, join };
                 target.state.record(joined, self.sequence, None);
                 target.state.trim(self.limits);
                 let blocks = target.state.rebuild(self.limits);
