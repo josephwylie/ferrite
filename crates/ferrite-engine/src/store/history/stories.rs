@@ -636,3 +636,45 @@ fn a_rewind_to_a_prompt_no_line_names_leaves_nothing() {
         .input(rewind)
         .lives();
 }
+
+/// It is no row, so what a window is replayed has to bring it along.
+#[test]
+fn a_subagent_let_go_long_ago_is_still_let_go() {
+    Story::new()
+        .prompt("ask")
+        .agent(Some("found"), ExecutionEvent::TextDelta { text: "found".into() })
+        .activity(ActivityEvent::Detached { key: named("agent") })
+        .turns(40)
+        .then([Step::Open, Step::Connect, Step::Look])
+        .lives();
+}
+
+#[test]
+fn a_turn_that_ended_in_the_background_long_ago_is_still_ended() {
+    Story::new()
+        .prompt("ask")
+        .main(None, started("call"))
+        .activity(ActivityEvent::BackgroundTurnEnded {
+            outcome: TurnOutcome::Interrupted,
+            cost_usd: None,
+        })
+        .turns(40)
+        .then([Step::Open, Step::Connect, Step::Look])
+        .lives();
+}
+
+/// The box stands under its answer, and is placed as its turn is cut off.
+#[test]
+fn a_subagent_that_offers_next_steps_keeps_its_last_words() {
+    let offers = ExecutionEvent::ToolStarted {
+        id: "offers".into(),
+        name: "mcp__ferrite__next_steps".into(),
+        input: serde_json::json!({ "next": ["Commit"] }),
+    };
+    Story::new()
+        .prompt("ask")
+        .agent(None, offers)
+        .agent(Some("found"), ExecutionEvent::TextDelta { text: "found".into() })
+        .then([Step::Open, Step::Connect])
+        .lives();
+}

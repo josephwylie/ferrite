@@ -370,11 +370,13 @@ fn a_worker_answers_while_its_thread_goes_on() {
         }
     });
     let (mut waits, mut taken) = (0, 0);
-    for nth in 0..2000 {
-        match nth % 50 {
+    // An answer to a window that looks elsewhere by now is dropped.
+    let mut nth = 0;
+    while nth < 2000 || taken == 0 {
+        match nth % 500 {
             0 => drop(thread.look(0)),
-            10 => thread.reader.show(&agent()),
-            40 => thread.reader.hide(&agent()),
+            100 => thread.reader.show(&agent()),
+            400 => thread.reader.hide(&agent()),
             _ => {}
         }
         match nth % 3 {
@@ -390,6 +392,7 @@ fn a_worker_answers_while_its_thread_goes_on() {
             waits += 1;
             asks.send((question, thread.writer.end())).unwrap();
         }
+        nth += 1;
     }
     thread.reader.show(&agent());
     loop {
@@ -405,7 +408,6 @@ fn a_worker_answers_while_its_thread_goes_on() {
     }
     drop(asks);
     worker.join().unwrap();
-    assert!(taken > 0, "no answer came while it went on");
     thread.reloads();
 }
 

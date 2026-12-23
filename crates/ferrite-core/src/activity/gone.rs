@@ -39,7 +39,8 @@ struct Closes {
     item: Option<String>,
     /// What it says, if it is prose.
     text: Option<String>,
-    /// Whether it is the foot of a turn, which no words end on.
+    /// Whether it stands under what was said, which goes on across it: the
+    /// foot of a turn, or its next steps.
     foot: bool,
     markdown: Option<String>,
     is: InAnswer,
@@ -62,7 +63,7 @@ impl Closing {
             row: row.id,
             item,
             text,
-            foot: matches!(row.body, Body::TurnEnd(_) | Body::Meta(_)),
+            foot: matches!(row.body, Body::TurnEnd(_) | Body::Meta(_) | Body::NextSteps(_)),
             markdown: row.markdown.clone(),
             is,
         });

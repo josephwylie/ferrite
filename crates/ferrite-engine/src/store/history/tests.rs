@@ -4,8 +4,14 @@
 
 use std::collections::BTreeSet;
 
+use ferrite_core::activity::{Activity, Live, Reader};
+use ferrite_core::checkout::WorkspaceBinding;
 use ferrite_core::clock::ThreadFixture;
-use ferrite_core::ThreadId;
+use ferrite_core::disk::slow;
+use ferrite_core::provider::Provider;
+use ferrite_core::thread_log::Facts;
+use ferrite_core::transcript::{Block, Body};
+use ferrite_core::{SessionEvent, ThreadId};
 
 use super::world::World;
 use super::*;
@@ -154,6 +160,92 @@ fn a_log_is_read_on_from_wherever_its_writer_had_come_to() {
         let read = (history.end, history.index.last);
         assert_eq!(read, (log.len() as u64, last), "{written} bytes were there");
     }
+}
+
+/// A line no reader understands costs itself alone: a Thread that is running
+/// opens at any place after it.
+#[test]
+fn a_damaged_line_is_passed_over() {
+    let store = Store::open(scratch("history-damaged")).unwrap();
+    let (id, mut writer) = store.create(Provider::Claude, None, binding()).unwrap();
+    for prompt in ["before", "damaged", "between"] {
+        writer.record_prompt(prompt);
+    }
+    writer.ended().wait().unwrap();
+    drop(writer);
+    store.settle_all();
+    let log = std::fs::read_to_string(store.log_path(id)).unwrap();
+    std::fs::write(store.log_path(id), log.replace("\"damaged\"", "\0\0\0\0\0\0\0\0\0")).unwrap();
+    let mut writer = store.writer(id).unwrap();
+    writer.record_prompt("after");
+    let mut pages = store.log_pages(id, &writer);
+    let live = Live::of(&Activity::default(), writer.end());
+    let reader = Reader::open(pages.opening(Some(live)).unwrap());
+    let said = ["before", "between", "after"];
+    assert_eq!(prompts(&reader), said);
+    assert_eq!(pages.reopening().unwrap().prompts, said);
+}
+
+/// Its lines wait for a file that is still to be made.
+#[test]
+fn a_new_thread_is_read_before_its_log_is_there() {
+    let store = Store::open(scratch("history-unmade")).unwrap();
+    slow::crash_after(Some(0));
+    let facts = Facts::of(Provider::Claude);
+    let (id, mut writer, made) = store.begin(facts, false, Vec::new()).unwrap();
+    writer.record_prompt("at once");
+    let mut pages = store.log_pages(id, &writer);
+    let read = |pages: &mut LogPages| prompts(&Reader::open(pages.opening(None).unwrap()));
+    assert!(!store.log_path(id).exists());
+    assert_eq!(read(&mut pages), ["at once"]);
+
+    slow::crash_after(None);
+    made.wait().unwrap();
+    writer.record_prompt("and later");
+    writer.write_fully().unwrap();
+    assert_eq!(read(&mut pages), ["at once", "and later"]);
+}
+
+/// A switch carries what was said, and reads nothing of what was done.
+#[test]
+fn an_owed_switch_reads_what_was_said_and_no_more() {
+    let store = Store::open(scratch("history-carry")).unwrap();
+    let (id, mut writer) = store.create(Provider::Claude, None, binding()).unwrap();
+    writer.record_prompt("the ask");
+    for call in 0..50 {
+        let output = SessionEvent::ToolOutputDelta {
+            id: call.to_string(),
+            text: "z".repeat(20_000),
+        };
+        writer.record_event(&output, None);
+    }
+    let text = "the answer".into();
+    writer.record_event(&SessionEvent::TextDelta { text }, None);
+    writer.record_handover(Provider::Claude, Provider::Codex, None).unwrap();
+    writer.write_fully().unwrap();
+    let mut pages = store.log_pages(id, &writer);
+    pages.read_on(END).unwrap();
+
+    let before = store.bytes_read();
+    let owed = pages.reopening().unwrap().owed.expect("nothing was sent since");
+    let read = store.bytes_read() - before;
+    assert_eq!(owed.exchanges, [("the ask".into(), "the answer".into())]);
+    assert!(read < 10_000, "{read} bytes of a megabyte");
+}
+
+fn binding() -> WorkspaceBinding {
+    WorkspaceBinding::Main {
+        checkout: "/fixture/repo".into(),
+    }
+}
+
+fn prompts(reader: &Reader) -> Vec<String> {
+    let rows = reader.view().main().transcript().blocks();
+    let prompt = |row: &Block| match &row.body {
+        Body::Prompt(text) => Some(text.clone()),
+        _ => None,
+    };
+    rows.iter().filter_map(prompt).collect()
 }
 
 fn pages_show_the_whole_log(seeds: std::ops::Range<u64>) {

@@ -114,3 +114,36 @@ impl Desk {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ferrite_core::checkout::WorkspaceBinding;
+
+    /// What a Thread nobody reads costs is let go of, and is read again when
+    /// it is asked for.
+    #[test]
+    fn what_was_read_is_kept_until_it_goes_unused() {
+        let dir = std::env::temp_dir().join("ferrite-engine-desk-unused");
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Store::open(&dir).unwrap();
+        let binding = WorkspaceBinding::Main { checkout: dir.clone() };
+        let (id, mut writer) = store.create(Provider::Claude, None, binding).unwrap();
+        writer.record_prompt("asked once");
+        writer.write_fully().unwrap();
+        let desk = Desk::new(store.log_pages(id, &writer));
+        let read = || {
+            let before = store.bytes_read();
+            let answer = desk.ask(|pages| pages.opening(None).map(drop));
+            answer.recv().unwrap().unwrap();
+            store.bytes_read() - before
+        };
+        let whole = read();
+        let page = read();
+        assert!(page < whole, "it goes on from what it has");
+        desk.let_go_unused(Duration::from_secs(60));
+        assert_eq!(read(), page, "it was used just now");
+        desk.let_go_unused(Duration::ZERO);
+        assert!(read() > page, "it is read again");
+    }
+}

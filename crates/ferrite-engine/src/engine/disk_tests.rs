@@ -247,3 +247,22 @@ fn a_parked_threads_delegates_are_known_while_its_park_is_saved() {
     assert!(asked.elapsed() < Duration::from_secs(1), "{:?}", asked.elapsed());
     slow::delay(Duration::ZERO);
 }
+
+/// Windows may not delete a file that is open: the read ends first.
+#[test]
+fn a_thread_deleted_while_its_log_is_read_leaves_nothing() {
+    let store = Store::open(scratch("deleted-reading")).unwrap();
+    let (mut engine, thread, said) = talking(store.clone());
+    said.send(SessionEvent::TextDelta { text: "to be read".into() }).unwrap();
+    until_shown(&mut engine, thread, "to be read");
+    let (reading, begun) = mpsc::channel();
+    let _answer = engine.threads[&thread].desk.ask(move |pages| {
+        pages.reopening().unwrap();
+        reading.send(()).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+    });
+    begun.recv_timeout(PATIENCE).unwrap();
+
+    engine.saved(io::Error::other, |engine| engine.delete(thread).map_err(io::Error::other)).unwrap();
+    assert!(!store.dir().join(thread.to_string()).exists());
+}
