@@ -723,12 +723,14 @@ pub fn bindings(platform: Platform) -> Vec<Binding> {
         ("shift-tab".into(), "browser::PreviousControl", Some(BROWSER_BODY)),
         // A Panel control (a tab, `+`, maximize, a pull request's number or
         // segment) is one stop of a roving row: ←→ ⇱ ⇲ move between stops,
+        // ↓ goes into the lines of a diff shown under them,
         // ⏎ presses (the button's own key-up click, so ⏎ stands down), ⌫ or
         // ⌦ closes a tab, ⇧F10 opens its menu and ⇥ ⇧⇥ leave for the next
         // or previous area.
         ("enter".into(), NO_ACTION, Some(PANEL_CONTROL)),
         ("left".into(), "cockpit::PanelControlPrevious", Some(PANEL_CONTROL)),
         ("right".into(), "cockpit::PanelControlNext", Some(PANEL_CONTROL)),
+        ("down".into(), "cockpit::PanelControlInto", Some(PANEL_CONTROL)),
         ("home".into(), "cockpit::PanelControlFirst", Some(PANEL_CONTROL)),
         ("end".into(), "cockpit::PanelControlLast", Some(PANEL_CONTROL)),
         ("delete".into(), "cockpit::PanelControlClose", Some(PANEL_CONTROL)),
@@ -1254,6 +1256,7 @@ mod tests {
                 ("shift-f6", "cockpit::FocusPreviousArea", None),
                 ("left", "cockpit::PanelControlPrevious", Some(PANEL_CONTROL)),
                 ("right", "cockpit::PanelControlNext", Some(PANEL_CONTROL)),
+                ("down", "cockpit::PanelControlInto", Some(PANEL_CONTROL)),
                 ("home", "cockpit::PanelControlFirst", Some(PANEL_CONTROL)),
                 ("end", "cockpit::PanelControlLast", Some(PANEL_CONTROL)),
                 ("delete", "cockpit::PanelControlClose", Some(PANEL_CONTROL)),

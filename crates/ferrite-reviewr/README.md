@@ -13,7 +13,7 @@ vendored for Ferrite's Review slot (ADR 0021). MIT, © 2026 Dmitry Persiyanov
 ## What is here
 
 Verbatim from upstream (`src/`): `azure_devops.rs`, `diff.rs`, `forge.rs`,
-`git.rs`, `gitlab.rs`, `keymap.rs`, `log.rs`, `model.rs`, `proc.rs`,
+`gitlab.rs`, `keymap.rs`, `log.rs`, `proc.rs`,
 `search.rs`, `snippet.rs`, `test_support.rs`, `text.rs`, `turn.rs`,
 `file_list.rs`; and
 `assets/*.tmTheme`, the syntax themes the highlighter's tests load (each under
@@ -22,8 +22,17 @@ Night Apache-2.0).
 
 Changed from upstream:
 
+- `git.rs`: `GIT_COMMANDS`, the count of git processes a thread started, is
+  public and kept outside tests too, for `git_read::git_spawns_on_this_thread`.
+  `diff_sides` reads every file's sides in one `git diff`, where upstream runs
+  one for each file.
 - `highlight.rs`: adds `Highlighter::plain`, a highlighter with no syntax
   theme — Ferrite colours code with its own lexer.
+- `diff.rs`: `collapse_context` is public: Ferrite folds a diff again once
+  its whitespace-only changes are left out.
+- `model.rs`: a `Comment` keeps the text it was made on (`read`) and where its
+  lines stand in the file as read since (`now`, found by `ferrite::stands`),
+  which its `location` names. One made on a commit's diff names the commit.
 - `export.rs`: keeps the comment formatting (`format_comment`, `format_all`)
   and its tests; the export destinations (`ExportTarget`, the clipboard, the
   herdr agent) and `send_failure` are gone. Ferrite's destination is the
@@ -73,7 +82,7 @@ herdr, or check upstream's own source style (`comment_shape.rs`).
 1. Clone upstream at the new commit next to this checkout; read its
    CHANGELOG.
 2. For each verbatim file, `diff` upstream's old and new copies and apply the
-   change here (they should apply clean). For `highlight.rs` and `export.rs`,
+   change here (they should apply clean). For `git.rs`, `highlight.rs` and `export.rs`,
    apply upstream's change around the edits listed above.
 3. When a kept module starts calling into a dropped one, extend the matching
    stand-in (or keep the module it now needs, verbatim).

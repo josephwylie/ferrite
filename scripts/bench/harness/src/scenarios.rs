@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use ferrite_core::checkout::WorkspaceChoice;
 use ferrite_core::provider::Provider;
 use ferrite_core::activity::ExecutionEvent;
+use ferrite_core::git_read::git_spawns_on_this_thread;
 use ferrite_core::{SessionEvent, ThreadId, ToolResult};
 
 use crate::fixture::{self, Built, Feeds};
@@ -53,6 +54,7 @@ pub fn stream(transcript: Transcript, parked: usize) -> Sample {
     served.await_session(thread);
     let _ = served.core.send(key, "Walk the reconcile path and report.".into());
     let feeds = served.feeds.clone();
+    let git_before = git_spawns_on_this_thread();
     let mut window = Window::open(served.core);
     window.run_for(Duration::from_millis(500));
     let mut events = Vec::new();
@@ -126,6 +128,7 @@ pub fn stream(transcript: Transcript, parked: usize) -> Sample {
         errors += 1;
     }
     let (settled, settle_longest) = settle(&mut window);
+    let settle_git_starts = git_spawns_on_this_thread() - git_before;
     window.shot("stream-seeded");
 
     let (mut carried, mut waited, mut latency, mut idle) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
@@ -186,6 +189,7 @@ pub fn stream(transcript: Transcript, parked: usize) -> Sample {
     sample.set("window_ms_per_delta", ms(steps) / DELTAS as f64);
     sample.set("settle_ms", ms(settled));
     sample.set("settle_longest_step_ms", ms(settle_longest));
+    sample.set("settle_git_starts", settle_git_starts as f64);
     sample.set("window_busy_share", steps.as_secs_f64() / wall.as_secs_f64());
     sample.set("probe_ms_per_delta", ms(probes) / DELTAS as f64);
     sample.errors = errors;
@@ -754,32 +758,62 @@ fn repo(files: usize) -> PathBuf {
     })
 }
 
-pub fn stamp(files: usize) -> Sample {
-    let dir = repo(files);
-    ferrite_core::git_read::checkout_stamp(&dir, &[]);
+const IDLE: Duration = Duration::from_secs(10);
+
+const LONG_IDLE_STEP: Duration = Duration::from_millis(50);
+
+pub fn idle(files: usize) -> Sample {
+    let checkout = repo(files);
+    let mut served = Served::start(&fixture::scratch("idle").join("threads"));
+    let machine = served.core.first_machine();
+    let key = served
+        .core
+        .open(machine, Provider::Claude, WorkspaceChoice::Main { checkout: checkout.clone() })
+        .expect("open the idle Thread");
+    served.await_session(key.thread());
+    let _ = served.core.send(key, "Wait.".into());
+    let mut window = Window::open(served.core);
+    window.run_for(Duration::from_millis(500));
     let mut sample = Sample::default();
-    let started = Instant::now();
-    let stamp = ferrite_core::git_read::checkout_stamp(&dir, &[]);
-    sample.set("stamp_ms", ms(started.elapsed()));
-    let started = Instant::now();
-    let status = Command::new("git")
-        .args(["status", "--porcelain"])
-        .current_dir(&dir)
-        .stdout(Stdio::null())
-        .status();
-    sample.set("git_status_ms_for_scale", ms(started.elapsed()));
-    if stamp.is_none() || !status.is_ok_and(|status| status.success()) {
+    if !window.click("details-toggle") {
+        eprintln!("bench: no control opens the details card");
         sample.errors += 1;
     }
-    let file = dir.join("src/m0000/f000.rs");
-    let then = std::fs::metadata(&file).and_then(|meta| meta.modified()).unwrap();
-    let handle = std::fs::File::options().write(true).open(&file).unwrap();
-    handle.set_modified(then - Duration::from_secs(3_600)).unwrap();
-    if ferrite_core::git_read::checkout_stamp(&dir, &[]) == stamp {
-        eprintln!("bench: the stamp did not move with a file");
+    let edited = checkout.join("bench-edit.txt");
+    let _ = std::fs::remove_file(&edited);
+    settle(&mut window);
+    window.run_for(Duration::from_secs(5));
+
+    let git_before = git_spawns_on_this_thread();
+    let (mut busy, mut longest, mut long) = (Duration::ZERO, Duration::ZERO, 0);
+    let started = Instant::now();
+    while started.elapsed() < IDLE {
+        let step = window.step().busy();
+        busy += step;
+        longest = longest.max(step);
+        long += u32::from(step > LONG_IDLE_STEP);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    sample.set("idle_busy_ms", ms(busy));
+    sample.set("idle_longest_step_ms", ms(longest));
+    sample.set("idle_steps_over_50ms", f64::from(long));
+    sample.set("idle_git_starts", (git_spawns_on_this_thread() - git_before) as f64);
+
+    let before = window.text("details-changes");
+    std::fs::write(&edited, "one\ntwo\n").unwrap();
+    let wrote = Instant::now();
+    while window.text("details-changes") == before && wrote.elapsed() < Duration::from_secs(30) {
+        window.step();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let after = window.text("details-changes");
+    if before.is_empty() || after == before {
+        eprintln!("bench: the card's Changes went from {before:?} to {after:?} on an edit");
         sample.errors += 1;
     }
-    handle.set_modified(then).unwrap();
-    sample.work = format!("{files} tracked files walked per stamp");
+    sample.set("edit_to_drawn_ms", ms(wrote.elapsed()));
+    window.shot("idle-edited");
+    std::fs::remove_file(&edited).unwrap();
+    sample.work = format!("{IDLE:?} idle on {files} tracked files, then {before:?} became {after:?}");
     sample
 }

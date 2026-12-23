@@ -1445,7 +1445,7 @@ Cockpit, and each of its tests opened a Cockpit window.
   read elsewhere is dropped). A Menu button a feature crate draws is a
   `ferrite_ui::components::MenuDoor`, its press an event the root maps to
   its own `Door`. What both sides read went to the lowest crate both use:
-  `ferrite_pane::hunks`, `ferrite_ui::answer`, `PrTarget` in core. A
+  `ferrite_pane::diff`, `ferrite_ui::answer`, `PrTarget` in core. A
   one-line edit to the Terminal, to its tests green and a typecheck, took
   17-27 s through the Cockpit and takes 8-12 s in `ferrite-tools`; a
   Terminal test takes about 0.2 s, against 1.2-1.9 s.

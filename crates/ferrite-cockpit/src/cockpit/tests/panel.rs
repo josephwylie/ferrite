@@ -313,13 +313,7 @@ fn the_head_never_says_the_branch(cx: &mut TestAppContext) {
     let (view, cx) = solo("panel-head-branch", 1, 1600., cx);
     view.update(cx, |view, cx| {
         let thread = view.panes[0].thread().unwrap();
-        view.facts.set_branches(vec![(
-            thread,
-            Some(ferrite_core::checkout::BranchStatus {
-                branch: Some("lane-p".into()),
-                ..Default::default()
-            }),
-        )]);
+        view.facts.set_branches(vec![(thread, Some("lane-p".into()))]);
         cx.notify();
     });
     tick(cx);

@@ -57,8 +57,26 @@ fn changes_follow_the_agents_edits_without_a_refresh(cx: &mut TestAppContext) {
     assert_eq!(view.read_with(cx, |view, cx| view.tools.changes.read(cx).files_read(Diff::Changes(thread))), Some(2));
     std::fs::remove_file(repo.join("b.rs")).unwrap();
     agent_worked(&view, &fake, 0, cx);
-    wait_for_changes(&view, thread, cx, |changes, diff| changes.files_read(diff) == Some(1));
-    assert_eq!(view.read_with(cx, |view, cx| view.tools.changes.read(cx).files_read(Diff::Changes(thread))), Some(1));
+    // macOS tells of the edit a moment after it, so a sweep may be what finds it.
+    until_swept(cx, |cx| {
+        view.read_with(cx, |view, cx| view.tools.changes.read(cx).files_read(Diff::Changes(thread))) == Some(1)
+    });
+}
+
+/// With no agent at work: the operator edits a file, then commits in a
+/// terminal, and the tab in view shows each.
+#[gpui::test]
+fn changes_follow_the_operators_edits_and_commits(cx: &mut TestAppContext) {
+    let (view, _fake, repo, thread, cx) = window_with_agent("changes-operator", cx);
+    opened(&view, thread, cx);
+    assert!(!view.read_with(cx, |view, cx| view.tools.changes.read(cx).lists(thread, "c.rs")));
+    std::fs::write(repo.join("c.rs"), "mine\n").unwrap();
+    until_swept(cx, |cx| view.read_with(cx, |view, cx| view.tools.changes.read(cx).lists(thread, "c.rs")));
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "from a terminal"]);
+    until_swept(cx, |cx| {
+        view.read_with(cx, |view, cx| view.tools.changes.read(cx).files_read(Diff::Changes(thread))) == Some(0)
+    });
 }
 
 /// The window's side of the Changes' menu: the scope picker opens it with
@@ -97,22 +115,39 @@ fn the_menus_hold_what_the_spec_names_and_a_scope_rereads(cx: &mut TestAppContex
         [
             ("All changes".into(), false),
             ("Uncommitted changes".into(), true),
+            ("Last turn".into(), false),
+            ("Commits".into(), false),
             ("Compare against".into(), false),
-            ("Collapse all files".into(), false),
-            ("Expand all files".into(), false),
-            ("Word wrap".into(), true),
             ("Hide whitespace changes".into(), false),
             ("Hide test files".into(), false),
-            ("Refresh".into(), false),
         ]
     );
+    // `Commits`, greyed in a menu opened while git is asked, takes its answer.
+    until(cx, |cx| {
+        view.read_with(cx, |view, _| !view.context_menu().unwrap().rows[3].as_ref().unwrap().0.disabled)
+    });
+    let (send, answer) = std::sync::mpsc::channel();
+    send.send(Ok(Vec::new())).unwrap();
+    view.update(cx, |view, cx| {
+        view.tools.changes.update(cx, |changes, cx| changes.wait_commits(Diff::Changes(thread), Ok(answer), cx))
+    });
+    tick(cx);
+    let row = cx.debug_bounds("context-menu-row-3").unwrap().center();
+    cx.simulate_mouse_move(row, None, gpui::Modifiers::none());
+    leap(cx, Duration::from_secs(1));
+    assert!(cx.debug_bounds("context-submenu").is_none(), "a greyed row has no list to open");
+    let says = cx.update(|window, _| window.debug_text("tooltip"));
+    assert_eq!(says.unwrap(), ["No commits on this branch"]);
     press("changes-scope", cx);
     assert_eq!(names(&view, cx), None, "a second press shuts it");
     press("changes-scope", cx);
-    let branches = view.read_with(cx, |view, cx| {
-        view.context_submenu_rows_for_test(MenuTarget::ChangesScope(Diff::Changes(thread)), Submenu::Changes(ChangesSub), cx)
-    });
-    assert!(!branches.is_empty(), "the checkout's branches");
+    let sub = |sub: ChangesSub, cx: &mut gpui::VisualTestContext| {
+        view.read_with(cx, |view, cx| {
+            view.context_submenu_rows_for_test(MenuTarget::ChangesScope(Diff::Changes(thread)), Submenu::Changes(sub), cx)
+        })
+    };
+    assert!(!sub(ChangesSub::Branches, cx).is_empty(), "the checkout's branches");
+    until(cx, |cx| !sub(ChangesSub::Commits, cx).is_empty());
     press("context-menu-row-0", cx);
     assert_eq!(
         view.read_with(cx, |view, cx| view.tools.changes.read(cx).scope_label(Diff::Changes(thread))).as_deref(),
@@ -121,14 +156,24 @@ fn the_menus_hold_what_the_spec_names_and_a_scope_rereads(cx: &mut TestAppContex
     wait_for_changes(&view, thread, cx, |changes, _| changes.lists(thread, "c.rs"));
     assert_eq!(listed(&view, cx), ["a.rs", "b.rs", "c.rs"], "all changes: the branch's commit too");
     assert!(cx.debug_bounds("changes-comparing").is_some(), "against the base, it says so");
+    let run = |verb, cx: &mut gpui::VisualTestContext| {
+        view.update(cx, |view, cx| {
+            view.tools.changes.update(cx, |changes, cx| changes.run_verb(Diff::Changes(thread), verb, cx))
+        })
+    };
+    run(ferrite_tools::changes::Verb::Commit(0), cx);
+    wait_for_changes(&view, thread, cx, |changes, diff| changes.files_read(diff) == Some(1));
+    assert_eq!(listed(&view, cx), ["c.rs"], "the newest commit alone");
+    run(ferrite_tools::changes::Verb::All, cx);
+    wait_for_changes(&view, thread, cx, |changes, diff| changes.files_read(diff) == Some(3));
     let c = (0..3)
         .find(|at| {
-            let head: &'static str = Box::leak(format!("changes-file-{at}").into_boxed_str());
+            let head: &'static str = Box::leak(format!("diff-file-{at}").into_boxed_str());
             cx.update(|window, _| window.debug_text(head)).is_some_and(|text| text.iter().any(|text| text == "c.rs"))
         })
         .expect("c.rs is listed");
     hover_file(c, cx);
-    press(Box::leak(format!("changes-open-{c}").into_boxed_str()), cx);
+    press(Box::leak(format!("diff-open-{c}").into_boxed_str()), cx);
     assert_eq!(view.read_with(cx, |view, _| view.active_surface(thread)), Some(SurfaceId::Files), "it opens in Files");
     let shown = view.read_with(cx, |view, cx| view.tools.files.read(cx).active_path(thread));
     assert_eq!(shown.as_deref().and_then(|path| path.file_name()), Some(std::ffi::OsStr::new("c.rs")), "{shown:?}");
@@ -145,10 +190,36 @@ fn the_stage_button_moves_a_file_into_and_out_of_the_index(cx: &mut TestAppConte
     };
     assert!(staged(&repo).is_empty());
     hover_file(0, cx);
-    let button = cx.debug_bounds("changes-stage-0").expect("a stage button on the first file");
+    let button = cx.debug_bounds("diff-stage-0").expect("a stage button on the first file");
     cx.simulate_click(button.center(), gpui::Modifiers::none());
     until(cx, |_| !staged(&repo).is_empty());
     assert_eq!(staged(&repo), ["a.rs"]);
+}
+
+/// Read over a few seconds, the pointer still on the button, the press can
+/// be taken back.
+#[gpui::test]
+fn the_stage_button_takes_a_second_press_where_the_pointer_rests(cx: &mut TestAppContext) {
+    let (view, thread, cx) = window("changes-stage-again", cx);
+    let repo = repo_of("changes-stage-again");
+    opened(&view, thread, cx);
+    hover_file(0, cx);
+    let button = cx.debug_bounds("diff-stage-0").expect("a stage button on the first file").center();
+    let index = |repo: &std::path::Path| {
+        let out = std::process::Command::new("git").args(["diff", "--cached", "--name-only"]).current_dir(repo).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    cx.simulate_click(button, gpui::Modifiers::none());
+    until(cx, |_| index(&repo) == "a.rs");
+    until(cx, |cx| {
+        view.read_with(cx, |view, cx| {
+            let diff = view.tools.changes.read(cx).view_for_test(Diff::Changes(thread)).unwrap().read(cx);
+            diff.files().iter().any(|file| file.path() == "a.rs" && file.staged)
+        })
+    });
+    leap(cx, Duration::from_secs(5));
+    cx.simulate_click(button, gpui::Modifiers::none());
+    until(cx, |_| index(&repo).is_empty());
 }
 
 fn repo_of(name: &str) -> std::path::PathBuf {
@@ -177,7 +248,7 @@ fn a_refused_stage_names_its_file_and_git_and_a_retry_stages_it(cx: &mut TestApp
     let lock = repo.join(".git/index.lock");
     std::fs::write(&lock, "").unwrap();
     hover_file(0, cx);
-    let button = cx.debug_bounds("changes-stage-0").unwrap();
+    let button = cx.debug_bounds("diff-stage-0").unwrap();
     cx.simulate_click(button.center(), gpui::Modifiers::none());
     view.update(cx, |view, cx| view.read_diff(Diff::Changes(thread), true, cx));
     wait_for_changes(&view, thread, cx, |changes, diff| changes.stage_failure_for_test(diff).is_some());
@@ -186,7 +257,7 @@ fn a_refused_stage_names_its_file_and_git_and_a_retry_stages_it(cx: &mut TestApp
     assert!(said.contains("a.rs") && said.contains("index.lock"), "{said}");
     std::fs::remove_file(&lock).unwrap();
     hover_file(0, cx);
-    let button = cx.debug_bounds("changes-stage-0").unwrap();
+    let button = cx.debug_bounds("diff-stage-0").unwrap();
     cx.simulate_click(button.center(), gpui::Modifiers::none());
     wait_for_changes(&view, thread, cx, |changes, diff| changes.stage_failure_for_test(diff).is_none());
     assert!(cx.debug_bounds("changes-stage-failure").is_none(), "the retry cleared it");
@@ -228,7 +299,7 @@ fn window_of_files<'a>(
 }
 
 fn file_head(at: usize, cx: &mut gpui::VisualTestContext) -> Option<gpui::Bounds<gpui::Pixels>> {
-    cx.debug_bounds(Box::leak(format!("changes-file-{at}").into_boxed_str()))
+    cx.debug_bounds(Box::leak(format!("diff-file-{at}").into_boxed_str()))
 }
 
 /// The pointer on file `at`'s row, which shows its doors.
@@ -239,7 +310,7 @@ fn hover_file(at: usize, cx: &mut gpui::VisualTestContext) {
 }
 
 fn scroll_down(by: f32, cx: &mut gpui::VisualTestContext) {
-    let list = cx.debug_bounds("changes-scroll").expect("the list");
+    let list = cx.debug_bounds("diff-scroll").expect("the list");
     cx.simulate_event(gpui::ScrollWheelEvent {
         position: list.center(),
         delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-by))),
@@ -251,7 +322,7 @@ fn scroll_down(by: f32, cx: &mut gpui::VisualTestContext) {
 
 /// The first file whose head is in view below the list's top, and where.
 fn first_head_in_view(files: usize, cx: &mut gpui::VisualTestContext) -> (usize, gpui::Pixels) {
-    let top = cx.debug_bounds("changes-scroll").unwrap().top();
+    let top = cx.debug_bounds("diff-scroll").unwrap().top();
     (0..files)
         .find_map(|at| file_head(at, cx).filter(|head| head.top() >= top).map(|head| (at, head.top())))
         .expect("a head in view")
@@ -291,8 +362,81 @@ fn show_changes_brings_a_file_far_down_the_list_into_view(cx: &mut TestAppContex
     cx.simulate_click(link.center(), gpui::Modifiers::none());
     tick(cx);
     tick(cx);
-    let list = cx.debug_bounds("changes-scroll").unwrap();
+    let list = cx.debug_bounds("diff-scroll").unwrap();
     let head = file_head(25, cx).expect("f025.rs is laid out");
     assert!(head.top() >= list.top() && head.bottom() <= list.bottom(), "its head is in view");
-    assert!(cx.debug_bounds("panel-hunks-25").is_some(), "unfolded");
+    assert!(cx.debug_bounds("diff-row-25-0").is_some(), "unfolded");
+}
+
+/// A press on a line keeps the keyboard in the diff, so a comment can be
+/// written there; saved, it waits in the Thread's prompt.
+#[gpui::test]
+fn a_comment_on_a_changed_line_waits_in_the_threads_prompt(cx: &mut TestAppContext) {
+    let (view, thread, cx) = window("changes-comment", cx);
+    opened(&view, thread, cx);
+    let line = cx.debug_bounds("diff-row-0-1").expect("a line of the first file");
+    cx.simulate_click(line.center(), gpui::Modifiers::none());
+    tick(cx);
+    let door = cx.debug_bounds("diff-add-comment").expect("the picked line's button");
+    cx.simulate_click(door.center(), gpui::Modifiers::none());
+    tick(cx);
+    cx.simulate_input("keep this");
+    cx.simulate_keystrokes("enter");
+    tick(cx);
+    assert!(cx.debug_bounds("diff-comment").is_some(), "it hangs under its line");
+    let waiting = view.read_with(cx, |view, cx| view.panes[0].read(cx).composer.read(cx).review_comments().len());
+    assert_eq!(waiting, 1);
+    cx.simulate_keystrokes("escape");
+    tick(cx);
+    cx.simulate_input("go");
+    let prompt = view.read_with(cx, |view, cx| view.panes[0].read(cx).composer.read(cx).text().to_string());
+    assert_eq!(prompt, "go", "Escape hands the keyboard back to the prompt");
+}
+
+/// A comment waits in the prompt while its file changes with no diff open
+/// to show it: it is sent at the line it stands on by then.
+#[gpui::test]
+fn a_waiting_comment_follows_its_line_with_no_diff_shown(cx: &mut TestAppContext) {
+    let (view, _fake, repo, thread, cx) = window_with_agent("changes-comment-follows", cx);
+    opened(&view, thread, cx);
+    let line = cx.debug_bounds("diff-row-0-2").expect("the edited line");
+    cx.simulate_click(line.center(), gpui::Modifiers::none());
+    tick(cx);
+    cx.simulate_keystrokes("c");
+    tick(cx);
+    cx.simulate_input("keep this");
+    cx.simulate_keystrokes("enter");
+    tick(cx);
+    let sent = |cx: &mut gpui::VisualTestContext| {
+        view.read_with(cx, |view, cx| view.panes[0].read(cx).composer.read(cx).prompt())
+    };
+    assert_eq!(sent(cx), "a.rs:2\n+2\nkeep this");
+    view.update(cx, |view, cx| view.upsert_surface(thread, SurfaceId::Files, cx));
+    tick(cx);
+    assert!(cx.debug_bounds("changes").is_none(), "Files shows in the Panel");
+    std::fs::write(repo.join("a.rs"), "zero\none\n2\n").unwrap();
+    until_swept(cx, |cx| sent(cx) == "a.rs:3\n+2\nkeep this");
+    std::fs::remove_file(repo.join("a.rs")).unwrap();
+    until_swept(cx, |cx| sent(cx) == "a.rs (the quoted lines have since changed or gone)\n+2\nkeep this");
+}
+
+/// From the Changes tab ↓ goes into its lines, where the arrows walk.
+#[gpui::test]
+fn down_from_the_tab_goes_into_the_lines(cx: &mut TestAppContext) {
+    let (view, thread, cx) = window("changes-down", cx);
+    opened(&view, thread, cx);
+    cx.simulate_keystrokes("f6");
+    tick(cx);
+    assert!(super::panel_focus::focused_control(&view, cx).is_some(), "the keyboard is on the tab");
+    let picked = |cx: &mut gpui::VisualTestContext| {
+        view.read_with(cx, |view, cx| {
+            view.tools.changes.read(cx).view_for_test(Diff::Changes(thread)).unwrap().read(cx).picked_lines()
+        })
+    };
+    cx.simulate_keystrokes("down");
+    tick(cx);
+    assert_eq!(picked(cx), Some((1, 1)), "the first line");
+    cx.simulate_keystrokes("down");
+    tick(cx);
+    assert_eq!(picked(cx), Some((2, 2)));
 }

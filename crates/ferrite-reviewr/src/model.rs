@@ -1,5 +1,7 @@
 //! The review model: scopes, changed files, and the session's comments, never lost to a refresh.
 
+use std::sync::Arc;
+
 /// Which set of changes the Changes view shows.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Scope {
@@ -139,6 +141,28 @@ pub struct Reply {
     pub text: String,
 }
 
+/// Where a comment's lines stand in its side of the file as it reads now.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Stands {
+    /// From line `start` to line `end`; not `whole` once some of them changed.
+    On { start: u32, end: u32, whole: bool },
+    /// Nowhere, every one changed or gone. The last line left of those that stood above them, 0
+    /// for none.
+    Gone { after: u32 },
+    /// Here or at another place that reads the same.
+    About { start: u32, end: u32 },
+}
+
+impl Stands {
+    /// The line the comment hangs under.
+    pub fn last(self) -> u32 {
+        match self {
+            Stands::On { end, .. } | Stands::About { end, .. } => end,
+            Stands::Gone { after } => after.max(1),
+        }
+    }
+}
+
 /// A reviewer comment anchored to a run of diff lines, carrying the snippet.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Comment {
@@ -153,21 +177,63 @@ pub struct Comment {
     pub diff_anchored: bool,
     /// Where the new side was read.
     pub rev: Rev,
+    /// The whole of its side of the file as it was read for the comment, which its lines are
+    /// followed from; none once it has been through a saved draft.
+    pub read: Option<Arc<str>>,
+    /// Its side of the file as last read since, and where its lines stand there; none until then.
+    pub now: Option<(Arc<str>, Stands)>,
     /// The thread under it, oldest first.
     pub replies: Vec<Reply>,
 }
 
 impl Comment {
-    /// The `path:start-end` (or `path:line`) location, with ` (removed)` when old-side.
+    /// Where its lines stand, as far as its file was read.
+    pub fn stands(&self) -> Stands {
+        let made = Stands::On { start: self.start, end: self.end, whole: true };
+        self.now.as_ref().map_or(made, |(_, stands)| *stands)
+    }
+
+    /// Its side of the file reads `now`: find its lines there. Whether they stand elsewhere than
+    /// they did. A removed line keeps its number where it is not found: `now` is then the old side
+    /// of another base.
+    pub fn follow(&mut self, now: &Arc<str>) -> bool {
+        let (was, stands) = (self.stands(), crate::ferrite::stands(self, now));
+        if self.side == Side::Old && !matches!(stands, Stands::On { whole: true, .. }) {
+            return false;
+        }
+        if self.now.as_ref().is_none_or(|(text, _)| text != now) {
+            self.now = Some((now.clone(), stands));
+        }
+        was != stands
+    }
+
+    /// The `path:start-end` (or `path:line`) location its lines stand at, with ` (removed)` when
+    /// old-side. Lines that changed or went are said so, and no line is named as theirs.
     pub fn location(&self) -> String {
-        let range = if self.start == self.end {
-            format!("{}:{}", self.file, self.start)
-        } else {
-            format!("{}:{}-{}", self.file, self.start, self.end)
+        const CHANGED: &str = "quoted lines have since changed or gone";
+        let file = &self.file;
+        let lines =
+            |start, end| if start == end { format!("{start}") } else { format!("{start}-{end}") };
+        let range = match self.stands() {
+            Stands::On { start, end, whole: true } => format!("{file}:{}", lines(start, end)),
+            Stands::On { start, end, whole: false } => {
+                format!("{file}:{} (some of the {CHANGED})", lines(start, end))
+            }
+            Stands::Gone { after: 0 } => format!("{file} (the {CHANGED})"),
+            Stands::Gone { after } => format!("{file}, after line {after} (the {CHANGED})"),
+            Stands::About { start, end } => format!("{file}, about line {}", lines(start, end)),
         };
-        match self.side {
-            Side::New => range,
-            Side::Old => format!("{range} (removed)"),
+        match (self.side, &self.rev) {
+            (Side::New, Rev::Worktree) => range,
+            (Side::Old, Rev::Worktree) => format!("{range} (removed)"),
+            (Side::New, Rev::Commit(pick)) => {
+                let newest = crate::git::abbreviate_oid(&pick.newest);
+                format!("{range} (as of commit {newest})")
+            }
+            (Side::Old, Rev::Commit(pick)) => {
+                let oldest = crate::git::abbreviate_oid(&pick.oldest);
+                format!("{range} (removed, as of commit {oldest}^)")
+            }
         }
     }
 }
@@ -207,6 +273,13 @@ impl CommentStore {
         self.ids.push(self.next_id);
         self.next_id += 1;
         self.items.len() - 1
+    }
+
+    /// The worktree's `file` reads `now` on `side`: the comments on it stand where their lines do
+    /// there. Whether any moved.
+    pub fn follow(&mut self, file: &str, side: Side, now: &Arc<str>) -> bool {
+        let on = |c: &&mut Comment| c.rev == Rev::Worktree && c.side == side && c.file == file;
+        self.items.iter_mut().filter(on).fold(false, |moved, comment| comment.follow(now) || moved)
     }
 
     /// The id of the comment at `index`.
@@ -271,6 +344,8 @@ mod tests {
             text: text.into(),
             diff_anchored: true,
             rev: Rev::Worktree,
+            read: None,
+            now: None,
             replies: Vec::new(),
         }
     }
@@ -315,6 +390,26 @@ mod tests {
         assert_eq!(c.location(), "a.rs:40");
         c.side = Side::Old;
         assert_eq!(c.location(), "a.rs:40 (removed)");
+        c.rev = Rev::Commit(super::CommitPick::single("0123456789"));
+        assert_eq!(c.location(), "a.rs:40 (removed, as of commit 0123456^)");
+        c.side = Side::New;
+        assert_eq!(c.location(), "a.rs:40 (as of commit 0123456)");
+    }
+
+    #[test]
+    fn a_removed_line_keeps_its_number_where_another_base_lacks_it() {
+        let mut s = CommentStore::new();
+        s.add(Comment {
+            side: Side::Old,
+            lines: "-b".into(),
+            read: Some("a\nb\n".into()),
+            ..comment("a.rs", 2, 2, "x")
+        });
+        assert!(!s.follow("a.rs", Side::Old, &"a\nc\n".into()));
+        assert_eq!(s.get(0).unwrap().location(), "a.rs:2 (removed)");
+        assert!(!s.follow("a.rs", Side::New, &"n\na\nb\n".into()), "the other side");
+        assert!(s.follow("a.rs", Side::Old, &"n\na\nb\n".into()));
+        assert_eq!(s.get(0).unwrap().location(), "a.rs:3 (removed)");
     }
 
     #[test]

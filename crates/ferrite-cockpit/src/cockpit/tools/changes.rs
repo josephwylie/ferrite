@@ -6,7 +6,7 @@
 //! says as a `ChangesEvent`. Git and the forge are the window's, so the root
 //! asks them and hands the answers to the view.
 
-use ferrite_tools::changes::{ChangesEvent, ChangesInputs, ChangesView, Diff, Origin};
+use ferrite_tools::changes::{ChangesEvent, ChangesInputs, ChangesView, Diff, Origin, Reading};
 use ferrite_ui::source::Source;
 use gpui::{App, AppContext as _, Context, Div, Entity};
 
@@ -42,13 +42,14 @@ impl CockpitView {
     /// pull request's Code is drawn by a view of its own
     /// (`ferrite_tools::changes::ChangesPane`), which its reader holds.
     pub(in crate::cockpit) fn changes_pane(&self, diff: Diff, cx: &mut Context<Self>) -> Div {
-        let inputs = self.changes_inputs(diff);
+        let inputs = self.changes_inputs(diff, cx);
         self.tools.changes
             .update(cx, |changes, cx| changes.pane(diff, inputs, cx))
     }
 
-    /// What `diff` draws of the window: its branch names and its `⋯`.
-    pub(in crate::cockpit) fn changes_inputs(&self, diff: Diff) -> ChangesInputs {
+    /// What `diff` draws of the window: its branch names, its scope's menu
+    /// and the prompt its comments go to.
+    pub(in crate::cockpit) fn changes_inputs(&self, diff: Diff, cx: &App) -> ChangesInputs {
         let thread = diff.local_thread();
         ChangesInputs {
             head: thread.and_then(|thread| self.thread_branch(thread)),
@@ -56,14 +57,45 @@ impl CockpitView {
                 .and_then(|thread| self.facts.get(thread))
                 .and_then(|facts| facts.default_branch.clone()),
             scope: self.doors().door(MenuTarget::ChangesScope(diff)),
+            composer: thread
+                .and_then(|thread| self.panes.get(self.pane_for(thread)?))
+                .map(|pane| pane.read(cx).composer.clone()),
         }
     }
 
-    /// `diff`, made and read the first time it is asked for.
+    /// `diff`, made and read the first time it is asked for. A pull
+    /// request's is read once its snapshot says where its head is, and again
+    /// each time that moves.
     pub(in crate::cockpit) fn ensure_diff(&mut self, diff: Diff, cx: &mut Context<Self>) {
-        if self.tools.changes.update(cx, |changes, _| changes.make(diff)) {
+        let head = match diff {
+            Diff::Changes(_) => None,
+            Diff::PullRequest(target) => match self.pull_request.read(cx).snapshot(target) {
+                Some(pr) => pr.head_oid.clone(),
+                None => return,
+            },
+        };
+        if self.tools.changes.update(cx, |changes, cx| changes.make(diff, cx)) {
             self.read_diff(diff, false, cx);
         }
+        if let Some(head) = head {
+            self.tools.changes.update(cx, |changes, cx| changes.at(diff, &head, cx));
+        }
+    }
+
+    /// Ask where `thread`'s checkout stands; its Changes are read again if
+    /// it moved since they were.
+    pub(in crate::cockpit) fn look_at_changes(&mut self, thread: ThreadKey, cx: &mut Context<Self>) {
+        let diff = Diff::Changes(thread);
+        if !self.tools.changes.read(cx).wants_look(diff) {
+            return;
+        }
+        let Some(origin) = self.changes_origin(diff, cx) else {
+            return;
+        };
+        let answer = self
+            .cockpit
+            .update(cx, |cockpit, _| cockpit.changes_revision(diff.machine(), origin.root()));
+        self.tools.changes.update(cx, |changes, cx| changes.wait_look(diff, origin, answer, cx));
     }
 
     /// Ask for `diff` in its scope, and hand the answer to the Changes.
@@ -71,14 +103,20 @@ impl CockpitView {
         let Some(origin) = self.changes_origin(diff, cx) else {
             return;
         };
-        let Some((generation, scope)) = self
+        let Some((generation, reading)) = self
             .tools.changes
             .update(cx, |changes, cx| changes.begin_read(diff, keep_shown, cx))
         else {
             return;
         };
-        match diff {
-            Diff::Changes(_) => {
+        match (diff, reading) {
+            (Diff::Changes(_), Reading::Review(read)) => {
+                let answer = self
+                    .cockpit
+                    .update(cx, |cockpit, _| cockpit.review_diff(diff.machine(), origin.root(), read));
+                self.tools.changes.update(cx, |changes, cx| changes.wait_files(diff, generation, origin, answer, cx));
+            }
+            (Diff::Changes(_), Reading::Changes(scope)) => {
                 let answer = self
                     .cockpit
                     .update(cx, |cockpit, _| cockpit.changes(diff.machine(), origin.root(), scope));
@@ -86,18 +124,19 @@ impl CockpitView {
                     changes.wait_local(diff, generation, origin, answer, cx)
                 });
             }
-            Diff::PullRequest(target) => {
+            (Diff::PullRequest(target), _) => {
                 let answer = if !crate::cockpit::reads_forge(self.cockpit.read(cx), origin.root()) {
                     Err(std::io::Error::other(
                         "No published diff fixture for this pull request",
                     ))
                 } else {
+                    let url = self.pr_url(target, cx);
                     self.cockpit.update(cx, |cockpit, _| {
-                        cockpit.review_pull_request_diff(diff.machine(), origin.root(), target.number)
+                        cockpit.review_pull_request_diff(diff.machine(), origin.root(), target.number, url.as_deref())
                     })
                 };
                 self.tools.changes.update(cx, |changes, cx| {
-                    changes.wait_published(diff, generation, origin, answer, cx)
+                    changes.wait_files(diff, generation, origin, answer, cx)
                 });
             }
         }
@@ -150,8 +189,15 @@ impl CockpitView {
                 }
             }
             ChangesEvent::Scope { diff } => {
+                if let Some(origin) = self.changes_origin(*diff, cx) {
+                    let commits = self
+                        .cockpit
+                        .update(cx, |cockpit, _| cockpit.review_commits(diff.machine(), origin.root()));
+                    self.tools.changes.update(cx, |changes, cx| changes.wait_commits(*diff, commits, cx));
+                }
                 self.toggle_door(Door::new(MenuTarget::ChangesScope(*diff), Edge::Left), cx)
             }
+            ChangesEvent::Commits { diff } => self.refresh_context_menu(MenuTarget::ChangesScope(*diff), cx),
             ChangesEvent::Base { diff, at } => {
                 self.open_context_menu(MenuTarget::ChangesBase(*diff), *at, cx)
             }

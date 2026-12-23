@@ -921,9 +921,8 @@ fn build(state: &str, label: &str) -> (Scene, Setup) {
             let (scene, _) = nav();
             let setup: Setup = Box::new(|view, window, cx| {
                 let thread = view.cockpit.read(cx).roster().focused_thread().expect("focus");
-                ferrite_ui::motion::hover_listener(format!("nav-thread-0-{}", thread.thread().get()).into())(
-                    &true, window, cx,
-                );
+                let row = format!("nav-thread-0-{}", thread.thread().get());
+                ferrite_ui::motion::turn_row(&row.into(), true, None, window, cx);
                 right_click_when_drawn(thread, 8, false, window, cx);
             });
             (scene, setup)
@@ -933,9 +932,8 @@ fn build(state: &str, label: &str) -> (Scene, Setup) {
             let (scene, _) = nav();
             let setup: Setup = Box::new(|view, window, cx| {
                 let thread = view.cockpit.read(cx).roster().focused_thread().expect("focus");
-                ferrite_ui::motion::hover_listener(format!("nav-thread-0-{}", thread.thread().get()).into())(
-                    &true, window, cx,
-                );
+                let row = format!("nav-thread-0-{}", thread.thread().get());
+                ferrite_ui::motion::turn_row(&row.into(), true, None, window, cx);
                 right_click_when_drawn(thread, 8, true, window, cx);
             });
             (scene, setup)
@@ -1008,12 +1006,11 @@ fn build(state: &str, label: &str) -> (Scene, Setup) {
         // (end WP-B)
 
         // ---- WP-C scene arms (append above the end line)
-        // The Pane head with a checkout, drift, dirt and a PR whose CI is
+        // The Pane head with a checkout and a PR whose CI is
         // failing, with its checks card open under the chip.
         "chrome" => {
             let (scene, _) = legacy("live");
             let setup: Setup = Box::new(|view, _, cx| {
-                use ferrite_core::checkout::BranchStatus;
                 use ferrite_core::pull_request::{Check, CheckState, PrState, PullRequest};
                 let thread = view.panes[0].thread().expect("a Thread Pane");
                 let run = |name: &str, state, detail: &str, url: bool| Check {
@@ -1023,17 +1020,7 @@ fn build(state: &str, label: &str) -> (Scene, Setup) {
                     detail: detail.into(),
                     url: url.then(|| "https://example.com/run".into()),
                 };
-                view.facts.set_branches(vec![(
-                    thread,
-                    Some(BranchStatus {
-                        branch: Some("feat/pane-chrome".into()),
-                        upstream: Some("origin/feat/pane-chrome".into()),
-                        ahead: 2,
-                        behind: 1,
-                        dirty: 3,
-                        changes: None,
-                    }),
-                )]);
+                view.facts.set_branches(vec![(thread, Some("feat/pane-chrome".into()))]);
                 view.facts.pr_answered(
                     thread,
                     Some(PullRequest {
@@ -1071,7 +1058,6 @@ fn build(state: &str, label: &str) -> (Scene, Setup) {
         "checkscard" => {
             let (scene, _) = legacy("live");
             let setup: Setup = Box::new(|view, _, cx| {
-                use ferrite_core::checkout::BranchStatus;
                 use ferrite_core::pull_request::{Check, CheckState, PrState, PullRequest};
                 let thread = view.panes[0].thread().expect("a Thread Pane");
                 let run = |name: &str, state, detail: &str| Check {
@@ -1081,13 +1067,7 @@ fn build(state: &str, label: &str) -> (Scene, Setup) {
                     detail: detail.into(),
                     url: Some("https://example.com/run".into()),
                 };
-                view.facts.set_branches(vec![(
-                    thread,
-                    Some(BranchStatus {
-                        branch: Some("feat/pane-chrome".into()),
-                        ..Default::default()
-                    }),
-                )]);
+                view.facts.set_branches(vec![(thread, Some("feat/pane-chrome".into()))]);
                 view.facts.pr_answered(
                     thread,
                     Some(PullRequest {
@@ -1995,16 +1975,10 @@ fn nav() -> (Scene, Setup) {
     // Worktree branches and subagent counts beside titles long and short:
     // the title keeps its floor, the branch and then the count give way.
     let setup: Setup = Box::new(move |view, _, cx| {
-        let branch = |name: &str| {
-            Some(ferrite_core::checkout::BranchStatus {
-                branch: Some(name.into()),
-                ..Default::default()
-            })
-        };
         view.facts.set_branches(vec![
-            (harness, branch("worktree-pay-api-migration-cleanup")),
-            (notes, branch("feat/cash-webhook-retries")),
-            (sync, branch("fix/sync")),
+            (harness, Some("worktree-pay-api-migration-cleanup".into())),
+            (notes, Some("feat/cash-webhook-retries".into())),
+            (sync, Some("fix/sync".into())),
         ]);
         cx.notify();
     });

@@ -326,12 +326,12 @@ fn a_project_pr_reads_published_code_without_a_thread(cx: &mut TestAppContext) {
             .read_with(cx, |view, cx| view.tools.changes.read(cx).files_read(Diff::PullRequest(target)))
             == Some(1)
     });
-    let row = cx.debug_bounds("changes-file-0").expect("the file's row");
+    let row = cx.debug_bounds("diff-file-0").expect("the file's row");
     cx.simulate_mouse_move(row.center(), None, gpui::Modifiers::none());
     cx.run_until_parked();
-    assert!(!shows(cx, "changes-stage-0"));
-    assert!(!shows(cx, "changes-open-0"));
-    assert!(shows(cx, "changes-reviewed-0"), "its review mark under the pointer");
+    assert!(!shows(cx, "diff-stage-0"));
+    assert!(!shows(cx, "diff-open-0"));
+    assert!(shows(cx, "diff-reviewed-0"), "its review mark under the pointer");
     click(cx, "pr-tab-Timeline");
     assert!(shows(cx, "pr-snippet-0"));
     assert!(shows(cx, "pr-reply-0-0"));
@@ -348,6 +348,12 @@ fn a_project_pr_opened_on_code_reads_its_diff(cx: &mut TestAppContext) {
         let files = ferrite_core::protocol::sides_of_unified("diff --git a/remote.rs b/remote.rs\n--- a/remote.rs\n+++ b/remote.rs\n@@ -1 +1 @@\n-old\n+remote\n");
         view.cockpit.update(cx, |cockpit, _| cockpit.fixture_forge_diff(world.path.clone(), 7, files));
         view.cockpit.update(cx, |cockpit, _| cockpit.fixture_forge_diff(world.path.clone(), 3, Vec::new()));
+        let pr = ReviewPullRequest {
+            noun: "PR".into(),
+            pr: Ok(WirePr { number: 3, ..full_pr() }),
+            unread: None,
+        };
+        view.cockpit.update(cx, |cockpit, _| cockpit.fixture_forge_numbered(world.path.clone(), 3, pr));
     });
     let read = |number: u64, cx: &mut gpui::VisualTestContext| {
         let diff = Diff::PullRequest(PrTarget::project(world.project, number));

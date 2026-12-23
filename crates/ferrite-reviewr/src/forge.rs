@@ -676,6 +676,20 @@ fn addressed(url: &str) -> Option<(crate::git::RepoTarget, u64)> {
     Some((crate::git::RepoTarget::with_path(forge, host, &[owner, name])?, number.parse().ok()?))
 }
 
+/// The repository of pull request `number`: the one its address `url` names, else the one `repo`
+/// is a checkout of. A fork's clone has two with a #48.
+fn numbered_repository(
+    repo: &Path,
+    config: &crate::config::PluginConfig,
+    number: u64,
+    url: Option<&str>,
+) -> Result<crate::git::RepoTarget, PrView> {
+    match url.and_then(addressed) {
+        Some((target, of)) if of == number => Ok(target),
+        _ => github_repository(repo, config),
+    }
+}
+
 /// Pull request `number`, whole, of the repository its address `url` names, else of the one
 /// `repo` is a checkout of. The checkout's branch plays no part, so it reads the same from any
 /// checkout.
@@ -686,12 +700,9 @@ pub fn fetch_numbered(
     number: u64,
     url: Option<&str>,
 ) -> PrView {
-    let target = match url.and_then(addressed) {
-        Some((target, of)) if of == number => target,
-        _ => match github_repository(repo, config) {
-            Ok(target) => target,
-            Err(view) => return view,
-        },
+    let target = match numbered_repository(repo, config, number, url) {
+        Ok(target) => target,
+        Err(view) => return view,
     };
     let forge = crate::git::Forge::GitHub;
     within(READ_DEADLINE, PrView::TimedOut(forge), |cancelled| {
