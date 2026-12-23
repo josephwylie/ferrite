@@ -812,7 +812,13 @@ impl Log {
     /// it. A write the disk refuses keeps the records for the next try and
     /// refuses every commit behind them.
     pub(super) fn write(&self) -> io::Result<()> {
-        self.write_to(self.disk().as_mut())
+        let written = self.write_to(self.disk().as_mut());
+        if written.is_ok() {
+            // Once the log is let go of: the worker passes over one that is
+            // held, and would sync this only on its next sweep.
+            self.shared.worker().poke();
+        }
+        written
     }
 
     fn write_to(&self, disk: Option<&mut Disk>) -> io::Result<()> {
@@ -823,9 +829,6 @@ impl Log {
         // No commit may land later than whoever asked for it was told it did
         // not.
         let written = caught(|| self.write_entries(disk)).inspect_err(|error| self.refuse_commits(error));
-        if written.is_ok() {
-            self.shared.worker().poke();
-        }
         let mut pending = lock(&self.pending);
         heard(&mut pending.unwritable, &written);
         written

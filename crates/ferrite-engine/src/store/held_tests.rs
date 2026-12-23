@@ -5,6 +5,7 @@
 use super::compat_tests::{plant, scratch};
 use super::*;
 use ferrite_core::activity::ActivityLimits;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 fn main() -> WorkspaceBinding {
     WorkspaceBinding::Main {
@@ -41,6 +42,32 @@ fn a_held_prompt_is_in_the_log_until_something_becomes_of_it() {
     let read = store.load(id).unwrap();
     assert_eq!(read.prompt_texts(), ["text of read"], "only what an agent has is history");
     assert_eq!(read.inputs().len(), 1, "and only that is drawn");
+}
+
+/// A prompt's agent waits for its sync, which starts as soon as the line is
+/// written: none is left for the worker's next look, half a second on.
+#[test]
+fn a_held_prompt_is_synced_as_soon_as_it_is_written() {
+    let store = Store::open(scratch("held-at-once")).unwrap();
+    let (_id, mut writer) = store.create(Provider::Claude, None, main()).unwrap();
+    // Whoever asks after the log meanwhile makes its writer hold it longer.
+    let (log, over) = (writer.log.clone(), std::sync::Arc::new(AtomicBool::new(false)));
+    let asking = over.clone();
+    let asks = std::thread::spawn(move || {
+        while !asking.load(Ordering::Relaxed) {
+            log.wake();
+        }
+    });
+    let late = (0..200)
+        .filter(|prompt| {
+            let asked = std::time::Instant::now();
+            hold(&mut writer, &format!("prompt-{prompt}"), &[]);
+            asked.elapsed() >= std::time::Duration::from_millis(400)
+        })
+        .count();
+    over.store(true, Ordering::Relaxed);
+    asks.join().unwrap();
+    assert!(late <= 2, "{late} of 200 waited, which a busy drive does not explain");
 }
 
 /// A long Thread's revive reads from a base; a rewind and a reset take what
