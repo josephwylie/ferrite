@@ -26,7 +26,7 @@ use ferrite_core::project::ProjectId;
 use ferrite_core::protocol::{Done, ServerMessage, TaskAction, WireError, WorkflowAction};
 use ferrite_core::provider::ProviderChoice;
 use ferrite_core::settings::Settings;
-use ferrite_engine::store::{Receipt, Store};
+use ferrite_engine::store::{wait_all, Receipt, Store};
 use ferrite_engine::workspace;
 use ferrite_core::{Attention, ThreadId, ThreadOwner};
 
@@ -401,8 +401,15 @@ impl Server {
         };
         let repo = project.root.clone();
         let known = worktree.or_else(|| self.factory.task(&hire.task)?.worktree.clone());
+        // The Worker this one replaces may still be making it.
+        let making: Vec<Receipt> = known.iter().filter_map(|path| self.engine.making_worktree(path)).collect();
+        let hires = self.hires.entry(hire.task.clone()).or_default();
+        *hires += 1;
+        let nth = *hires;
         let (listed, branch) = (repo.clone(), hire.branch.clone());
         let standing = move || {
+            // Refused, no worktree stands there, and this start makes it.
+            let _ = wait_all(&making);
             // A start whose record was lost may have made the Task's
             // worktree already: its branch is reused, never made twice.
             let known = known.or_else(|| {
@@ -415,10 +422,11 @@ impl Server {
             Ok(known.filter(|path| path.exists()))
         };
         self.apart(standing, move |server, standing| {
-            // Stopped or deleted meanwhile, it wants no Worker.
+            // Stopped or deleted meanwhile, it wants no Worker; sent to
+            // another Step, not this one.
             let task = server.factory.task(&hire.task);
             let wanted = task.is_some_and(|task| task.status == factory_board::Status::Working);
-            if wanted {
+            if wanted && server.hires.get(&hire.task) == Some(&nth) {
                 server.open_worker(hire, repo, standing);
             }
         });

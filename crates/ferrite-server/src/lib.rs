@@ -597,6 +597,9 @@ struct Server {
     /// Who waits to hear what a deleted Task's worktree, by its path, left
     /// behind.
     deletions: HashMap<PathBuf, factory::Deleted>,
+    /// How many Workers each Task has asked for since boot: only the last
+    /// one asked for is opened.
+    hires: HashMap<String, u64>,
     /// Who said something to a Coordinator that is being started.
     hails: BTreeMap<ProjectId, Vec<(ferrite_engine::api::CallerId, String)>>,
     /// The board revision the windows were last told.
@@ -757,6 +760,7 @@ impl Server {
             forge: Default::default(),
             factory,
             deletions: HashMap::new(),
+            hires: HashMap::new(),
             hails: BTreeMap::new(),
             told_factory: None,
             task_alerts: Vec::new(),
