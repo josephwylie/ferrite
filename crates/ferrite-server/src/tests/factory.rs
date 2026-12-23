@@ -487,6 +487,37 @@ fn a_task_is_stopped_resumed_and_deleted_leaving_dirty_work_alone() {
     );
 }
 
+/// A Task deleted just before the Server stops takes its Worker and its
+/// worktree with it, however slow the disk.
+#[test]
+fn a_task_deleted_as_the_server_stops_leaves_nothing() {
+    use ferrite_core::disk::slow;
+    let (harness, project, _repo) = factory_project("factory-delete-stop");
+    let mut window = attach(&harness.address);
+    let mut caller = call(&harness);
+    let started = caller.answer("1", "task.start", serde_json::json!({ "project": project, "instructions": "Bump" }));
+    let task = started["result"]["task"]["id"].as_str().unwrap_or_else(|| panic!("{started}")).to_string();
+    let worker = worker_of(&mut caller, &task);
+    let agent = harness.sessions.recv_timeout(PATIENCE).unwrap();
+    caller.answer("2", "task.stop", serde_json::json!({ "task": task }));
+    turn_ends(&agent);
+    caller.answer("3", "agent.wait", serde_json::json!({ "thread": worker }));
+    let tree = task_until(&mut caller, &task, |task| task["worktree"].is_string());
+    let tree = PathBuf::from(tree["worktree"].as_str().unwrap());
+    assert!(tree.exists());
+
+    slow::delay(Duration::from_millis(100));
+    let delete = Op::Task { action: protocol::TaskAction::Delete { task } };
+    for (id, op) in [(20, delete), (21, Op::Stop { when: When::Now })] {
+        window.client.send(&ClientMessage::Command(protocol::Command { id, op })).unwrap();
+    }
+    assert_eq!(harness.server.join().unwrap(), 0);
+    slow::delay(Duration::ZERO);
+
+    assert!(!tree.exists(), "its worktree stayed");
+    assert!(!harness.dir.join("threads").join(worker.to_string()).exists(), "its Worker stayed");
+}
+
 /// G7: a save is checked against the skills the Server finds installed
 /// in the Workflow's Project, the same from the CLI and from a window,
 /// whatever the window believes is installed.

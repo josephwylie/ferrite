@@ -563,9 +563,12 @@ struct Server {
     settings_dir: PathBuf,
     /// `stop` was asked for: at once, or once every agent is idle.
     stopping: Option<When>,
+    /// When it stops whatever is under way (`stops`).
+    stops_by: Option<Instant>,
     /// `restart` was asked for, likewise, and how far it has come.
     restart: Option<handoff::Restart>,
-    /// How long a restart that is due waits for every Thread to be frozen
+    /// How long a restart that is due waits for every Thread to be frozen,
+    /// and a stop for what is under way
     /// ([`handoff::QUIESCE`], or a test's).
     quiesce: Duration,
     /// This process among every Server's (`welcome`): a restart that hands
@@ -741,6 +744,7 @@ impl Server {
             swept: Instant::now(),
             defaults,
             stopping: None,
+            stops_by: None,
             restart: None,
             quiesce: handoff::QUIESCE,
             instance: handoff::instance(),
@@ -868,17 +872,10 @@ impl Server {
             self.forward_browser_requests();
             self.broadcast();
             self.api.pump(&self.engine);
-            if let Some(why) = signals::stop_requested() {
+            if let Some(why) = self.stops() {
                 ferrite_core::log!("server: stopping: {why}");
                 self.stop();
                 return 0;
-            }
-            if let Some(when) = self.stopping {
-                if when == When::Now || self.engine.idle() {
-                    ferrite_core::log!("server: stopping, as a window asked");
-                    self.stop();
-                    return 0;
-                }
             }
             if let Some(code) = self.serve_restart() {
                 return code;
@@ -2094,6 +2091,22 @@ impl Server {
         if self.adding.as_ref().is_some_and(|adding| adding.client == id) {
             self.adding = None;
         }
+    }
+
+    /// Why this Server stops now, if it does: it was asked to, and each act
+    /// it took on before is done, or had [`handoff::QUIESCE`] to be.
+    fn stops(&mut self) -> Option<&'static str> {
+        let asked = signals::stop_requested().or_else(|| {
+            let when = self.stopping?;
+            (when == When::Now || self.engine.idle()).then_some("a window asked")
+        });
+        let Some(why) = asked else {
+            self.stops_by = None;
+            return None;
+        };
+        let by = *self.stops_by.get_or_insert_with(|| Instant::now() + self.quiesce);
+        let done = self.unsaved.is_empty() && self.factory.pending().is_empty();
+        (done || Instant::now() >= by).then_some(why)
     }
 
     /// Flush every writer and end every Session without parking it: the
