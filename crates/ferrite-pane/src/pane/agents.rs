@@ -8,7 +8,7 @@
 //! background agent's call returns at once (`Async agent launched`) while
 //! the agent works on. So the cockpit hands the transcript each agent's
 //! standing ([`AgentFaces`]), and the calls take it on before they are
-//! grouped and drawn ([`AgentFaces::apply`]): the group's tense, its failure
+//! grouped and drawn ([`AgentFaces::stand`]): the group's tense, its failure
 //! count and the shut group's live rows then read as any group's do.
 use super::*;
 use super::block::RowCx;
@@ -143,45 +143,35 @@ impl AgentFaces {
         is_agent(tool, |call| self.0.contains_key(call))
     }
 
-    /// The `delegate_task` calls a Delegate answers for.
-    pub(crate) fn delegate_calls(&self) -> std::collections::BTreeSet<String> {
-        self.0
-            .iter()
-            .filter(|(_, face)| face.on.is_some())
-            .map(|(call, _)| call.clone())
-            .collect()
+    /// The calls whose agent stands otherwise in `other`.
+    pub(crate) fn differ<'a>(&'a self, other: &'a Self) -> impl Iterator<Item = &'a str> {
+        let gone = self.0.keys().filter(|call| !other.0.contains_key(*call));
+        let changed = other.0.iter().filter(|(call, face)| self.0.get(*call) != Some(face));
+        gone.chain(changed.map(|(call, _)| call)).map(String::as_str)
     }
 
-    /// The agent calls in `blocks` take on their agents' standing, so a
-    /// group's tense and counts read them: running while the agent runs or
-    /// waits; failed or stopped as it ended; settled once it is done.
-    pub fn apply(&self, blocks: &mut [Block]) {
-        if self.0.is_empty() {
+    /// An agent's call takes on its agent's standing, so a group's tense and
+    /// counts read it: running while the agent runs or waits; failed or
+    /// stopped as it ended; settled once it is done.
+    pub(crate) fn stand(&self, tool: &mut ToolBlock) {
+        let Some(face) = self.0.get(&tool.call) else {
             return;
-        }
-        for block in blocks {
-            let Body::Tool(tool) = &mut block.body else {
-                continue;
-            };
-            let Some(face) = self.0.get(&tool.call) else {
-                continue;
-            };
-            match face.run {
-                AgentRun::Running | AgentRun::Waiting => {
-                    tool.state = ToolState::Running;
-                    tool.result_line = face.summary.clone();
-                }
-                AgentRun::Failed if !matches!(tool.state, ToolState::Failed(_)) => {
-                    tool.state = ToolState::Failed(String::new());
-                }
-                // T3 reads the agent's own status: the error result its
-                // stop left on the call is not a failure.
-                AgentRun::Stopped => tool.state = ToolState::Stopped,
-                AgentRun::Done if tool.state == ToolState::Running => {
-                    tool.state = ToolState::Ok;
-                }
-                AgentRun::Failed | AgentRun::Done => {}
+        };
+        match face.run {
+            AgentRun::Running | AgentRun::Waiting => {
+                tool.state = ToolState::Running;
+                tool.result_line = face.summary.clone();
             }
+            AgentRun::Failed if !matches!(tool.state, ToolState::Failed(_)) => {
+                tool.state = ToolState::Failed(String::new());
+            }
+            // T3 reads the agent's own status: the error result its
+            // stop left on the call is not a failure.
+            AgentRun::Stopped => tool.state = ToolState::Stopped,
+            AgentRun::Done if tool.state == ToolState::Running => {
+                tool.state = ToolState::Ok;
+            }
+            AgentRun::Failed | AgentRun::Done => {}
         }
     }
 }
@@ -527,6 +517,14 @@ mod tests {
         transcript.blocks().to_vec()
     }
 
+    fn stand(faces: &AgentFaces, blocks: &mut [Block]) {
+        for block in blocks {
+            if let Body::Tool(tool) = &mut block.body {
+                faces.stand(tool);
+            }
+        }
+    }
+
     fn tool(block: &Block) -> &ToolBlock {
         match &block.body {
             Body::Tool(tool) => tool,
@@ -562,7 +560,7 @@ mod tests {
             "c".into(),
             face(AgentRun::Done, None, None),
         );
-        faces.apply(&mut blocks);
+        stand(&faces, &mut blocks);
         assert_eq!(tool(&blocks[0]).state, ToolState::Running);
         assert_eq!(
             tool(&blocks[0]).result_line.as_deref(),
@@ -582,7 +580,7 @@ mod tests {
         }
         let mut faces = AgentFaces::default();
         faces.insert("a".into(), face(AgentRun::Stopped, None, None));
-        faces.apply(&mut blocks);
+        stand(&faces, &mut blocks);
         assert_eq!(tool(&blocks[0]).state, ToolState::Stopped);
     }
 

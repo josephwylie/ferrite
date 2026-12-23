@@ -211,7 +211,7 @@ impl TranscriptView {
         let mut reply = Reply::new(passage, "");
         if let Some((key, selector)) = anchor.as_ref().and_then(|anchor| anchor.selector()) {
             let part = block.and_then(|block| self.row_holding(block)).and_then(|row| {
-                self.texts.iter().filter(|(at, _)| *at == row).position(|(_, text)| text.key == key)
+                self.texts.rows()[row].texts.iter().position(|text| text.key == key)
             }).unwrap_or(0);
             reply.selector = Some(ferrite_core::replies::Selector { part, start: selector.start, end: selector.end, prefix: selector.prefix, suffix: selector.suffix });
         }
@@ -269,7 +269,7 @@ impl TranscriptView {
 
     pub fn comment_source(&self, block: BlockId) -> Option<(gpui::base::TextSelectionDocument, Vec<SharedString>)> {
         let row = self.row_holding(block)?;
-        Some((self.document.clone(), self.texts.iter().filter(|(at, _)| *at == row).map(|(_, text)| text.key.clone()).collect()))
+        Some((self.document.clone(), self.texts.rows()[row].texts.iter().map(|text| text.key.clone()).collect()))
     }
 
     /// Bring the cited `passage` of the row holding `block` into view: left
@@ -283,15 +283,11 @@ impl TranscriptView {
             return false;
         };
         let query = crate::find::Query::new(quote);
-        let holder = self
+        let holder = self.texts.rows()[row]
             .texts
             .iter()
-            .find(|(at, text)| {
-                *at == row
-                    && !query.needle.is_empty()
-                    && !query.matches(&text.find_text()).is_empty()
-            })
-            .map(|(_, text)| text.key.clone());
+            .find(|text| !query.needle.is_empty() && !query.matches(&text.find_text()).is_empty())
+            .map(|text| text.key.clone());
         match holder {
             Some(key) => {
                 let report = Rc::new(gpui::base::text::FindReport::default());

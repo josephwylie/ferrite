@@ -1,5 +1,5 @@
-//! The rows between messages: the owner's note, the earlier-history
-//! boundary, a Delegate's divider, the date and a compaction.
+//! The rows between messages: the earlier-history boundary, a Delegate's
+//! divider, the date and a compaction.
 
 use ferrite_core::transcript::Block;
 use gpui::{div, prelude::*, px, AnyElement, Entity, MouseButton, SharedString};
@@ -7,24 +7,6 @@ use gpui::{div, prelude::*, px, AnyElement, Entity, MouseButton, SharedString};
 use super::{Earlier, ParentLink, TranscriptEvent, TranscriptView};
 use crate::pane;
 use ferrite_ui::theme;
-
-/// A long thread's date divider (`RowKind::Divider`) over the first prompt
-/// of a new day: the day, centred and quiet in `TEXT_2` at the meta
-/// size, between `LINE` hairlines.
-/// The owner's note under the first prompt (`TranscriptPresentation::note`): one
-/// quiet line.
-pub(super) fn note_line(text: &str) -> gpui::Div {
-    div()
-        .debug_selector(|| "transcript-note".into())
-        .w_full()
-        .min_w_0()
-        .h(px(theme::LH_SM))
-        .font_family(theme::FONT_UI)
-        .text_size(px(theme::T_SM))
-        .line_height(px(theme::LH_SM))
-        .text_color(gpui::rgb(theme::TEXT_2))
-        .child(SharedString::from(text.to_string()))
-}
 
 /// What stands over the first row when the Thread began before it
 /// (`RowKind::Boundary`): quiet words saying earlier messages are not shown
@@ -119,6 +101,9 @@ pub(super) fn parent_divider(parent: &ParentLink, view: Option<Entity<Transcript
         .into_any_element()
 }
 
+/// A long thread's date divider (`RowKind::Divider`) over the first prompt
+/// of a new day: the day, centred and quiet in `TEXT_2` at the meta
+/// size, between `LINE` hairlines.
 pub(super) fn date_divider(prompt: &Block) -> gpui::Div {
     let day = prompt
         .sent_at

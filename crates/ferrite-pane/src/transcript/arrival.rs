@@ -58,15 +58,12 @@ impl TranscriptView {
     /// read them. Each keeps what its row had, its pop on the way in and its
     /// place at the top of the view.
     pub(super) fn note_read(&mut self, previous: &TranscriptRows) -> Vec<RowId> {
-        let read = previous
-            .rows()
-            .iter()
-            .filter(|row| row.kind() == RowKind::Unread && self.rows.position(row.id()).is_none());
-        let prompts = self
-            .rows
-            .rows()
-            .iter()
-            .filter(|row| row.kind() == RowKind::Prompt && previous.position(row.id()).is_none());
+        // Both newest first: a page of older history may come in the same
+        // update, with prompts of its own.
+        let trailing = previous.rows().iter().rev().take_while(|row| row.kind().trails());
+        let read = trailing.filter(|row| row.kind() == RowKind::Unread && self.rows.position(row.id()).is_none());
+        let prompts = self.rows.rows().iter().rev();
+        let prompts = prompts.filter(|row| row.kind() == RowKind::Prompt && previous.position(row.id()).is_none());
         let mut now_prompts = Vec::new();
         for (unread, prompt) in read.zip(prompts) {
             let prompt = prompt.id().clone();

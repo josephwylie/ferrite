@@ -454,68 +454,6 @@ fn ends_with_tail(path: &str, tail: &str) -> bool {
     path.strip_suffix(tail).is_some_and(|head| head.ends_with('/'))
 }
 
-/// A transcript's answers linked (`link_targets`), each kept with the source
-/// it was linked from. A linked answer depends on its source and the
-/// context alone, so an answer links again only when its source changes,
-/// and every answer when the context does (a call names another path, or
-/// the checkout moves).
-pub(crate) struct LinkedProse {
-    context: TargetContext,
-    answers: RefCell<HashMap<ferrite_core::transcript::BlockId, LinkedAnswer>>,
-}
-
-struct LinkedAnswer {
-    source: Box<str>,
-    linked: SharedString,
-    /// Asked for since the last `sweep`.
-    asked: Cell<bool>,
-}
-
-impl LinkedProse {
-    pub(crate) fn new(context: TargetContext) -> Self {
-        Self {
-            context,
-            answers: RefCell::default(),
-        }
-    }
-
-    /// Resolve against `context` from here. Whether it differs from the last
-    /// one, which links every answer again.
-    pub(crate) fn resolve_against(&mut self, context: TargetContext) -> bool {
-        let moved = self.context != context;
-        if moved {
-            self.context = context;
-            self.answers.get_mut().clear();
-        }
-        moved
-    }
-
-    /// The answer `id` reading `source`, linked.
-    pub(crate) fn answer(&self, id: ferrite_core::transcript::BlockId, source: &str) -> SharedString {
-        let mut answers = self.answers.borrow_mut();
-        if let Some(kept) = answers.get(&id).filter(|kept| *kept.source == *source) {
-            kept.asked.set(true);
-            return kept.linked.clone();
-        }
-        let linked = SharedString::from(link_targets(source, &self.context));
-        answers.insert(
-            id,
-            LinkedAnswer {
-                source: source.into(),
-                linked: linked.clone(),
-                asked: Cell::new(true),
-            },
-        );
-        linked
-    }
-
-    /// Forget the answers no one asked for since the last sweep: their rows
-    /// left the transcript.
-    pub(crate) fn sweep(&mut self) {
-        self.answers.get_mut().retain(|_, kept| kept.asked.take());
-    }
-}
-
 #[cfg(test)]
 thread_local! {
     static LINKED: Cell<usize> = const { Cell::new(0) };
@@ -534,7 +472,7 @@ pub(crate) fn linked_count() -> usize {
 /// the checkout's origin remote). Fenced code, inline code that is not a
 /// file, and existing links are left as written; the copy reads the same
 /// words either way.
-fn link_targets(source: &str, context: &TargetContext) -> String {
+pub(crate) fn link_targets(source: &str, context: &TargetContext) -> String {
     #[cfg(test)]
     LINKED.with(|linked| linked.set(linked.get() + 1));
     let mut out = String::with_capacity(source.len() + 64);

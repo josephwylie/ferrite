@@ -1,16 +1,16 @@
 //! The transcript's small scroll facade over GPUI's lazy variable-height list.
 
 use ferrite_ui::motion::{MotionSpec, Tween, EASE_STANDARD};
-use gpui::{px, FollowMode, ListAlignment, ListOffset, ListState, Pixels};
 #[cfg(any(test, feature = "test-support"))]
-use gpui::{Bounds, Point};
+use gpui::Point;
+use gpui::{px, Bounds, FollowMode, ListAlignment, ListOffset, ListState, Pixels};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
     time::Instant,
 };
 
-use super::rows::{RowDelta, RowId, TranscriptRows};
+use super::rows::{RowDelta, RowId, RowKind, TranscriptRow, TranscriptRows};
 
 /// GPUI measures the viewport plus this small buffer, not the full transcript.
 const OVERDRAW: Pixels = px(200.);
@@ -408,8 +408,59 @@ impl TranscriptScroll {
         self.list.remeasure_items(0..self.list.item_count());
     }
 
-    /// Apply row changes without resetting the logical scroll anchor.
-    pub(crate) fn reconcile(&self, delta: &RowDelta) {
+    /// The rows of `rows` in view as the list was last laid out, with their
+    /// places in it.
+    pub(crate) fn rows_in_view<'a>(
+        &self,
+        rows: &'a TranscriptRows,
+    ) -> impl Iterator<Item = (Bounds<Pixels>, &'a Rc<TranscriptRow>)> + use<'_, 'a> {
+        let viewport = self.list.viewport_bounds();
+        (self.list.logical_scroll_top().item_ix..rows.len())
+            .map_while(move |index| Some((self.list.bounds_for_item(index)?, rows.get(index)?)))
+            .take_while(move |(bounds, _)| bounds.top() < viewport.bottom())
+            .filter(move |(bounds, _)| bounds.bottom() > viewport.top())
+    }
+
+    /// Where to hold the list so that what the reader sees of `before` stays
+    /// where it is once the rows are `after`: an item, and how far its top
+    /// is below the viewport's. It is held by the first row in view that is
+    /// still there, so what was pressed stays under the pointer; or, when
+    /// older history came above, by the one the reader reads, as a turn
+    /// that history opens draws its work closer together. What heads the
+    /// rows moves with the history over it.
+    fn place_kept(&self, before: &TranscriptRows, after: &TranscriptRows) -> Option<(usize, Pixels)> {
+        let top = self.list.viewport_bounds().top();
+        let read = match before.oldest() == after.oldest() {
+            true => top,
+            false => top + self.reading_line(),
+        };
+        let (above, below): (Vec<_>, Vec<_>) = self.rows_in_view(before).partition(|(bounds, _)| bounds.bottom() <= read);
+        below.into_iter().chain(above.into_iter().rev()).find_map(|(bounds, row)| {
+            if matches!(row.kind(), RowKind::Boundary | RowKind::Parent | RowKind::Working) {
+                return None;
+            }
+            let first = |row: &TranscriptRow| row.blocks().first().map(|block| block.id);
+            if let Some(at) = after.position(row.id()) {
+                let now = after.get(at)?;
+                if first(now) == first(row) {
+                    // Its own top, under the gap its new neighbour gives it.
+                    return Some((at, bounds.top() - top + px(row.gap() - now.gap())));
+                }
+            }
+            // More of it came above, under another name for a group: its end
+            // stays.
+            let last = row.blocks().last()?.id;
+            let at = after.rows().iter().position(|row| row.blocks().last().is_some_and(|block| block.id == last))?;
+            Some((at + 1, bounds.bottom() - top))
+        })
+    }
+
+    /// Apply the row changes that make `before` `after`, keeping what the
+    /// reader sees where it is unless the list follows its tail.
+    pub(crate) fn reconcile(&self, delta: &RowDelta, before: &TranscriptRows, after: &TranscriptRows) {
+        let kept = (!delta.splices.is_empty() && !self.is_following_tail())
+            .then(|| self.place_kept(before, after))
+            .flatten();
         for splice in &delta.splices {
             self.list.splice(splice.old_range.clone(), splice.new_count);
         }
@@ -417,6 +468,9 @@ impl TranscriptScroll {
             if index < self.list.item_count() {
                 self.list.remeasure_items(index..index + 1);
             }
+        }
+        if let Some((at, below)) = kept {
+            self.list.hold_item(at, below);
         }
         // Nothing else moves: a row's gap is part of the row (see
         // `rows::gap_before`), so a neighbour's arrival or eviction reaches

@@ -187,7 +187,7 @@ impl TranscriptView {
                 self.pinned.remove(last);
             }
             (Verb::OpenLink(how), Target::Link(target)) => {
-                if !target.open(how, Some(&self.input.body.preview), window, cx) {
+                if !target.open(how, Some(&self.input.preview), window, cx) {
                     if let LinkTarget::RepoPullRequest { number, url } = target {
                         cx.emit(TranscriptEvent::OpenPullRequest {
                             number: *number,

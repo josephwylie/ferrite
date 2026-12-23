@@ -11,11 +11,12 @@
 
 use std::collections::HashMap;
 
-use gpui::{prelude::*, AnyElement, App, Context, Window};
+use gpui::{prelude::*, AnyElement, Context, Window};
 
+use super::rows::Open;
 use super::{Navigate, RowShape, TranscriptEvent, TranscriptRows, TranscriptView};
 use crate::pane::{DisclosureId, DisclosureState};
-use crate::select::{FindMarks, RunText};
+use crate::select::{FindMarks, RunText, TextRuns};
 
 /// The bar's count, its hit's row, and where that occurrence last painted.
 #[cfg(any(test, feature = "test-support"))]
@@ -52,6 +53,8 @@ pub(super) fn painted(
 /// The open bar and what it needs between frames.
 pub(super) struct TranscriptFind {
     bar: crate::find::Find,
+    /// The rows with every fold, group, call, thought and clamp open.
+    open: TranscriptRows,
     /// What the bar searches, in reading order (`TranscriptView::find_units`).
     units: Vec<FindUnit>,
     /// The units are out of date: the blocks changed since they were read.
@@ -77,6 +80,7 @@ impl TranscriptView {
         if self.find.is_none() {
             self.find = Some(TranscriptFind {
                 bar: crate::find::Find::new(cx, |view: &mut Self, cx| view.refind(cx)),
+                open: TranscriptRows::default(),
                 units: Vec::new(),
                 stale: true,
                 opening: Vec::new(),
@@ -121,20 +125,16 @@ impl TranscriptView {
             .active()
             .and_then(|hit| Some((find.units.get(hit.unit)?.text.key.clone(), hit.ordinal)));
         if find.stale {
-            let units = self.find_units();
-            if let Some(find) = self.find.as_mut() {
-                find.units = units;
-                find.stale = false;
-            }
+            self.find_units();
         }
         let first_shown = (0..self.rows.len())
             .find(|&row| self.scroll.item_is_visible(row))
             .unwrap_or(0);
-        let first_text = self
-            .texts
-            .iter()
-            .find(|(row, _)| *row >= first_shown)
-            .map(|(_, text)| text.key.clone());
+        let first_text = {
+            let rows = self.texts.rows();
+            let shown = rows.get(first_shown..).unwrap_or_default();
+            shown.iter().flat_map(|row| &row.texts).next().map(|text| text.key.clone())
+        };
         let Some(find) = self.find.as_mut() else {
             return;
         };
@@ -160,52 +160,45 @@ impl TranscriptView {
         cx.notify();
     }
 
-    /// Everything the transcript says, in reading order: the rows with every
-    /// fold, group, call, thought and clamp open, each text with what hides
-    /// it. Its keys are those the shut rows draw, so a hit already in view
-    /// is found by its key.
-    fn find_units(&self) -> Vec<FindUnit> {
-        let shape: RowShape = self.input.shape();
-        let open = TranscriptRows::new(
-            &self.input.body.blocks,
-            &shape.opened(&self.input.body.blocks),
-            self.grid().size,
-        );
-        let selection = crate::select::TranscriptText::default()
-            .overlay_scoped(
-                self.input.presentation.thread,
-                self.input.presentation.namespace.clone(),
-                &self.input.body.blocks,
-                self.rich.clone(),
-            )
-            .with_hidden(super::rows::hidden_by(&self.input.body.blocks, &shape));
+    /// Read again everything the transcript says, in reading order, with
+    /// every fold, group, call, thought and clamp open, each text with what
+    /// hides it. Its keys are those the shut rows draw, so a hit already in
+    /// view is found by its key.
+    fn find_units(&mut self) {
+        let shape = RowShape {
+            open: Open::All,
+            ..self.input.shape()
+        };
+        let (pages, reading) = (self.rows.pages(), self.grid().size);
+        let Some(find) = self.find.as_mut() else {
+            return;
+        };
+        find.open.reconcile(pages, &shape, reading);
+        find.stale = false;
+        let mut old: HashMap<_, _> = std::mem::take(&mut find.units)
+            .into_iter()
+            .map(|unit| (unit.text.key, (unit.text.source, unit.rendered)))
+            .collect();
+        let open = find.open.clone();
+        let selection = TextRuns::new(self.input.presentation.namespace.clone(), self.rich.clone())
+            .with_hidden(open.hidden_by());
         let (_, texts) = selection.capture_members(|| {
             for row in open.rows() {
                 selection.begin_row();
                 self.collect_row_text(row, &selection, true);
             }
         });
-        let mut old: HashMap<_, _> = self
-            .find
-            .iter()
-            .flat_map(|find| &find.units)
-            .map(|unit| {
-                (
-                    unit.text.key.clone(),
-                    (unit.text.source.clone(), unit.rendered.clone()),
-                )
-            })
-            .collect();
-        texts
-            .into_iter()
-            .map(|text| {
-                let rendered = match old.remove(&text.key) {
-                    Some((source, rendered)) if source == text.source => rendered,
-                    _ => text.find_text(),
-                };
-                FindUnit { text, rendered }
-            })
-            .collect()
+        let units = texts.into_iter().map(|text| {
+            let rendered = match old.remove(&text.key) {
+                Some((source, rendered)) if source == text.source => rendered,
+                _ => text.find_text(),
+            };
+            FindUnit { text, rendered }
+        });
+        let units = units.collect();
+        if let Some(find) = self.find.as_mut() {
+            find.units = units;
+        }
     }
 
     /// ⏎ / ⇧⏎: the next occurrence (or the previous), wrapping.
@@ -253,7 +246,7 @@ impl TranscriptView {
             }
             return;
         }
-        let Some(&(row, _)) = self.texts.iter().find(|(_, text)| text.key == key) else {
+        let Some(row) = self.texts.row_of(&key) else {
             return;
         };
         let find = self.find.as_mut().expect("the bar is open");
@@ -325,12 +318,7 @@ impl TranscriptView {
                 .bar
                 .active()
                 .and_then(|hit| find.units.get(hit.unit))
-                .and_then(|unit| {
-                    self.texts
-                        .iter()
-                        .find(|(_, text)| text.key == unit.text.key)
-                })
-                .map(|(row, _)| *row),
+                .and_then(|unit| self.texts.row_of(&unit.text.key)),
             painted: find.bar.report().revealed.get(),
         })
     }

@@ -187,7 +187,7 @@ struct TranscriptViewport {
 /// a group of calls, named by its first call, a settled turn's fold,
 /// named by the prompt it stands under (a steer's segment by the steer's),
 /// and the running turn's thinking at its tail, with no call to name it,
-/// by its first thought (`rows::live_anchor`).
+/// by its first thought (`TranscriptRows::live_anchor`).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum DisclosureId {
     Tool(String),
@@ -1864,14 +1864,13 @@ mod tests {
                     reply_to: "Claude".into(),
                     skills: Default::default(),
                     cited: Default::default(),
-                    note: None,
                     earlier: None,
                     parent: None,
                     unread: Vec::new(),
                     queued: 0,
                 },
                 crate::transcript::TranscriptBody {
-                    blocks: self.blocks.clone(),
+                    pages: vec![self.blocks.as_slice().into()],
                     preview: crate::preview::Preview::new(cx),
                     expanded,
                     target: None,

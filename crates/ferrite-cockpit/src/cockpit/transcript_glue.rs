@@ -675,7 +675,6 @@ impl CockpitView {
                     .and_then(|saved| self.cited_sources.of(&saved))
                     .map(std::borrow::Cow::Borrowed)
                     .unwrap_or_default(),
-                note: None,
                 earlier,
                 parent,
                 queued,
@@ -690,7 +689,7 @@ impl CockpitView {
                         let inherited = began.map_or(0, |began| began.inherited(transcript.blocks()));
                         let hidden = inherited.saturating_sub(before);
                         ferrite_pane::transcript::TranscriptBody {
-                            blocks: blocks[hidden..].to_vec(),
+                            pages: vec![blocks[hidden..].into()],
                             preview,
                             expanded: disclosure.0,
                             target: disclosure.1,
@@ -869,6 +868,10 @@ impl CockpitView {
                 self.focus_pane(index, cx);
                 self.panes[index].update(cx, |pane, _| pane.clear_tool_target());
                 self.panes[index].update(cx, |pane, _| pane.toggle_tool(call));
+                cx.notify();
+            }
+            ferrite_pane::transcript::TranscriptEvent::HoldOpen(fold) => {
+                self.panes[index].update(cx, |pane, _| pane.toggle_tool(fold));
                 cx.notify();
             }
             ferrite_pane::transcript::TranscriptEvent::OpenReader { path, line } => {
