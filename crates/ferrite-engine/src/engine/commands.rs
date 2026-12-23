@@ -27,26 +27,40 @@ fn unknown() -> WireError {
     refused(ErrorCode::Unsupported, "this server does not know that")
 }
 
+/// Whether `op` never touches its Thread's transcript, so it leaves a
+/// let-go one let go (ADR 0032): a window's worktree listing on every tick,
+/// the Subject it shows, a rename, the operator's own prompts held aside,
+/// and what ends the Thread. Any other act reads it back first.
+fn is_routine(op: &Op) -> bool {
+    matches!(
+        op,
+        Op::WorktreesListed { .. }
+            | Op::ShowSubject { .. }
+            | Op::Snooze { .. }
+            | Op::Rename { .. }
+            | Op::Park { .. }
+            | Op::Delete { .. }
+            | Op::Unqueue { .. }
+            | Op::CancelQueued { .. }
+            | Op::TakeRecovered { .. }
+            | Op::Recall { .. }
+            | Op::LocalServers { .. }
+    )
+}
+
 impl Engine {
+    /// What must be over before `op` is carried out: its Thread's opening,
+    /// or its reading back.
+    pub fn ready_for(&mut self, op: &Op) -> Option<Receipt> {
+        let thread = op.thread()?;
+        match is_routine(op) {
+            true => self.waits_for(thread),
+            false => self.ready(thread),
+        }
+    }
+
     pub fn execute(&mut self, op: &Op) -> Executed {
-        // An act on a let-go Thread reads it back first, so a new act does
-        // by default. A window's routine acts never touch its transcript
-        // (ADR 0032): its worktree listing on every tick, the Subject it
-        // shows, a rename, and the operator's own prompts held aside.
-        let routine = matches!(
-            op,
-            Op::WorktreesListed { .. }
-                | Op::ShowSubject { .. }
-                | Op::Snooze { .. }
-                | Op::Rename { .. }
-                | Op::Delete { .. }
-                | Op::Unqueue { .. }
-                | Op::CancelQueued { .. }
-                | Op::TakeRecovered { .. }
-                | Op::Recall { .. }
-                | Op::LocalServers { .. }
-        );
-        if let Some(thread) = op.thread().filter(|_| !routine) {
+        if let Some(thread) = op.thread().filter(|_| !is_routine(op)) {
             self.hold(thread);
         }
         match op {
@@ -229,10 +243,10 @@ impl Engine {
                     .map_err(failed)
             }
             Op::Park { thread } => self.park(*thread).map(|()| None).map_err(failed),
-            Op::Revive { thread } => self.revive(*thread).map(|()| None).map_err(failed),
+            Op::Revive { thread } => self.revive(*thread, None).map(|()| None).map_err(failed),
             Op::Delete { thread } => self.delete(*thread).map(|()| None).map_err(failed),
             Op::Import { path } => self
-                .import(path)
+                .import(crate::import::read(path).map_err(failed)?)
                 .map(|thread| Some(Done::Thread { thread }))
                 .map_err(failed),
             Op::Project { action } => self.project(action),
@@ -308,6 +322,7 @@ impl Engine {
             | Op::Attachment { .. }
             | Op::Tree { .. }
             | Op::Changes { .. }
+            | Op::Search { .. }
             | Op::ListRepo { .. }
             | Op::MachineLoad
             | Op::Repositories

@@ -1005,6 +1005,7 @@ impl CockpitView {
     pub(super) fn poll_navigation(&mut self, cx: &mut Context<Self>) {
         self.poll_composer_menu(cx);
         self.poll_session_discovery(cx);
+        self.settle_landing(cx);
         self.poll_usage(cx);
     }
 

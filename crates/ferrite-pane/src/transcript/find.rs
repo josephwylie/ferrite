@@ -165,11 +165,7 @@ impl TranscriptView {
     /// hides it. Its keys are those the shut rows draw, so a hit already in
     /// view is found by its key.
     fn find_units(&mut self) {
-        let shape = RowShape {
-            open: Open::All,
-            ..self.input.shape()
-        };
-        let (pages, reading) = (self.rows.pages(), self.grid().size);
+        let (pages, shape, reading) = (self.rows.pages(), self.open_shape(), self.grid().size);
         let Some(find) = self.find.as_mut() else {
             return;
         };
@@ -180,8 +176,7 @@ impl TranscriptView {
             .map(|unit| (unit.text.key, (unit.text.source, unit.rendered)))
             .collect();
         let open = find.open.clone();
-        let selection = TextRuns::new(self.input.presentation.namespace.clone(), self.rich.clone())
-            .with_hidden(open.hidden_by());
+        let selection = self.open_runs(&open);
         let (_, texts) = selection.capture_members(|| {
             for row in open.rows() {
                 selection.begin_row();
@@ -199,6 +194,20 @@ impl TranscriptView {
         if let Some(find) = self.find.as_mut() {
             find.units = units;
         }
+    }
+
+    /// The rows' shape with every disclosure open.
+    pub(super) fn open_shape(&self) -> RowShape {
+        RowShape {
+            open: Open::All,
+            ..self.input.shape()
+        }
+    }
+
+    /// What collects the texts of `open`, rows of `open_shape`, each with
+    /// what hides it while shut.
+    pub(super) fn open_runs(&self, open: &TranscriptRows) -> TextRuns {
+        TextRuns::new(self.input.presentation.namespace.clone(), self.rich.clone()).with_hidden(open.hidden_by())
     }
 
     /// ⏎ / ⇧⏎: the next occurrence (or the previous), wrapping.

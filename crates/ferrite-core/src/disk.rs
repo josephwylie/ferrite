@@ -11,6 +11,7 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+pub mod pump;
 #[cfg(any(test, feature = "test-support"))]
 pub mod slow;
 
@@ -76,8 +77,8 @@ pub fn least_free<'a>(paths: impl IntoIterator<Item = &'a Path>) -> Option<u64> 
 /// directory. A symlinked file is written through to its target, so the
 /// link the operator made survives.
 ///
-/// Each document has one writer (the UI thread), so its temp file has one
-/// fixed name: one a crash left behind is simply written over next time.
+/// Each document has one writer at a time, so its temp file has one fixed
+/// name: one a crash left behind is simply written over next time.
 /// Once the rename is done the new file is the answer; a directory that
 /// will not sync is logged, not returned, so a caller never rolls back to
 /// a state the disk no longer holds.
@@ -112,6 +113,7 @@ pub fn replace_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
 /// Sync a file behind a barrier: its writes reach the drive before any
 /// that follow (ADR 0009). For files beside the logs, like the queue.
 pub fn sync_ordered(file: &File) -> io::Result<()> {
+    pump::waits();
     #[cfg(any(test, feature = "test-support"))]
     let _disk = slow::sync(file);
     barrier(file)
@@ -147,14 +149,20 @@ pub fn rename_over(from: &Path, to: &Path) -> io::Result<()> {
     fs::rename(from, to)
 }
 
-/// Windows has no directory sync; the move itself is written through.
+/// Windows has no directory sync; the move itself is written through. It
+/// refuses while anyone has `to` open, so one read for a moment, by
+/// Ferrite or a virus scanner, is waited for.
 #[cfg(windows)]
 pub fn rename_over(from: &Path, to: &Path) -> io::Result<()> {
+    pump::waits();
     #[cfg(any(test, feature = "test-support"))]
     let _disk = slow::call(slow::Call::Rename);
     use std::os::windows::ffi::OsStrExt;
     const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
     const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
+    const ERROR_ACCESS_DENIED: i32 = 5;
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    const READER_DONE: std::time::Duration = std::time::Duration::from_millis(250);
     #[link(name = "kernel32")]
     extern "system" {
         fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
@@ -165,24 +173,33 @@ pub fn rename_over(from: &Path, to: &Path) -> io::Result<()> {
             .chain(Some(0))
             .collect::<Vec<u16>>()
     };
-    let (from, to) = (wide(from), wide(to));
+    let (old, new) = (wide(from), wide(to));
+    let until = std::time::Instant::now() + READER_DONE;
     // SAFETY: both paths are NUL-terminated wide strings alive for the call.
-    if unsafe {
+    while unsafe {
         MoveFileExW(
-            from.as_ptr(),
-            to.as_ptr(),
+            old.as_ptr(),
+            new.as_ptr(),
             MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
         )
     } == 0
     {
-        return Err(io::Error::last_os_error());
+        let error = io::Error::last_os_error();
+        let held = matches!(error.raw_os_error(), Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION));
+        if !held || std::time::Instant::now() >= until {
+            return Err(error);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
     }
+    #[cfg(any(test, feature = "test-support"))]
+    slow::renamed(from, to);
     Ok(())
 }
 
 /// Make a rename inside `dir` durable: sync the directory itself.
 #[cfg(unix)]
 pub fn sync_dir(dir: &Path) -> io::Result<()> {
+    pump::waits();
     use std::os::fd::AsRawFd;
     extern "C" {
         fn fsync(fd: std::ffi::c_int) -> std::ffi::c_int;
@@ -293,6 +310,23 @@ mod imp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Windows refuses to rename over a file anyone has open, however they
+    /// opened it: a save waits for a reader that is soon done.
+    #[test]
+    fn a_document_someone_is_reading_is_replaced_once_they_are_done() {
+        let path = std::env::temp_dir().join(format!("ferrite-disk-read-{}.json", std::process::id()));
+        fs::write(&path, "old").unwrap();
+        let reader = File::open(&path).unwrap();
+        let reads = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            drop(reader);
+        });
+        replace_file(&path, b"new").unwrap();
+        reads.join().unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+        let _ = fs::remove_file(&path);
+    }
 
     #[test]
     fn a_real_directory_has_a_reading_and_a_missing_one_none() {

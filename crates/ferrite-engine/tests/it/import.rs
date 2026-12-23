@@ -179,7 +179,7 @@ fn a_claude_session_file_imports_into_a_thread_that_can_resume_it() {
     let project = snapshot
         .project_id()
         .expect("imports durably name a project");
-    let registry = ferrite_engine::workspace::registry::Registry::open(store.dir()).unwrap();
+    let registry = ferrite_engine::workspace::registry::Registry::open(&store).unwrap();
     assert_eq!(
         registry.project(project).unwrap().root,
         PathBuf::from("/workspace")

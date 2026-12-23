@@ -6,9 +6,9 @@ use ferrite_core::checkout::WorkspaceChoice;
 use ferrite_core::provider::Provider;
 use ferrite_core::activity::ExecutionEvent;
 use ferrite_core::git_read::git_spawns_on_this_thread;
-use ferrite_core::ToolResult;
+use ferrite_core::{SessionEvent, ThreadId, ToolResult};
 
-use crate::fixture::{self, Built};
+use crate::fixture::{self, Built, Feeds};
 use crate::window::{self, Served, ServerProcess, Window};
 use crate::{median, Sample};
 
@@ -206,6 +206,235 @@ pub fn stream(transcript: Transcript, parked: usize) -> Sample {
     sample
 }
 
+const LETTERS: usize = 200;
+
+const TYPED: &str = "the row that moved is the only one the window should draw again ";
+
+/// A fast typist's.
+const TYPING_PACE: Duration = Duration::from_millis(60);
+
+/// Paces watched with nothing typed: what the window draws on its own.
+const STILL: usize = 50;
+
+const PROMPT: &str = "focused-prompt-editor";
+
+const OTHER_PROMPT: &str = "prompt-editor";
+
+const SIDE_CHAT: &str = "side-chat";
+
+/// A side chat open in the Panel, its first question asked.
+pub struct SideChat {
+    pub agent: Agent,
+    pub typed_in: Composer,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Agent {
+    /// It has answered, in `SIDE_REPLY` lines.
+    Idle,
+    /// Its answer goes on while the letters are typed.
+    Streaming,
+}
+
+const SIDE_REPLY: usize = 30;
+
+/// The side chat's agent, as it answers.
+struct Speaker {
+    feeds: Feeds,
+    fork: ThreadId,
+    answer: Box<dyn Iterator<Item = SessionEvent>>,
+    said: Instant,
+}
+
+impl Speaker {
+    fn say(&mut self) {
+        if self.said.elapsed() >= AGENT_PACE {
+            self.said = Instant::now();
+            Served::feed(&self.feeds, self.fork, self.answer.next().expect("it never ends"));
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Composer {
+    Thread,
+    SideChat,
+}
+
+/// Opens the side chat as the operator does and asks it a question; its agent
+/// if that goes on answering.
+fn open_side_chat(window: &mut Window, feeds: &Feeds, thread: ThreadId, agent: Agent) -> Option<Speaker> {
+    let patience = Duration::from_secs(30);
+    assert!(window.click("panel-plus"), "no Panel");
+    window.run_for(Duration::from_millis(500));
+    window.press("s");
+    // The fork's own prompt box, in place of the one it starts under.
+    assert!(
+        wait_until(window, patience, |window| prompt_of(window, Composer::SideChat).is_some()),
+        "the side chat never started"
+    );
+    focus(window, thread, Composer::SideChat);
+    window.press("q");
+    window.press("enter");
+    let forked = |feeds: &Feeds| feeds.lock().unwrap().keys().copied().find(|fed| *fed != thread);
+    assert!(wait_until(window, patience, |_| forked(feeds).is_some()), "the side chat's agent never started");
+    let fork = forked(feeds)?;
+    let mut speaker = Speaker {
+        feeds: feeds.clone(),
+        fork,
+        answer: Box::new(fixture::endless_answer()),
+        said: Instant::now(),
+    };
+    let first: Vec<SessionEvent> = match agent {
+        Agent::Idle => fixture::reply_turn(SIDE_REPLY),
+        Agent::Streaming => speaker.answer.by_ref().take(20).collect(),
+    };
+    for event in first {
+        Served::feed(feeds, fork, event);
+    }
+    // A word near the start of either answer.
+    let answered = wait_until(window, patience, |window| window.text(SIDE_CHAT).concat().contains("keeps"));
+    assert!(answered, "the side chat's answer was never drawn");
+    (agent == Agent::Streaming).then_some(speaker)
+}
+
+/// The prompt box of `composer`, by where the last frame drew it.
+fn prompt_of(window: &mut Window, composer: Composer) -> Option<&'static str> {
+    let side_chat = window.bounds(SIDE_CHAT);
+    [PROMPT, OTHER_PROMPT].into_iter().find(|prompt| {
+        let Some(at) = window.bounds(prompt) else {
+            return false;
+        };
+        let inside = side_chat.is_some_and(|side_chat| side_chat.contains(&at.center()));
+        inside == (composer == Composer::SideChat)
+    })
+}
+
+/// A press on a chat gives its prompt box the keyboard.
+fn focus(window: &mut Window, thread: ThreadId, composer: Composer) {
+    let pressed = match composer {
+        Composer::Thread => format!("view-thread-{thread}"),
+        Composer::SideChat => prompt_of(window, composer).expect("the side chat's prompt box").into(),
+    };
+    window.click(&pressed);
+    window.run_for(Duration::from_millis(100));
+    assert_eq!(prompt_of(window, composer), Some(PROMPT), "the prompt box does not hold the keyboard");
+}
+
+pub fn typing_beside(agent: Agent, typed_in: Composer) -> Sample {
+    typing(fixture::long_reply(), Some(SideChat { agent, typed_in }))
+}
+
+/// Types under the reply of the one Thread in `kept`, or in the side chat.
+/// A letter that never shows in the prompt box it is typed into ends the run
+/// with a panic, so no number is reported for it; so does a frame without the
+/// side chat it should show.
+pub fn typing(kept: PathBuf, beside: Option<SideChat>) -> Sample {
+    let built = Built::load(&kept);
+    let (thread, marker, log_bytes) = built.threads[0].clone();
+    let store = fixture::scratch("typing").join("threads");
+    fixture::copy_dir(&kept.join("threads"), &store);
+    let Served { mut core, feeds } = Served::start(&store);
+    let key = ferrite_core::ThreadKey::new(core.first_machine(), thread);
+    core.revive_and_wait(key).expect("revive the Thread");
+    core.focus_thread(key);
+    let mut window = Window::open(core);
+    assert!(
+        wait_for(&mut window, &marker, Duration::from_secs(120)),
+        "the reply's last line was never drawn"
+    );
+    let mut speaker =
+        beside.as_ref().and_then(|side_chat| open_side_chat(&mut window, &feeds, thread, side_chat.agent));
+    let typed_in = beside.as_ref().map_or(Composer::Thread, |side_chat| side_chat.typed_in);
+    settle(&mut window);
+    let still = window.draws();
+    let mut still_busy = Duration::ZERO;
+    for _ in 0..STILL {
+        still_busy += pace(&mut window, Instant::now(), &mut speaker);
+    }
+    let still = window.draws() - still;
+    focus(&mut window, thread, typed_in);
+    settle(&mut window);
+    window.shot("typing-before");
+
+    let (mut to_frame, mut grew, mut busy) = (Vec::new(), Vec::new(), Duration::ZERO);
+    let mut height = window.bounds(PROMPT).map(|at| at.size.height);
+    let mut typed = String::new();
+    let drawn_before = window.draws();
+    for letter in TYPED.chars().cycle().take(LETTERS) {
+        typed.push(letter);
+        let name = if letter == ' ' { "space".to_string() } else { letter.to_string() };
+        let key = gpui::Keystroke::parse(&name).expect("a letter is a key");
+        let pressed = Instant::now();
+        busy += window.key_down(&key);
+        loop {
+            let drawn = pressed.elapsed();
+            if window.text(PROMPT).concat().contains(&typed) {
+                to_frame.push(ms(drawn));
+                let now = window.bounds(PROMPT).map(|at| at.size.height);
+                if std::mem::replace(&mut height, now) != now {
+                    grew.push(ms(drawn));
+                }
+                break;
+            }
+            assert!(
+                drawn < Duration::from_secs(10),
+                "letter {} never showed: the prompt box holds {:?}",
+                typed.len(),
+                window.text(PROMPT)
+            );
+            busy += window.step().busy();
+        }
+        assert_eq!(prompt_of(&mut window, typed_in), Some(PROMPT), "the letter went to the other prompt box");
+        assert_eq!(window.bounds(SIDE_CHAT).is_some(), beside.is_some(), "the side chat left the frame");
+        busy += window.key_up(&key);
+        busy += pace(&mut window, pressed, &mut speaker);
+    }
+    let draws = window.draws() - drawn_before;
+    window.shot("typing-after");
+    assert!(!grew.is_empty(), "the prompt box never grew a line");
+    let mut sample = Sample::default();
+    sample.set("key_to_frame_ms", median(&to_frame));
+    sample.set("key_to_frame_p95_ms", percentile(&to_frame, 0.95));
+    sample.set("key_to_frame_max_ms", to_frame.iter().copied().fold(0.0, f64::max));
+    sample.set("first_key_to_frame_ms", to_frame[0]);
+    sample.set("grown_key_to_frame_ms", median(&grew));
+    sample.set("window_ms_per_letter", ms(busy) / LETTERS as f64);
+    sample.set("draws_per_letter", draws as f64 / LETTERS as f64);
+    sample.set("still_draws_per_pace", still as f64 / STILL as f64);
+    sample.set("still_window_ms_per_pace", ms(still_busy) / STILL as f64);
+    sample.work = format!(
+        "{} of {LETTERS} letters drawn in the {} prompt box, {} of them on a new line of it, side chat {}, log {log_bytes} bytes",
+        to_frame.len(),
+        match typed_in {
+            Composer::Thread => "Thread's",
+            Composer::SideChat => "side chat's",
+        },
+        grew.len(),
+        match beside.map(|side_chat| side_chat.agent) {
+            None => "closed",
+            Some(Agent::Idle) => "idle",
+            Some(Agent::Streaming) => "streaming",
+        },
+    );
+    sample
+}
+
+/// The window's work until `TYPING_PACE` after `since`, `speaker` answering.
+fn pace(window: &mut Window, since: Instant, speaker: &mut Option<Speaker>) -> Duration {
+    let mut busy = Duration::ZERO;
+    loop {
+        if let Some(speaker) = speaker {
+            speaker.say();
+        }
+        busy += window.step().busy();
+        if since.elapsed() >= TYPING_PACE {
+            return busy;
+        }
+        std::thread::sleep(Duration::from_micros(500));
+    }
+}
+
 pub fn percentile(values: &[f64], at: f64) -> f64 {
     let mut sorted = values.to_vec();
     sorted.sort_by(|a, b| a.total_cmp(b));
@@ -230,10 +459,14 @@ fn settle(window: &mut Window) -> (Duration, Duration) {
 }
 
 fn wait_for(window: &mut Window, words: &str, patience: Duration) -> bool {
+    wait_until(window, patience, |window| window.answer_shows(words))
+}
+
+fn wait_until(window: &mut Window, patience: Duration, mut met: impl FnMut(&mut Window) -> bool) -> bool {
     let started = Instant::now();
     while started.elapsed() < patience {
         window.step();
-        if window.answer_shows(words) {
+        if met(window) {
             return true;
         }
         std::thread::sleep(Duration::from_millis(1));
@@ -333,9 +566,109 @@ pub fn switch(kept: PathBuf, before: Before) -> Sample {
     sample
 }
 
+/// How soon after the last a key of a search is typed.
+const SEARCH_PACE: Duration = Duration::from_millis(120);
+
+/// Step `window` until `done` or a minute passes: how long that took, and
+/// the longest step.
+fn until(window: &mut Window, mut done: impl FnMut(&mut Window) -> bool) -> Option<(Duration, Duration)> {
+    let (started, mut longest) = (Instant::now(), Duration::ZERO);
+    while started.elapsed() < Duration::from_secs(60) {
+        longest = longest.max(window.step().busy());
+        if done(window) {
+            return Some((started.elapsed(), longest));
+        }
+        std::thread::sleep(Duration::from_micros(500));
+    }
+    None
+}
+
+pub fn search(kept: PathBuf) -> Sample {
+    let built = Built::load(&kept);
+    let log_bytes: u64 = built.threads.iter().map(|(_, _, bytes)| bytes).sum();
+    let (long, ..) = *built.threads.last().unwrap();
+    let store = fixture::scratch("search").join("threads");
+    fixture::copy_dir(&kept.join("threads"), &store);
+    let server = ServerProcess::start(&store);
+    window_welcome(&store, Instant::now()).expect("the Server never answered");
+    let mut core = window::attach(&store);
+    let shown = core
+        .open(core.first_machine(), Provider::Claude, WorkspaceChoice::Main { checkout: fixture::checkout() })
+        .expect("open the shown Thread");
+    core.focus_thread(shown);
+    let mut other = window::attach(&store);
+    let mut window = Window::open(core);
+    window.run_for(Duration::from_millis(1_500));
+    let mut sample = Sample::default();
+    sample.set("server_before_ws_mb", server.working_set_mb("WorkingSet64"));
+    // What only the long Thread's middle says.
+    let words = fixture::marker(100).to_lowercase();
+    let lists = |window: &mut Window| !window.text("palette-section-messages").is_empty();
+
+    window.press(if cfg!(target_os = "macos") { "cmd-k" } else { "ctrl-k" });
+    window.run_for(Duration::from_millis(300));
+    window.press(&words[..1]);
+    window.press(&words[1..2]);
+    let Some((first, mut longest)) = until(&mut window, lists) else {
+        eprintln!("bench: the first search listed nothing");
+        sample.errors += 1;
+        return sample;
+    };
+    sample.set("first_answer_ms", ms(first));
+    sample.set("first_longest_step_ms", ms(longest));
+    window.shot("search-first");
+
+    // Each later key, as a window typing sees it and as another client's ask
+    // of the same words does.
+    let mut answers = Vec::new();
+    for at in 2..words.len() {
+        window.press(&words[at..=at]);
+        let typed = Instant::now();
+        while typed.elapsed() < SEARCH_PACE {
+            longest = longest.max(window.step().busy());
+            std::thread::sleep(Duration::from_micros(500));
+        }
+        let asked = Instant::now();
+        let request = ferrite_core::search::Request::Find { query: words[..=at].into() };
+        let mut ask = other.search(other.first_machine(), request);
+        ferrite_core::doorbell::until("a search was never answered", || {
+            other.pump();
+            ask.answer().is_some_and(|answer| {
+                answer.expect("an answer");
+                true
+            })
+        });
+        answers.push(ms(asked.elapsed()));
+    }
+    sample.set("later_answer_ms", crate::median(&answers));
+    sample.set("later_worst_answer_ms", answers.iter().copied().fold(0., f64::max));
+    sample.set("typing_longest_step_ms", ms(longest));
+    window.shot("search-typed");
+    sample.set("server_after_ws_mb", server.working_set_mb("WorkingSet64"));
+
+    window.press("enter");
+    // The marked answer has another under it, so the whole Pane is read, once
+    // the palette, which says the words too, is off it.
+    let (pane, marker) = (format!("pane-body-{long}"), fixture::marker(100));
+    let landed = until(&mut window, |window| {
+        window.text("palette").is_empty() && window.text(&pane).iter().any(|line| line.contains(&marker))
+    });
+    match landed {
+        Some((landed, longest)) => {
+            sample.set("jump_ms", ms(landed));
+            sample.set("jump_longest_step_ms", ms(longest));
+        }
+        None => sample.errors += 1,
+    }
+    window.run_for(Duration::from_millis(500));
+    window.shot("search-landed");
+    sample.work = format!("{} Threads, {log_bytes} bytes, {} keys, went to {words} in Thread {long}", built.threads.len(), words.len());
+    sample
+}
+
 /// When the Server first tells `witness` of `thread` as an open Thread: its
 /// log is read and replayed by then.
-fn first_open(witness: ferrite_core::link::Attached, thread: ferrite_core::ThreadId) -> Option<Instant> {
+fn first_open(witness: ferrite_core::link::Attached, thread: ThreadId) -> Option<Instant> {
     let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
@@ -433,7 +766,8 @@ pub fn server_start(kept: PathBuf) -> Sample {
     let mut each = Vec::new();
     for thread in &reopen {
         let one = Instant::now();
-        if engine.revive_unwatched(*thread).is_err() {
+        let read = engine.reopen_later(*thread).and_then(ferrite_engine::engine::Reopen::read);
+        if read.map(|read| engine.take_unwatched(read)).is_err() {
             sample.errors += 1;
         }
         drop(engine.take_messages());

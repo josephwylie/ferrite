@@ -39,9 +39,19 @@ whoever asks: a window, the Coordinator, a Worker, a script. Once a pass
 the Server gives it the time and what its Workers' Threads are doing, and
 it answers with what to do: start a Thread, prompt one, park one, tell
 the windows. The Server carries that out through `Engine::execute`, as
-any API caller's act is. A change is written beside the Store before
-anything that depends on it starts. Nothing of the removed
-`server/projects.rs` returns.
+any API caller's act is. Nothing of the removed `server/projects.rs`
+returns.
+
+A change is written beside the Store before anything that depends on it
+starts, and the pump does not wait for that write (ADR 0009, amended
+2026-12-23). The board shows a change at once. Its answer, and what it
+asks the Server to do, wait until it is on disk. The Factory takes no
+further step for that Project until then, so on a slow disk a Task's steps
+follow one another at the disk's pace while every other Project's go on. A
+change the disk refuses is withdrawn with everything decided from it, and
+whoever asked hears why. What the Server reports having done (a Worker
+started, a worktree removed) did happen, so it is kept and saved again
+until the disk takes it.
 
 Its operations join the API's one table (ADR 0027), so the CLI has them
 with no second declaration.

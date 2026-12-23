@@ -9,7 +9,7 @@ use ferrite_core::transcript::{Block, BlockId, Body, ToolState};
 
 use super::pages::Source;
 use super::project::Around;
-use super::rows::{gap_before, RowId, RowKind, RowShape, TranscriptRow};
+use super::rows::{gap_before, joined, RowId, RowKind, RowShape, TranscriptRow};
 use super::runs::{drawn, draws_nothing, run_at, run_of, stood, Run};
 use super::turns::{self, Fold};
 use crate::pane::{DisclosureId, TurnHeading};
@@ -349,23 +349,10 @@ impl Stretch {
             if block.markdown.is_some() {
                 let first = block.markdown_run.unwrap_or(block.id);
                 let start = index;
-                let mut source = String::new();
-                while let Some(markdown) = blocks
-                    .get(index)
-                    .filter(|block| !projection.skipped.contains(&block.id))
-                    .and_then(|block| block.markdown.as_ref())
-                {
-                    // A section still open when its item ended (its last, with
-                    // no newline of its own) closes its paragraph before the next
-                    // item's prose: two messages read `…hello.` and `The
-                    // workspace…`, never `hello.The workspace`.
-                    if !source.is_empty() && !source.ends_with('\n') {
-                        source.push_str("\n\n");
-                    }
-                    source.push_str(markdown);
-                    index += 1;
-                }
-                let run = &blocks[start..index];
+                let said = |block: &&&Block| block.markdown.is_some() && !projection.skipped.contains(&block.id);
+                let run = &blocks[start..][..blocks[start..].iter().take_while(said).count()];
+                index += run.len();
+                let source = joined(run.iter().copied());
                 let id = RowId::Markdown(first);
                 let own = own(&id, &(start..index).collect::<Vec<_>>());
                 rows.push(TranscriptRow {

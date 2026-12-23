@@ -56,7 +56,7 @@ fn working_count(factory: &Factory) -> usize {
 /// by the step at `t`.
 fn completed_one_off(factory: &mut Factory, t: i64) -> TaskId {
     let task = start_in(factory, project(), "Fix the flaky test");
-    factory.step(1, &BTreeMap::new());
+    factory.saved_step(1, &BTreeMap::new());
     factory
         .command(
             Command::WorkerStarted {
@@ -78,7 +78,7 @@ fn completed_one_off(factory: &mut Factory, t: i64) -> TaskId {
             3,
         )
         .unwrap();
-    factory.step(t, &BTreeMap::from([at(WORKER, false, 1, None)]));
+    factory.saved_step(t, &BTreeMap::from([at(WORKER, false, 1, None)]));
     assert_eq!(status(factory, &task), Status::Completed);
     task
 }
@@ -91,7 +91,7 @@ fn completed_one_off(factory: &mut Factory, t: i64) -> TaskId {
 #[test]
 fn interrogate_archive_write_failure_then_a_command_loses_the_task() {
     let store = scratch_store("archive-lost");
-    let mut factory = Factory::open(&store);
+    let mut factory = opened(&store);
     let t0 = 10_000;
     let task = completed_one_off(&mut factory, t0);
 
@@ -99,7 +99,7 @@ fn interrogate_archive_write_failure_then_a_command_loses_the_task() {
     let blocker = store.join(DIR_NAME).join("1.archive.json");
     std::fs::create_dir_all(&blocker).unwrap();
     std::fs::write(blocker.join("keep"), b"x").unwrap();
-    factory.step(t0 + ARCHIVE_AFTER_MS, &BTreeMap::new());
+    factory.saved_step(t0 + ARCHIVE_AFTER_MS, &BTreeMap::new());
     println!(
         "after the failed archive write: troubles = {:?}",
         factory.board().troubles
@@ -115,7 +115,7 @@ fn interrogate_archive_write_failure_then_a_command_loses_the_task() {
     // The disk recovers; the Factory runs on for a while.
     std::fs::remove_dir_all(&blocker).unwrap();
     for n in 1..5 {
-        factory.step(t0 + ARCHIVE_AFTER_MS + n * 60_000, &BTreeMap::new());
+        factory.saved_step(t0 + ARCHIVE_AFTER_MS + n * 60_000, &BTreeMap::new());
     }
     println!(
         "in memory before restart: {task} archived = {}",
@@ -130,7 +130,7 @@ fn interrogate_archive_write_failure_then_a_command_loses_the_task() {
             .collect::<Vec<_>>()
     );
 
-    let reopened = Factory::open(&store);
+    let reopened = opened(&store);
     println!(
         "after restart: {task} = {:?}",
         reopened.task(&task).map(|t| (t.status, t.archived()))
@@ -150,27 +150,29 @@ fn interrogate_an_unreadable_part_lets_another_project_reuse_its_ids() {
     let store = scratch_store("id-reuse");
     let one = project_id(1);
     let two = project_id(2);
-    let mut factory = Factory::open(&store);
+    let mut factory = opened(&store);
     let a = start_in(&mut factory, one, "In project one");
     let b = start_in(&mut factory, two, "In project two");
     let c = start_in(&mut factory, two, "In project two again");
     println!("before: {a} (p1), {b} {c} (p2)");
+    factory.settle_all(1);
     drop(factory);
 
     let part2 = store.join(DIR_NAME).join("2.json");
     let good = std::fs::read(&part2).unwrap();
     std::fs::write(&part2, b"{ not json").unwrap();
-    let mut factory = Factory::open(&store);
+    let mut factory = opened(&store);
     println!(
         "project 2 trouble: {:?}",
         factory.board().troubles.get(&two).is_some()
     );
     let d = start_in(&mut factory, one, "In project one while two is unreadable");
     println!("new Task in project 1 while project 2 is unreadable: {d}");
+    factory.settle_all(1);
     drop(factory);
 
     std::fs::write(&part2, good).unwrap();
-    let factory = Factory::open(&store);
+    let factory = opened(&store);
     let ids: Vec<(String, u64)> = factory
         .board()
         .tasks
@@ -517,10 +519,10 @@ fn interrogate_an_archived_submission_is_started_again() {
 #[test]
 fn interrogate_a_failed_worker_started_write_wedges_the_task() {
     let store = scratch_store("wedge");
-    let mut factory = Factory::open(&store);
+    let mut factory = opened(&store);
     factory.set_limit(1);
     let task = start_in(&mut factory, project(), "Fix it");
-    factory.step(1, &BTreeMap::new());
+    factory.saved_step(1, &BTreeMap::new());
 
     let part = store.join(DIR_NAME).join("1.json");
     let good = std::fs::read(&part).unwrap();
@@ -542,7 +544,7 @@ fn interrogate_a_failed_worker_started_write_wedges_the_task() {
     let queued = start_in(&mut factory, project(), "Waiting for a slot");
     let mut effects = Vec::new();
     for n in 0..10u64 {
-        effects.extend(factory.step(
+        effects.extend(factory.saved_step(
             3 + n as i64 * 120_000,
             &BTreeMap::from([at(WORKER, false, n + 1, None)]),
         ));

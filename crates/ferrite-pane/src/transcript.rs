@@ -9,6 +9,7 @@ pub(crate) mod divider;
 mod fold_away;
 mod message_menu;
 mod find;
+mod landing;
 mod named;
 mod older;
 mod pages;
@@ -228,6 +229,10 @@ pub struct TranscriptPresentation<'a> {
     /// How many prompts wait behind the running turn: Scroll to end names
     /// them (`Scroll to end · 2 queued`).
     pub queued: usize,
+    /// These rows are a passage of the Thread's log (`crate::passage`): its
+    /// live end is not among them, and is a step to ask for
+    /// (`TranscriptEvent::LeavePassage`).
+    pub passage: bool,
 }
 
 impl TranscriptPresentation<'_> {
@@ -258,6 +263,7 @@ impl TranscriptPresentation<'_> {
             earlier: None,
             parent: None,
             queued: 0,
+            passage: false,
         }
     }
 
@@ -320,6 +326,8 @@ pub struct Earlier {
     /// Whether the whole history can be copied out
     /// (`TranscriptEvent::CopyFullHistory`): the row offers it only then.
     pub copyable: bool,
+    /// Whether the rows run on to the conversation's end.
+    pub latest: bool,
 }
 
 /// A message in the chat that its agent has not read yet
@@ -435,6 +443,8 @@ pub enum TranscriptEvent {
     CopyFullHistory,
     /// A Delegate's divider pressed: the Thread that delegated it.
     OpenParent,
+    /// The reader goes from a passage to the Thread's live end.
+    LeavePassage,
     /// The find bar pressed, which hides the press from the Pane: the
     /// operator is in it.
     FindPressed,
@@ -484,6 +494,8 @@ pub struct TranscriptView {
     /// The passage a Go to source landed on, marked the way Find marks a
     /// hit until the reader scrolls.
     cited: Option<reply::CitedPassage>,
+    /// The message a search found, until its row is brought into view.
+    landing: Option<landing::Landing>,
     #[cfg(any(test, feature = "test-support"))]
     disclosure_bounds: Rc<std::cell::RefCell<HashMap<DisclosureId, gpui::Bounds<gpui::Pixels>>>>,
     /// Room past the last row so a prompt jump can put its prompt at the top
@@ -609,6 +621,7 @@ impl TranscriptView {
             used_steps: Default::default(),
             missing_sources: HashSet::new(),
             cited: None,
+            landing: None,
             #[cfg(any(test, feature = "test-support"))]
             disclosure_bounds: Default::default(),
             runway: Rc::default(),
@@ -721,6 +734,7 @@ impl TranscriptView {
             && !disclosure_changed
             && self.rows.blocks().next_back().map(|block| block.id) == newest
             && self.find_marks().is_none()
+            && self.landing.is_none()
             && self.fold_away.is_none();
         if namespace_changed {
             self.forget_namespace(cx.entity_id(), cx);
@@ -768,10 +782,16 @@ impl TranscriptView {
                     self.reproject(cx);
                 }
             }
+            let sent = self.send_anchor.clone();
             let read = match namespace_changed {
                 true => Vec::new(),
                 false => self.note_read(&previous),
             };
+            // The sent prompt was read, so another row stands for it: it goes
+            // on to the top from where it is.
+            if self.send_anchor != sent {
+                self.navigate(Navigate::Prompt { eased: self.scroll.easing() }, cx);
+            }
             let send_pending = std::mem::take(&mut self.jump_to_new_prompt);
             // What was moving the old history's viewport has nothing to
             // move in the new one.
@@ -814,6 +834,7 @@ impl TranscriptView {
                 self.missing_sources
                     .retain(|block| reply::row_of(rows, *block).is_none());
             }
+            self.land(cx);
             match changed_rows.filter(|_| rows_alone) {
                 Some(changed) => self.notify_rows(&changed, cx),
                 None => cx.notify(),
@@ -981,6 +1002,7 @@ impl TranscriptView {
     /// already under the rows stays, used up as they arrive.
     fn revoke_automatic_movement(&mut self) {
         self.cited = None;
+        self.landing = None;
         self.scroll.cancel_ease();
         self.scroll.release_reading_place();
         self.drop_pending_reveal();
@@ -1112,6 +1134,10 @@ impl TranscriptView {
     /// PageUp and PageDown (a page, a line of the last kept in view), Home
     /// and End (the top, the live tail).
     pub fn page(&mut self, page: Page, cx: &mut Context<Self>) {
+        if page == Page::Bottom && self.input.presentation.passage {
+            cx.emit(TranscriptEvent::LeavePassage);
+            return;
+        }
         self.navigate(
             match page {
                 Page::Up => Navigate::Page { down: false },
@@ -1407,7 +1433,10 @@ impl Render for TranscriptView {
                         }
                         Some(total)
                     };
-                    if let Some(into) = now.jump {
+                    // Rows just swapped in stand unmeasured until the list is
+                    // laid out at the prompt: the jump waits for that.
+                    let unmeasured = now.jump.is_some() && state.bounds_for_item(now.index).is_none();
+                    if let Some(into) = now.jump.filter(|_| !unmeasured) {
                         let measured = below(now.index);
                         let view_h = f32::from(state.viewport_bounds().size.height);
                         let room =
@@ -1428,7 +1457,7 @@ impl Render for TranscriptView {
                             }
                             again = true;
                         }
-                    } else if now.room > 0.0 {
+                    } else if !unmeasured && now.room > 0.0 {
                         let used = match below(now.index) {
                             Some(grown) if grown > now.below + 0.5 => Runway {
                                 room: (now.room - (grown - now.below)).max(0.0),
@@ -1876,6 +1905,65 @@ pub(crate) mod tests {
         transcript.apply(Input::Prompt("Fix the nav".into()));
         show(&view, &transcript, 2, None, cx);
         assert_eq!(view.read_with(cx, |view, _| view.arrivals()), 1, "the bubble pops");
+    }
+
+    /// A sent prompt the agent reads while it still eases up goes on to the
+    /// top, and lets go for the turn's first work as any other does.
+    #[gpui::test]
+    fn a_prompt_read_on_its_way_up_is_still_followed(cx: &mut gpui::TestAppContext) {
+        ferrite_ui::motion::testing::drive();
+        let (view, cx) = linking_view("read-mid-ease", cx);
+        let mut transcript = Transcript::default();
+        transcript.apply(Input::Prompt("first".into()));
+        for line in 0..80 {
+            say(&mut transcript, &format!("Answer line {line}\n\n"));
+        }
+        let unread = |unread: Vec<super::Unread>, revision, transcript: &Transcript, cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |view, cx| {
+                let presentation = super::TranscriptPresentation {
+                    content_revision: (revision, 0),
+                    unread,
+                    ..view.input.presentation.clone()
+                };
+                let body = super::TranscriptBody {
+                    pages: vec![transcript.blocks().into()],
+                    preview: view.input.preview.clone(),
+                    expanded: Default::default(),
+                    target: None,
+                };
+                view.reconcile(presentation, || body, crate::select::TranscriptText::default(), cx);
+            });
+            cx.run_until_parked();
+        };
+        show(&view, &transcript, 1, None, cx);
+        view.update(cx, |view, cx| view.scroll_to_new_prompt(cx));
+        let sent = super::Unread {
+            id: "sent".into(),
+            text: "second".into(),
+            steer: false,
+            takes_back: false,
+            sends_now: false,
+            uploading: false,
+        };
+        unread(vec![sent], 2, &transcript, cx);
+        frame(cx);
+        cx.executor().advance_clock(Duration::from_millis(16));
+        frame(cx);
+        assert!(view.read_with(cx, |view, _| view.scroll.easing()), "the premise: on its way");
+
+        transcript.apply(Input::Prompt("second".into()));
+        unread(Vec::new(), 3, &transcript, cx);
+        settle(cx);
+        view.read_with(cx, |view, _| {
+            assert!(view.send_anchored(), "still held");
+            let area = view.scroll.bounds();
+            let at = view.rows.rows().iter().rposition(|row| row.kind() == super::RowKind::Prompt).unwrap();
+            let prompt = view.scroll.list_state().bounds_for_item(at).expect("drawn");
+            assert!((prompt.top() - area.top()).abs() < area.size.height / 10., "{prompt:?} at the top of {area:?}");
+        });
+        transcript.apply(Input::Event(SessionEvent::ThinkingDelta { text: "Let me see.".into() }));
+        unread(Vec::new(), 4, &transcript, cx);
+        assert!(view.read_with(cx, |view, _| view.is_following_tail()), "its work is followed");
     }
 
     /// A turn's end folds its work away: the call on screen stays, shutting

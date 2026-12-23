@@ -24,12 +24,13 @@ use ferrite_core::local_server::LocalServer;
 use ferrite_core::machine::Bridge;
 use ferrite_core::machine_load::MachineLoad;
 use ferrite_core::protocol::{
-    CliAction, ClientMessage, Command, Done, GitHubAsk, Op, ReviewPullRequest, ReviewPullRequests,
-    ServerMessage, WirePrFilter,
+    CliAction, ClientMessage, Command, Done, ErrorCode, GitHubAsk, Op, ReviewPullRequest, ReviewPullRequests,
+    ServerMessage, WireError, WirePrFilter,
 };
 use ferrite_core::provider::Provider;
 use ferrite_core::pull_request::PrWrite;
 use ferrite_core::roster::DraftId;
+use ferrite_core::search;
 use ferrite_engine::store::Store;
 use ferrite_core::transcript::Input;
 use ferrite_core::{MachineId, MachineKey, ThreadId, ThreadKey};
@@ -90,11 +91,21 @@ pub(super) struct InProcess {
     /// Its Factory, answering Factory asks as a Server's would.
     factory: factory::FactoryFixture,
     changes_watched: std::sync::Arc<ferrite_core::changes::Watches>,
+    said: std::sync::Arc<ferrite_engine::store::Said>,
     /// What its Server said besides its Engine, for the next `poll`.
     heard: Vec<ServerMessage>,
 }
 
 impl InProcess {
+    /// What was asked is done by the time it is answered: no other window
+    /// waits on this one's disk.
+    fn await_changes(&mut self) {
+        while self.engine.saves_a_change() {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            self.engine.pump();
+        }
+    }
+
     fn new(engine: Engine) -> Self {
         Self {
             engine,
@@ -116,6 +127,7 @@ impl InProcess {
             browser_accepts: false,
             factory: Default::default(),
             changes_watched: Default::default(),
+            said: Default::default(),
             heard: Vec::new(),
         }
     }
@@ -218,7 +230,10 @@ impl Link for InProcess {
     }
 
     fn execute(&mut self, op: Op) -> Executed {
-        replied(self.engine.execute(&commanded(op)))
+        let refusal = |message| WireError { code: ErrorCode::Failed, message };
+        let executed = self.engine.saved(refusal, |engine| engine.execute(&commanded(op)));
+        self.await_changes();
+        replied(executed)
     }
 
     fn tell(&mut self, op: Op) {
@@ -295,6 +310,7 @@ impl Link for InProcess {
 
     fn pump(&mut self) {
         self.engine.pump();
+        self.await_changes();
     }
 
     fn sweep(&mut self) -> Vec<ferrite_core::memory::Restart> {
@@ -350,7 +366,7 @@ impl Link for InProcess {
 
     /// Read off its Store at once, as a Server reads it off its pump.
     fn read_transcript(&mut self, thread: ThreadId) -> Ask<String> {
-        let text = self.engine.browser_store().full_history_text(thread);
+        let text = self.engine.store().full_history_text(thread);
         Ask::answered(text.map_err(io::Error::other))
     }
 
@@ -363,7 +379,7 @@ impl Link for InProcess {
     }
 
     fn upload_attachment(&self, path: PathBuf) -> io::Result<ferrite_core::attachment_transfer::Upload> {
-        let store = self.engine.browser_store().dir().to_path_buf();
+        let store = self.engine.store().dir().to_path_buf();
         if std::fs::metadata(&path).is_ok_and(|meta| meta.is_dir()) {
             let attachments_root = store.join("attachments");
             Ok(ferrite_core::attachment_transfer::upload_directory(path, move || {
@@ -382,7 +398,7 @@ impl Link for InProcess {
     }
 
     fn read_attachment(&self, path: PathBuf) -> io::Result<Receiver<io::Result<Vec<u8>>>> {
-        let store = self.engine.browser_store().dir().to_path_buf();
+        let store = self.engine.store().dir().to_path_buf();
         Ok(read_here(move || {
             let mut session = ferrite_core::attachment_transfer::Session::new(store);
             ferrite_core::attachment_transfer::read(path, |request| session.execute(request))
@@ -433,6 +449,11 @@ impl Link for InProcess {
             ferrite_core::changes::Reply::Revision { revision } => Ok(revision),
             _ => Err("Missing Changes revision".into()),
         }))
+    }
+
+    fn search(&mut self, request: search::Request) -> io::Result<Receiver<io::Result<search::Reply>>> {
+        let (said, store) = (self.said.clone(), self.engine.store().clone());
+        Ok(read_here(move || said.answer(&store, &request).map_err(|error| error.to_string())))
     }
 
     fn file_operation(

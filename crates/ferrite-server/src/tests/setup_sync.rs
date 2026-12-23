@@ -163,7 +163,7 @@ fn a_hub_that_vanishes_mid_sync_leaves_the_machines_home_free() {
 fn lane(root: &Path, quiet: Duration) -> (crate::tree::Lane, mpsc::Receiver<Heard>) {
     let (heard, answers) = mpsc::channel();
     let home = Home::at(root.to_path_buf(), None);
-    (crate::tree::Lane::serving(1, heard, move || Session::with_home(home).quiet_after(quiet)), answers)
+    (crate::tree::Lane::serving(1, heard, root.to_path_buf(), move || Session::with_home(home).quiet_after(quiet)), answers)
 }
 
 /// The Lane's answer to the request numbered `id`.

@@ -180,15 +180,13 @@ fn a_restart_restores_the_thread_and_the_next_prompt_continues_the_session() {
                 },
             )
             .unwrap();
-        writer
-            .record_prompt("Remember the codeword: ferrite-resume-ok")
-            .unwrap();
+        writer.record_prompt("Remember the codeword: ferrite-resume-ok");
         operator_saw.apply(ActivityInput::Main {
             input: Input::Prompt("Remember the codeword: ferrite-resume-ok".into()),
             at: Instant::now(),
         });
         for event in first_turn() {
-            writer.record_event(&event, None).unwrap();
+            writer.record_event(&event, None);
             live(&mut operator_saw, event);
         }
         id
@@ -255,16 +253,14 @@ fn a_restart_restores_the_thread_and_the_next_prompt_continues_the_session() {
     // The continued turn reaches the same Thread's log through a reopened
     // writer, exactly as the pump will feed it.
     let mut writer = store.writer(thread_id).unwrap();
-    writer
-        .record_prompt("What is the codeword? Reply with the codeword only.")
-        .unwrap();
+    writer.record_prompt("What is the codeword? Reply with the codeword only.");
     operator_saw.apply(ActivityInput::Main {
         input: Input::Prompt("What is the codeword? Reply with the codeword only.".into()),
         at: Instant::now(),
     });
     let continued = drain(session.events());
     for event in &continued {
-        writer.record_event(event, None).unwrap();
+        writer.record_event(event, None);
         live(&mut operator_saw, event.clone());
     }
     drop(writer);
@@ -309,14 +305,14 @@ fn a_long_threads_log_gives_back_the_history_its_view_dropped() {
     let prompts = ferrite_core::activity::ActivityLimits::default().blocks_per_subject + 50;
     for n in 0..prompts {
         let prompt = format!("question {n}");
-        writer.record_prompt(&prompt).unwrap();
+        writer.record_prompt(&prompt);
         seen.apply(ActivityInput::Main {
             input: Input::Prompt(prompt),
             at: Instant::now(),
         });
     }
 
-    writer.flush().unwrap();
+    writer.write_now().unwrap();
 
     let view = seen.view().main().transcript();
     assert!(view.earlier_dropped());

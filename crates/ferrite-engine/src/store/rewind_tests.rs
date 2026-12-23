@@ -2,7 +2,7 @@
 //! takes out of recall and the turn count, where the next Session resumes,
 //! and the fork it can become.
 
-use super::compat_tests::scratch;
+use super::compat_tests::{amend, amend_parked, scratch};
 use super::*;
 
 fn main() -> WorkspaceBinding {
@@ -14,22 +14,18 @@ fn main() -> WorkspaceBinding {
 /// Three prompts sent under ids `p1`..`p3`, on a Session named `sess`.
 fn three_prompts(store: &Store) -> (ThreadId, ThreadWriter) {
     let (id, mut writer) = store.create(Provider::Claude, None, main()).unwrap();
-    writer
-        .record_event(
-            &SessionEvent::Init {
-                session_id: "sess".into(),
-                model: "claude-opus-5".into(),
-            },
-            None,
-        )
-        .unwrap();
+    writer.record_event(
+        &SessionEvent::Init {
+            session_id: "sess".into(),
+            model: "claude-opus-5".into(),
+        },
+        None,
+    );
     for (text, prompt) in [("one", "p1"), ("two", "p2"), ("three", "p3")] {
-        writer.record_prompt(text).unwrap();
-        writer
-            .record_prompt_observation("7:31 pm", Some(prompt))
-            .unwrap();
+        writer.record_prompt(text);
+        writer.record_prompt_observation("7:31 pm", Some(prompt));
     }
-    writer.flush().unwrap();
+    writer.write_now().unwrap();
     (id, writer)
 }
 
@@ -38,7 +34,7 @@ fn a_rewind_takes_its_prompts_out_of_recall_for_good() {
     let dir = scratch("rewind-recall");
     let store = Store::open(&dir).unwrap();
     let (id, mut writer) = three_prompts(&store);
-    writer.record_rewind("p2", 2).unwrap();
+    writer.record_rewind("p2", 2).wait().unwrap();
     let snapshot = store.load(id).unwrap();
     assert_eq!(snapshot.prompt_texts(), vec!["one"]);
     // A replay of the log shows the cut: the prompts it took never return.
@@ -77,8 +73,8 @@ fn a_resume_point_holds_until_the_conversation_takes_it() {
     assert_eq!(snapshot.resume_at(), Some(point));
     assert_eq!(snapshot.resume_target(), Some("sess"));
 
-    writer.record_prompt("four").unwrap();
-    writer.flush().unwrap();
+    writer.record_prompt("four");
+    writer.write_now().unwrap();
     assert_eq!(store.load(id).unwrap().resume_at(), None);
 
     let forked = ResumePoint {
@@ -88,16 +84,14 @@ fn a_resume_point_holds_until_the_conversation_takes_it() {
         drops: None,
     };
     writer.record_resume_at(&forked).unwrap();
-    writer
-        .record_event(
-            &SessionEvent::Init {
-                session_id: "sess-forked".into(),
-                model: "claude-opus-5".into(),
-            },
-            None,
-        )
-        .unwrap();
-    writer.flush().unwrap();
+    writer.record_event(
+        &SessionEvent::Init {
+            session_id: "sess-forked".into(),
+            model: "claude-opus-5".into(),
+        },
+        None,
+    );
+    writer.write_now().unwrap();
     let snapshot = store.load(id).unwrap();
     assert_eq!(snapshot.resume_at(), None);
     assert_eq!(snapshot.resume_target(), Some("sess-forked"));
@@ -111,14 +105,14 @@ fn a_resume_point_holds_until_the_conversation_takes_it() {
 fn a_fork_copies_the_conversation_before_its_prompt() {
     let dir = scratch("rewind-fork");
     let store = Store::open(&dir).unwrap();
-    let (id, writer) = three_prompts(&store);
+    let (id, mut writer) = three_prompts(&store);
     let point = ResumePoint {
         session: "sess".into(),
         at: Some("a1".into()),
         fork: true,
         drops: None,
     };
-    let fork = store.fork(id, Some("p2"), Some(&point)).unwrap();
+    let fork = store.fork(store.log_at(id, &mut writer), Some("p2"), Some(&point)).unwrap();
     assert_ne!(fork, id);
     let snapshot = store.load(fork).unwrap();
     assert_eq!(snapshot.prompt_texts(), vec!["one"]);
@@ -129,7 +123,7 @@ fn a_fork_copies_the_conversation_before_its_prompt() {
         store.load(id).unwrap().prompt_texts(),
         vec!["one", "two", "three"]
     );
-    assert!(store.fork(id, Some("p9"), None).is_err());
+    assert!(store.fork(store.log_at(id, &mut writer), Some("p9"), None).is_err());
     drop(writer);
     let _ = fs::remove_dir_all(&dir);
 }
@@ -141,14 +135,14 @@ fn a_fork_copies_the_conversation_before_its_prompt() {
 fn a_whole_fork_copies_everything_and_resumes_at_the_end() {
     let dir = scratch("rewind-fork-whole");
     let store = Store::open(&dir).unwrap();
-    let (id, writer) = three_prompts(&store);
+    let (id, mut writer) = three_prompts(&store);
     let point = ResumePoint {
         session: "sess".into(),
         at: None,
         fork: true,
         drops: None,
     };
-    let fork = store.fork(id, None, Some(&point)).unwrap();
+    let fork = store.fork(store.log_at(id, &mut writer), None, Some(&point)).unwrap();
     let snapshot = store.load(fork).unwrap();
     assert_eq!(snapshot.prompt_texts(), vec!["one", "two", "three"]);
     assert_eq!(snapshot.resume_at(), Some(point));
@@ -167,20 +161,14 @@ fn a_rewind_takes_the_prompt_its_old_echo_shares_an_id_with() {
     let dir = scratch("rewind-echo");
     let store = Store::open(&dir).unwrap();
     let (id, mut writer) = store.create(Provider::Codex, None, main()).unwrap();
-    writer.record_prompt("earlier").unwrap();
-    writer
-        .record_prompt_observation("12:40 pm", Some("p0"))
-        .unwrap();
-    writer.record_prompt("/skill-x just a test").unwrap();
-    writer
-        .record_prompt_observation("12:48 pm", Some("p1"))
-        .unwrap();
-    writer.record_prompt("just a test").unwrap();
-    writer
-        .record_prompt_observation("12:48 pm", Some("p1"))
-        .unwrap();
-    writer.record_rewind("p1", 1).unwrap();
-    writer.flush().unwrap();
+    writer.record_prompt("earlier");
+    writer.record_prompt_observation("12:40 pm", Some("p0"));
+    writer.record_prompt("/skill-x just a test");
+    writer.record_prompt_observation("12:48 pm", Some("p1"));
+    writer.record_prompt("just a test");
+    writer.record_prompt_observation("12:48 pm", Some("p1"));
+    writer.record_rewind("p1", 1).wait().unwrap();
+    writer.write_now().unwrap();
     let snapshot = store.load(id).unwrap();
     assert_eq!(snapshot.prompt_texts(), vec!["earlier"]);
     let mut transcript = ferrite_core::transcript::Transcript::default();
@@ -214,20 +202,19 @@ fn a_fork_drops_who_delegated_its_source_and_its_start_key() {
         title: "Release checklist".into(),
         account: None,
     };
-    let origin = Origin {
+    let facts = Facts {
+        workspace: Some(PersistedBinding::from_live(&main())),
         owner: Some(ferrite_core::ThreadOwner::Task("t-1".into())),
         delegated_from: Some(delegated_from.clone()),
         request: Some("delegate:s-mac:12:k-1".into()),
         cap: Some(ferrite_core::runtime_mode::RuntimeMode::ApprovalRequired),
-        pin: None,
+        ..Facts::of(Provider::Claude)
     };
-    let (id, mut writer) = store
-        .create_owned(Provider::Claude, None, None, main(), origin)
-        .unwrap();
-    writer.record_prompt("one").unwrap();
-    writer.flush().unwrap();
+    let (id, mut writer) = store.create_with(facts).unwrap();
+    writer.record_prompt("one");
+    writer.write_now().unwrap();
 
-    let fork = store.fork(id, None, None).unwrap();
+    let fork = store.fork(store.log_at(id, &mut writer), None, None).unwrap();
     let forked = store.peek(fork).unwrap();
     assert_eq!(
         (forked.owner, forked.delegated_from, forked.request, forked.cap),
@@ -240,8 +227,8 @@ fn a_fork_drops_who_delegated_its_source_and_its_start_key() {
         source.cap,
         Some(ferrite_core::runtime_mode::RuntimeMode::ApprovalRequired)
     );
-    assert_eq!(store.started_by("delegate:s-mac:12:k-1").unwrap(), Some(id));
-    assert_eq!(store.started_by("delegate:s-mac:12:k-2").unwrap(), None);
+    assert_eq!(store.started_by("delegate:s-mac:12:k-1"), Some(id));
+    assert_eq!(store.started_by("delegate:s-mac:12:k-2"), None);
     drop(writer);
     let _ = fs::remove_dir_all(&dir);
 }
@@ -257,22 +244,19 @@ fn a_fork_watches_nothing_and_a_wake_is_no_prompt() {
     let mut fact = ferrite_core::pull_request::WatchFact::default();
     let target = ferrite_core::pull_request::Target::of("acme/app", 7).unwrap();
     assert!(!fact.watch(target, None, None, 1));
-    store
-        .set_pr_watch(id, fact.clone(), Some(&mut writer))
-        .unwrap();
-    writer
-        .record_wake(&ferrite_core::wake::Wake {
-            text: "Update on pull request #7".into(),
-            outcome: ferrite_core::wake::Outcome::Failed,
-            summary: "#7: checks failed".into(),
-            source: ferrite_core::wake::Source::PrWatch,
-        })
-        .unwrap();
-    writer.flush().unwrap();
+    let watched = fact.clone();
+    amend(&mut writer, |facts| facts.pr_watch = watched).unwrap();
+    writer.record_wake(&ferrite_core::wake::Wake {
+        text: "Update on pull request #7".into(),
+        outcome: ferrite_core::wake::Outcome::Failed,
+        summary: "#7: checks failed".into(),
+        source: ferrite_core::wake::Source::PrWatch,
+    });
+    writer.write_now().unwrap();
     let snapshot = store.load(id).unwrap();
     assert_eq!(snapshot.pr_watch(), &fact);
     assert_eq!(snapshot.prompt_texts(), vec!["one", "two", "three"]);
-    let fork = store.fork(id, None, None).unwrap();
+    let fork = store.fork(store.log_at(id, &mut writer), None, None).unwrap();
     assert!(store.load(fork).unwrap().pr_watch().is_empty());
     drop(writer);
     let _ = fs::remove_dir_all(&dir);
@@ -295,10 +279,12 @@ fn a_parked_threads_delegates_read_back_and_a_fork_follows_none() {
         provider: ferrite_core::provider::Provider::Claude,
         model: None,
     });
-    store.set_delegates(id, delegates.clone(), None).unwrap();
+    let followed = delegates.clone();
+    amend_parked(&store, id, |facts| facts.delegates = followed).unwrap();
+    let mut writer = store.writer(id).unwrap();
     assert_eq!(store.peek(id).unwrap().delegates, delegates);
     assert_eq!(store.load(id).unwrap().delegates(), &delegates);
-    let fork = store.fork(id, None, None).unwrap();
+    let fork = store.fork(store.log_at(id, &mut writer), None, None).unwrap();
     assert!(store.load(fork).unwrap().delegates().is_empty());
     let _ = fs::remove_dir_all(&dir);
 }

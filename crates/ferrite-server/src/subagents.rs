@@ -1237,7 +1237,6 @@ impl Server {
             .timeout_ms
             .unwrap_or(POLL_PIECE_MS)
             .min(WAIT_PIECE.as_millis() as u64);
-        self.api.owe(caller, request_id);
         hosted.waiters.push(PollWaiter {
             caller,
             request_id: request_id.to_string(),
@@ -1418,7 +1417,6 @@ impl Server {
                 let _ = tx.send(answer);
             },
         );
-        self.api.owe(caller, request_id);
         self.subagents.tool_calls.push(PendingToolCall {
             caller,
             request_id: request_id.to_string(),
@@ -1490,7 +1488,6 @@ impl Server {
             })();
             let _ = tx.send((result, None));
         });
-        self.api.owe(caller, request_id);
         self.api_reads.push((caller, request_id.to_string(), rx));
         None
     }

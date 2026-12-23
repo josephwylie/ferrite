@@ -216,7 +216,7 @@ fn the_rows_do_not_depend_on_where_the_pages_are_cut() {
                 ..shape()
             },
             RowShape {
-                earlier: Some(crate::transcript::Earlier { copyable: true }),
+                earlier: Some(crate::transcript::Earlier { copyable: true, latest: true }),
                 agents: agents.clone(),
                 workspace: Some(CHECKOUT.into()),
                 unread: vec![unread],

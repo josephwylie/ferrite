@@ -36,9 +36,41 @@ pub(super) fn earlier_boundary(earlier: Option<Earlier>, view: Option<Entity<Tra
         .line_height(px(theme::LH_SM))
         .text_color(gpui::rgb(theme::TEXT_2))
         .text_center()
-        .child("Earlier messages aren\u{2019}t shown here. This view keeps the latest.")
+        .child(match earlier {
+            Some(Earlier { latest: false, .. }) => "Earlier messages aren\u{2019}t shown here.",
+            _ => "Earlier messages aren\u{2019}t shown here. This view keeps the latest.",
+        })
         .children(copy)
         .child(div().w_full().h(px(theme::HAIRLINE_W)).bg(divider_line()))
+        .into_any_element()
+}
+
+/// What stands under a passage's last row: `earlier_boundary` from the
+/// other side when the Thread goes on (`later`), then a waiting `decision`.
+pub(crate) fn passage_end(later: bool, decision: Option<AnyElement>) -> AnyElement {
+    let boundary = div()
+        .debug_selector(|| "later-boundary".into())
+        .flex()
+        .flex_col()
+        .gap(px(theme::S2))
+        .w_full()
+        .pt(px(theme::S2))
+        .font_family(theme::FONT_UI)
+        .text_size(px(theme::T_SM))
+        .line_height(px(theme::LH_SM))
+        .text_color(gpui::rgb(theme::TEXT_2))
+        .text_center()
+        .child(div().w_full().h(px(theme::HAIRLINE_W)).bg(divider_line()))
+        .child("Later messages aren\u{2019}t shown here.");
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(theme::S4))
+        .w_full()
+        // Scroll to end stands under it, not over it.
+        .pb(px(theme::S6 + theme::S6 + theme::S4))
+        .when(later, |end| end.child(boundary))
+        .children(decision)
         .into_any_element()
 }
 

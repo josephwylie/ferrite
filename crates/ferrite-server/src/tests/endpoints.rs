@@ -538,7 +538,7 @@ fn elsewhere(home: &Harness, name: &str) -> crate::places::Taken {
     let kept = |dir: &Path| dir.join("accounts").join("accounts.json");
     std::fs::copy(kept(&home.dir), kept(&settings)).unwrap();
     let here = ServerId::new("fedcba9876543210fedcba9876543210");
-    let held = Arc::new(crate::accounts::Accounts::open(&settings, crate::accounts::Vault::Files, here.clone()));
+    let held = Arc::new(crate::accounts::Accounts::open(ferrite_engine::store::Store::open(settings.join("threads")).unwrap().documents(), &settings, crate::accounts::Vault::Files, here.clone()));
     let none_here = crate::places::Places::hosted(Arc::clone(&held), &settings, Arc::new(Instant::now));
     taking(home, &settings, here, none_here, held)
 }

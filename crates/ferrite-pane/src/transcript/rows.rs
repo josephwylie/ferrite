@@ -294,6 +294,22 @@ pub(crate) enum Held {
     Parent(ParentLink),
 }
 
+/// The Markdown of an answer's Blocks as one source.
+pub(super) fn joined<'a>(run: impl IntoIterator<Item = &'a Block>) -> String {
+    let mut source = String::new();
+    for markdown in run.into_iter().filter_map(|block| block.markdown.as_ref()) {
+        // A section still open when its item ended (its last, with no newline
+        // of its own) closes its paragraph before the next item's prose: two
+        // messages read `…hello.` and `The workspace…`, never `hello.The
+        // workspace`.
+        if !source.is_empty() && !source.ends_with('\n') {
+            source.push_str("\n\n");
+        }
+        source.push_str(markdown);
+    }
+    source
+}
+
 impl TranscriptRow {
     pub(super) fn new(id: RowId, blocks: impl Into<Rc<[Block]>>, kind: RowKind) -> Self {
         Self {
@@ -597,7 +613,7 @@ pub(super) mod tests {
         prompt(&mut transcript, "go");
         text(&mut transcript, "Done.\n\n");
         let earlier = RowShape {
-            earlier: Some(crate::transcript::Earlier { copyable: true }),
+            earlier: Some(crate::transcript::Earlier { copyable: true, latest: true }),
             ..shape()
         };
         assert_eq!(kinds(&transcript, &earlier)[..2], [Boundary, Prompt]);
@@ -621,7 +637,7 @@ pub(super) mod tests {
         };
         assert_eq!(kinds(&transcript, &delegated)[..2], [Parent, Prompt]);
         let both = RowShape {
-            earlier: Some(crate::transcript::Earlier { copyable: false }),
+            earlier: Some(crate::transcript::Earlier { copyable: false, latest: true }),
             ..delegated
         };
         assert_eq!(kinds(&transcript, &both)[..3], [Boundary, Parent, Prompt]);

@@ -543,9 +543,12 @@ fn a_prompt_held_for_a_starting_agent_comes_back_when_the_server_dies() {
     let (_shut, opens) = std::sync::mpsc::channel();
     let (spawner, _providers) = Spawn::new(Some(Arc::new(Mutex::new(opens))));
     let mut dead = engine(&store, Box::new(spawner));
-    let thread = open_in(&mut dead, &dir);
+    let thread = open_starting(&mut dead, &dir);
     assert_eq!(dead.send(thread, "say hi".into()), ferrite_core::prompt_queue::Admission::Held);
-    dead.pump();
+    while dead.store().saving() {
+        dead.settle_saves();
+    }
+    dead.settle_saves();
     drop(dead);
 
     assert_eq!(given_back(&mut reopened(&store, thread), thread), ["say hi"]);
@@ -554,7 +557,8 @@ fn a_prompt_held_for_a_starting_agent_comes_back_when_the_server_dies() {
 fn reopened(store: &Path, thread: ThreadId) -> Engine {
     let (spawner, _providers) = spawn();
     let mut engine = engine(store, spawner);
-    engine.revive_unwatched(thread).unwrap();
+    let read = engine.reopen_later(thread).unwrap().read().unwrap();
+    engine.take_unwatched(read).unwrap();
     engine
 }
 

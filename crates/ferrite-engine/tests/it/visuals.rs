@@ -703,7 +703,7 @@ fn a_visual_is_persisted_and_reloads_as_it_was_shown() {
             )
             .unwrap();
         for event in events {
-            writer.record_event(&event, None).unwrap();
+            writer.record_event(&event, None);
             live(&mut operator_saw, event);
         }
         id

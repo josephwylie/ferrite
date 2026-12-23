@@ -64,3 +64,4 @@ windows-sys = { version = "0.61", features = [
 ctor = "1"
 libc = "0.2"
 ferrite-core = { path = "../ferrite-core", features = ["test-support"] }
+ferrite-engine = { path = ".", features = ["test-support"] }

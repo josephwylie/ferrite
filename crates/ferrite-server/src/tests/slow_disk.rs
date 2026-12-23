@@ -19,12 +19,18 @@ use ferrite_core::{QueueEvent, QueuedPrompt};
 /// A drive that takes 5 s to sync holds one action up for half a minute.
 const SLOW_PATIENCE: Duration = Duration::from_secs(240);
 
+/// How long a window may wait for its keystroke's answer, however slow the
+/// disk.
+const ANSWERED: Duration = Duration::from_secs(1);
+
 /// What a row works on: one Thread, its turn running, and the window that
 /// acts on it.
 struct Stage {
     harness: Harness,
     window: Window,
     thread: ThreadId,
+    /// Another open Thread, which the other window types in.
+    beside: ThreadId,
     provider: doorbell::Sender<SessionEvent>,
     delay: Duration,
     asked: u64,
@@ -39,25 +45,28 @@ struct Row {
     act: fn(Stage),
 }
 
+/// The syncs left are `queue.json`'s (`pump::Excuse::Queue`).
 const ROWS: &[Row] = &[
     Row { action: "words stream", syncs: 0, act: words },
     Row { action: "an agent asks, right after a turn ended", syncs: 0, act: ask_behind_a_sync },
     Row { action: "a prompt, the agent idle", syncs: 0, act: idle_prompt },
     Row { action: "a prompt steers the running turn", syncs: 3, act: steer },
     Row { action: "a prompt waits for the turn's end", syncs: 3, act: queued },
-    Row { action: "first send, known Project", syncs: 4, act: first_send },
-    Row { action: "first send, new Project", syncs: 5, act: first_send_elsewhere },
-    Row { action: "a parked Thread opens", syncs: 1, act: revive },
-    Row { action: "a Thread parks and opens again", syncs: 1, act: park_and_revive },
+    Row { action: "first send, known Project", syncs: 0, act: first_send },
+    Row { action: "first send, new Project", syncs: 0, act: first_send_elsewhere },
+    Row { action: "a parked Thread opens", syncs: 0, act: revive },
+    Row { action: "a Thread parks and opens again", syncs: 0, act: park_and_revive },
     Row { action: "a Thread parks", syncs: 0, act: park },
-    Row { action: "a rewind", syncs: 2, act: rewind },
+    Row { action: "a rewind", syncs: 0, act: rewind },
     Row { action: "a Thread is renamed", syncs: 0, act: rename },
-    Row { action: "an agent says its commands", syncs: 1, act: commands },
-    Row { action: "a Project is renamed", syncs: 1, act: rename_project },
-    Row { action: "this machine's defaults change", syncs: 1, act: defaults },
-    Row { action: "the active account changes", syncs: 1, act: account },
-    Row { action: "a Factory Task starts", syncs: 9, act: task },
+    Row { action: "an agent says its commands", syncs: 0, act: commands },
+    Row { action: "a Project is renamed", syncs: 0, act: rename_project },
+    Row { action: "this machine's defaults change", syncs: 0, act: defaults },
+    Row { action: "the active account changes", syncs: 0, act: account },
+    Row { action: "a Factory Task starts", syncs: 2, act: task },
     Row { action: "a window attaches and watches", syncs: 0, act: attaches },
+    Row { action: "a past session is imported", syncs: 0, act: import },
+    Row { action: "a keyed start, right after a park", syncs: 0, act: keyed_start },
 ];
 
 #[test]
@@ -79,6 +88,9 @@ fn a_window_waits_for_the_disk_only_where_the_table_says() {
                 waited.answers,
                 waited.held.as_secs_f64() * 1e3,
             );
+            if row.syncs == 0 && waited.worst > ANSWERED {
+                wrong.push(format!("{}: another window waited {:?}", row.action, waited.worst));
+            }
             if waited.syncs != row.syncs || waited.behind != 0 || waited.held < delay * row.syncs as u32 {
                 wrong.push(format!("{}: {waited:?}, expected {} syncs, none behind another", row.action, row.syncs));
             }
@@ -87,19 +99,79 @@ fn a_window_waits_for_the_disk_only_where_the_table_says() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// Each on a drive that takes longer than a window may wait: another window
+/// waits for the syncs the table gives the pump, and for nothing else.
+fn holds_no_window(action: &str) {
+    let row = ROWS.iter().find(|row| row.action == action).expect("a row of the table");
+    let delay = ANSWERED * 3 / 2;
+    let waited = measure("disk-real", delay, row.act);
+    assert!(waited.worst < ANSWERED + delay * row.syncs as u32, "{waited:?}");
+}
+
+#[test]
+fn a_first_send_holds_no_other_window() {
+    holds_no_window("first send, new Project");
+}
+
+#[test]
+fn a_park_and_a_reopen_hold_no_other_window() {
+    holds_no_window("a Thread parks and opens again");
+}
+
+#[test]
+fn a_factory_task_holds_other_windows_for_its_queue_file_alone() {
+    holds_no_window("a Factory Task starts");
+}
+
+#[test]
+fn an_import_holds_no_other_window() {
+    holds_no_window("a past session is imported");
+}
+
+#[test]
+fn a_keyed_start_holds_no_other_window() {
+    holds_no_window("a keyed start, right after a park");
+}
+
 /// The operator prompts again and the answer streams while the drive is
 /// still busy with the turn before: a window types on.
 #[test]
 fn a_keystroke_is_answered_while_words_stream_and_the_disk_takes_5_s() {
     let waited = measure("disk-typing-words", SLOW, words_behind_a_sync);
-    assert!(waited.worst < Duration::from_secs(1), "{waited:?}");
+    assert!(waited.worst < ANSWERED, "{waited:?}");
 }
 
 /// The same while what an agent said is written before its question.
 #[test]
 fn a_keystroke_is_answered_while_an_agent_asks_and_the_disk_takes_5_s() {
     let waited = measure("disk-typing-asked", SLOW, ask_behind_a_sync);
-    assert!(waited.worst < Duration::from_secs(1), "{waited:?}");
+    assert!(waited.worst < ANSWERED, "{waited:?}");
+}
+
+/// A window opens the Thread while its words wait to be written: it reads
+/// each of them once, and those that follow.
+#[test]
+fn a_window_that_opens_mid_stream_reads_every_word_once() {
+    let harness = start("disk-mid-stream");
+    let mut first = attach(&harness.address);
+    let (thread, provider) = open(&mut first, &harness);
+    first.watch(thread, None);
+    first.command(2, Op::Send { thread, text: "go".into(), prompt_id: None });
+    let words = |range: std::ops::Range<usize>| range.map(|n| format!("w{n} ")).collect::<String>();
+    let says = |window: &Window, words: &str| window.said(thread).iter().any(|said| said.contains(words));
+    for word in 0..20 {
+        provider.send(text(&format!("w{word} "))).unwrap();
+    }
+    first.until(|window| says(window, "w19"));
+    slow::delay(Duration::from_millis(50));
+    let mut second = attach(&harness.address);
+    second.watch(thread, None);
+    for word in 20..40 {
+        provider.send(text(&format!("w{word} "))).unwrap();
+    }
+    second.until(|window| says(window, "w39"));
+    slow::delay(Duration::ZERO);
+    assert!(says(&second, words(0..40).trim_end()), "{:?}", second.said(thread));
 }
 
 const SLOW: Duration = Duration::from_secs(5);
@@ -123,13 +195,13 @@ fn measure(name: &str, delay: Duration, act: fn(Stage)) -> Waited {
     let (probing, probed) = mpsc::channel();
     let name = name.to_string();
     let acting = std::thread::spawn(move || act(Stage::set(&name, delay, ready, probed)));
-    let (address, pump, thread) = staged.recv_timeout(PATIENCE).unwrap();
+    let (address, pump, beside) = staged.recv_timeout(PATIENCE).unwrap();
     let mut other = attach(&address);
     let mut keystroke = 0;
     let mut answered = |other: &mut Window| {
         keystroke += 1;
         let asked = Instant::now();
-        answer(other, keystroke, Op::Composing { thread, unsent: false });
+        answer(other, keystroke, Op::Composing { thread: beside, unsent: false });
         asked.elapsed()
     };
     answered(&mut other);
@@ -177,8 +249,9 @@ impl Stage {
     ) -> Self {
         let harness = start(name);
         let mut window = attach(&harness.address);
+        let (beside, _) = open(&mut window, &harness);
         let (thread, provider) = open(&mut window, &harness);
-        let mut stage = Self { harness, window, thread, provider, delay, asked: 100, ready, probed };
+        let mut stage = Self { harness, window, thread, beside, provider, delay, asked: 100, ready, probed };
         stage.watch();
         stage.prompt("go", None);
         stage.say("working");
@@ -193,7 +266,7 @@ impl Stage {
         store.settle_all();
         self.rest();
         let pump = self.harness.server.thread().id();
-        self.ready.send((self.harness.address.clone(), pump, self.thread)).unwrap();
+        self.ready.send((self.harness.address.clone(), pump, self.beside)).unwrap();
         self.probed.recv_timeout(PATIENCE).unwrap();
     }
 
@@ -372,7 +445,7 @@ fn revive(mut stage: Stage) {
     stage.rest();
 }
 
-/// The revive waits for what the park left the Store's worker.
+/// The revive's read waits for what the park left the Store's worker.
 fn park_and_revive(mut stage: Stage) {
     let thread = stage.thread;
     stage.go();
@@ -450,7 +523,7 @@ fn account(mut stage: Stage) {
     stage.rest();
 }
 
-/// Its Worker works in a worktree, which git makes on the pump.
+/// Its Worker works in a worktree, which git makes off the pump.
 fn task(mut stage: Stage) {
     // Not in the open Thread's Project, which would be the Task's.
     let repo = repo_in(&scratch(&format!("disk-repo-{}", stage.delay.as_millis())));
@@ -479,6 +552,28 @@ fn attaches(mut stage: Stage) {
     let thread = stage.thread;
     window.watch(thread, None);
     window.until(|window| window.said(thread).iter().any(|said| said.contains("working")));
+    stage.rest();
+}
+
+fn import(mut stage: Stage) {
+    let path = stage.harness.dir.join("past.jsonl");
+    let line = r#"{"type":"user","sessionId":"past-1","cwd":"/workspace","message":{"role":"user","content":"before"}}"#;
+    std::fs::write(&path, format!("{line}\n")).unwrap();
+    stage.go();
+    stage.ask(Op::Import { path });
+    stage.rest();
+}
+
+/// Its key is looked for among every Thread's, the one still being parked
+/// too.
+fn keyed_start(mut stage: Stage) {
+    let thread = stage.thread;
+    let mut caller = call(&stage.harness);
+    stage.go();
+    stage.ask(Op::Park { thread });
+    let cwd = stage.harness.dir.clone();
+    let started = caller.answer("k", "thread.start", serde_json::json!({ "cwd": cwd, "request": "once" }));
+    assert!(started["result"]["thread"].is_object(), "{started}");
     stage.rest();
 }
 

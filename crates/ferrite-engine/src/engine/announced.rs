@@ -4,12 +4,13 @@
 //! Thread reopened by a later Server offers them too without starting an
 //! agent to ask.
 
-use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use crate::providers::Session;
+use crate::store::{Documents, Store};
 use ferrite_core::{
     ControlKind, McpServer, ModelInfo, PermissionModeChoice, SessionCommand, SessionEvent,
+    ThreadId,
 };
 
 /// Every control a Session may offer, in the order the windows list them.
@@ -26,7 +27,7 @@ const CONTROLS: [ControlKind; 10] = [
     ControlKind::RewindFiles,
 ];
 
-#[derive(Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 struct Said {
     commands: Vec<SessionCommand>,
@@ -41,17 +42,28 @@ struct Said {
 pub(super) struct Announced {
     said: Said,
     path: PathBuf,
+    documents: Documents,
 }
 
 impl Announced {
-    /// What was saved at `path`. A missing or unreadable file is nothing
+    /// Of a `thread` whose agent has said nothing yet.
+    pub fn new(store: &Store, thread: ThreadId) -> Self {
+        Self {
+            said: Said::default(),
+            path: store.dir().join(thread.to_string()).join("announced.json"),
+            documents: store.documents().clone(),
+        }
+    }
+
+    /// What was saved of `thread`. A missing or unreadable file is nothing
     /// said yet: the next Session says it again.
-    pub fn open(path: PathBuf) -> Self {
-        let said = std::fs::read(&path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default();
-        Self { said, path }
+    pub fn open(store: &Store, thread: ThreadId) -> Self {
+        let mut announced = Self::new(store, thread);
+        let kept = announced.documents.read(&announced.path).ok().flatten();
+        if let Some(said) = kept.and_then(|bytes| serde_json::from_slice(&bytes).ok()) {
+            announced.said = said;
+        }
+        announced
     }
 
     pub fn commands(&self) -> &[SessionCommand] {
@@ -131,26 +143,15 @@ impl Announced {
         }
     }
 
-    /// Say the same at `path`, for a Thread that goes on from this one.
-    pub fn copy_to(&self, path: &Path) {
-        write(&self.said, path);
+    /// Has the Thread that goes on from this one say the same, once it is
+    /// there.
+    pub fn hand_on(&self) -> impl FnOnce(&Store, ThreadId) + Send + 'static {
+        let said = self.said.clone();
+        move |store, thread| Self { said, ..Self::new(store, thread) }.save()
     }
 
-    /// Best effort: what is lost is asked again of the next Session.
     fn save(&self) {
-        write(&self.said, &self.path);
-    }
-}
-
-fn write(said: &Said, path: &Path) {
-    let written = serde_json::to_vec(said)
-        .map_err(io::Error::from)
-        .and_then(|bytes| ferrite_core::disk::replace_file(path, &bytes));
-    if let Err(error) = written {
-        ferrite_core::log!(
-            "{}: what the agent said of itself could not be kept: {error}",
-            path.display()
-        );
+        self.documents.derive(self.path.clone(), &self.said);
     }
 }
 

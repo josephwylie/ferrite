@@ -545,6 +545,7 @@ pub fn write_private_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 fn persist_private(path: &Path, bytes: &[u8], replace: bool) -> io::Result<()> {
+    crate::disk::pump::waits();
     let directory = path
         .parent()
         .ok_or_else(|| io::Error::other("Missing private directory."))?;
@@ -571,9 +572,11 @@ fn persist_private(path: &Path, bytes: &[u8], replace: bool) -> io::Result<()> {
         #[cfg(any(test, feature = "test-support"))]
         drop(syncing);
         if replace {
-            std::fs::rename(&temporary, path)?;
+            crate::disk::rename_over(&temporary, path)?;
         } else {
             std::fs::hard_link(&temporary, path)?;
+            #[cfg(any(test, feature = "test-support"))]
+            crate::disk::slow::renamed(&temporary, path);
             std::fs::remove_file(&temporary)?;
         }
         #[cfg(unix)]

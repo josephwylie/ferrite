@@ -209,6 +209,10 @@ impl TextRuns {
             .as_ref()
             .filter(|(key, _)| key == id)
             .map(|(_, ordinal)| *ordinal);
+        // The words of a search are marked in the message it found alone.
+        if find.query.said.is_some() && active.is_none() {
+            return None;
+        }
         crate::find::marks(&find.query, active, &find.report)
     }
 

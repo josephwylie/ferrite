@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use scenarios::{Before, Transcript};
+use scenarios::{Agent, Before, Composer, Transcript};
 
 #[global_allocator]
 static ALLOCATOR: lines::Counting = lines::Counting;
@@ -137,6 +137,42 @@ const METRICS: &[Metric] = &[
         ],
     },
     Metric {
+        name: "typing",
+        what: "time from a key going down in the prompt box to the frame that shows its letter",
+        cases: &[
+            Case {
+                name: "long",
+                what: "under one finished reply of 3,000 lines of Markdown",
+                run: || scenarios::typing(fixture::long_reply(), None),
+            },
+            Case {
+                name: "short",
+                what: "under one finished reply of 30 lines",
+                run: || scenarios::typing(fixture::short_reply(), None),
+            },
+            Case {
+                name: "beside",
+                what: "as long, beside an open side chat that is idle",
+                run: || scenarios::typing_beside(Agent::Idle, Composer::Thread),
+            },
+            Case {
+                name: "inside",
+                what: "as beside, typed in the side chat",
+                run: || scenarios::typing_beside(Agent::Idle, Composer::SideChat),
+            },
+            Case {
+                name: "beside-live",
+                what: "as beside, the side chat's agent streaming",
+                run: || scenarios::typing_beside(Agent::Streaming, Composer::Thread),
+            },
+            Case {
+                name: "inside-live",
+                what: "as inside, the side chat's agent streaming",
+                run: || scenarios::typing_beside(Agent::Streaming, Composer::SideChat),
+            },
+        ],
+    },
+    Metric {
         name: "switch",
         what: "time from a click on a Thread's nav row to its transcript drawn",
         cases: &[
@@ -230,6 +266,15 @@ const METRICS: &[Metric] = &[
                 run: || scenarios::idle(10),
             },
         ],
+    },
+    Metric {
+        name: "search",
+        what: "words typed into the palette to the messages that say them, and the jump to one",
+        cases: &[Case {
+            name: "400mb",
+            what: "`switch child180mb`'s Thread and 200 parked ones, 400 MB of logs; the Server just started",
+            run: || scenarios::search(fixture::many_histories()),
+        }],
     },
     Metric {
         name: "provider-lines",
@@ -381,8 +426,8 @@ fn main() {
             vec![Side::new("base", Path::new(base), case), Side::new("new", &exe, case)]
         }
         (Some(case), None) => {
+            let _cleared = fixture::ForgetOnDrop;
             (case.run)().print();
-            fixture::forget(std::process::id());
             return;
         }
         (None, None) => metric.cases.iter().map(|case| Side::new(case.name, &exe, case)).collect(),

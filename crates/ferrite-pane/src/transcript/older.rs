@@ -140,7 +140,7 @@ mod tests {
             let (revision, _) = view.input.presentation.content_revision;
             let presentation = TranscriptPresentation {
                 content_revision: (revision + 1, 0),
-                earlier: more.then_some(Earlier { copyable: true }),
+                earlier: more.then_some(Earlier { copyable: true, latest: true }),
                 ..view.input.presentation.clone()
             };
             let body = TranscriptBody {

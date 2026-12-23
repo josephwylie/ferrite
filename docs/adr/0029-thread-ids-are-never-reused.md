@@ -19,10 +19,10 @@ harvested.
 ## Decision
 
 Thread ids are monotonic for the life of a Store directory. The Store keeps
-a high-water mark, `next-id`, beside the Thread directories. To create a
-Thread it takes the larger of the mark and one past the highest directory.
-It writes the mark one past that with `replace_file`, and only then creates
-the directory. The mark never goes down, so a crash may skip an id but
+a high-water mark, `next-id`, beside the Thread directories. When it opens
+it takes the larger of the mark and one past the highest directory, and
+counts on from there in memory. To create a Thread it writes the mark one
+past the new id with `replace_file`, and only then creates the directory. The mark never goes down, so a crash may skip an id but
 never hands one out twice. Minting holds a lock in the process's shared
 Store state, and only the holder of the Store's claim (ADR 0009) may mint.
 
