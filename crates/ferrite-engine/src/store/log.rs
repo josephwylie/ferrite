@@ -406,6 +406,7 @@ impl ThreadWriter {
     }
 
     /// Fixtures only: the log was last written at `at`.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn fixture_written(&self, at: SystemTime) {
         lock(&self.log.pending).written = at;
         let _ = self.log.with_disk(|disk| disk.written = at);

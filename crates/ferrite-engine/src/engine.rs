@@ -2316,7 +2316,7 @@ impl Engine {
         let mut saves = vec![made.clone()];
         if agent_args.is_some() {
             let path = launch_args::path(self.store.dir(), id);
-            let saved = launch_args::save(agent_args.as_ref())
+            let saved = launch_args::change(agent_args.as_ref())
                 .and_then(|change| self.store.documents().promise(path, change, vec![made.clone()]));
             match saved {
                 Ok(saved) => saves.push(saved),
@@ -5226,6 +5226,7 @@ impl Engine {
 
     /// Fixtures only (the mockups): `thread`'s log was last written at
     /// `at`, as its digest says from the next pump (`Digest::written_ms`).
+    #[cfg(any(test, feature = "test-support"))]
     pub fn fixture_written(&mut self, thread: ThreadId, at: std::time::SystemTime) {
         if let Some(state) = self.threads.get(&thread) {
             state.writer.fixture_written(at);

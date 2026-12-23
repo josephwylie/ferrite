@@ -2202,7 +2202,7 @@ fn an_owed_answer_reaches_a_caller_that_hung_up() {
     let mut api = Api::default();
     let (answers, answer) = std::sync::mpsc::channel();
     api.join(1, answers);
-    api.owe(1, "7");
+    api.hold(1, "7");
     api.hang_up(1);
     api.reply(1, "7".into(), Ok(json!({ "watching": true })));
     let line = String::from_utf8(answer.try_recv().unwrap()).unwrap();

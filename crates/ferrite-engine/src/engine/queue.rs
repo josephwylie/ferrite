@@ -229,6 +229,7 @@ impl Queue {
         }
     }
     /// Take out every prompt that waits for the Session.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn take_awaiting(&mut self) -> VecDeque<Held> {
         let awaiting = std::mem::take(&mut self.awaiting);
         if !awaiting.is_empty() {

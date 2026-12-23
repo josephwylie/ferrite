@@ -1449,7 +1449,6 @@ impl Server {
 mod tests {
     use super::*;
 
-    /// The Server these tests' accounts are kept by.
     /// The copy in `settings`, saved by the lanes of a Store beside it.
     fn open(settings: &Path, vault: Vault, home: ServerId) -> Accounts {
         let store = ferrite_engine::store::Store::open(settings.join("threads")).unwrap();
@@ -1465,6 +1464,7 @@ mod tests {
         }
     }
 
+    /// The Server these tests' accounts are kept by.
     fn here() -> ServerId {
         ServerId::new("0123456789abcdef0123456789abcdef")
     }

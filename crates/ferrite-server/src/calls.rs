@@ -41,7 +41,7 @@ impl Server {
         match heard {
             api::Heard::Joined(caller, answers) => self.api.join(caller, answers),
             api::Heard::Request(caller, request) => {
-                self.api.owe(caller, &request.id);
+                self.api.hold(caller, &request.id);
                 let turn = request.method.thread().and_then(|thread| match request.method {
                     Method::AgentPrompt(_) | Method::AgentInterrupt(_) | Method::DecisionAnswer(_) => {
                         self.engine.ready(thread)

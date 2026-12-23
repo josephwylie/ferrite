@@ -168,13 +168,12 @@ pub fn rename_over(from: &Path, to: &Path) -> io::Result<()> {
             .chain(Some(0))
             .collect::<Vec<u16>>()
     };
-    let (from_path, to_path) = (from, to);
-    let (from, to) = (wide(from), wide(to));
+    let (old, new) = (wide(from), wide(to));
     // SAFETY: both paths are NUL-terminated wide strings alive for the call.
     if unsafe {
         MoveFileExW(
-            from.as_ptr(),
-            to.as_ptr(),
+            old.as_ptr(),
+            new.as_ptr(),
             MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
         )
     } == 0
@@ -182,7 +181,7 @@ pub fn rename_over(from: &Path, to: &Path) -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     #[cfg(any(test, feature = "test-support"))]
-    slow::renamed(from_path, to_path);
+    slow::renamed(from, to);
     Ok(())
 }
 

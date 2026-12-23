@@ -2954,11 +2954,17 @@ fn the_log_holds_everything_before_a_pending_decision() {
     let dir = scratch("decision-flush");
     let store = Store::with_flush_interval(&dir, Duration::from_secs(3600)).unwrap();
     let fake = Fake::default();
-    let mut cockpit = Cockpit::new(store, Box::new(fake.clone()));
+    let mut cockpit = Cockpit::new(store.clone(), Box::new(fake.clone()));
     let thread = cockpit.open(cockpit.first_machine(), Provider::Claude, main_choice()).unwrap();
     let _ = cockpit.send(thread, "write the file".into());
     let log = dir.join(thread.thread().to_string()).join("log.jsonl");
-    let on_disk = || std::fs::read_to_string(&log).unwrap();
+    let on_disk = || {
+        while store.saving() {
+            std::thread::yield_now();
+        }
+        std::fs::read_to_string(&log).unwrap()
+    };
+    assert!(on_disk().contains("write the file"));
 
     fake.streams.borrow()[0]
         .send(text("before the question"))

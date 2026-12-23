@@ -124,7 +124,7 @@ impl Reopen {
         let agent_args = first_args.clone().and_then(launch_args::LaunchArgs::later);
         let retuned = named.names_any();
         if launch.is_some() || retuned {
-            launch_args::save(agent_args.as_ref())
+            launch_args::change(agent_args.as_ref())
                 .and_then(|change| store.documents().unasked().promise(saved, change, Vec::new()))?
                 .wait()
                 .map_err(io::Error::other)?;

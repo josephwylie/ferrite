@@ -888,7 +888,7 @@ impl Api {
 
     /// `caller` asked `id`: it is kept until [`Api::reply`] answers that,
     /// though it hangs up first, as an agent's tool call does at once.
-    pub fn owe(&mut self, caller: CallerId, id: &str) {
+    pub fn hold(&mut self, caller: CallerId, id: &str) {
         self.owed.insert((caller, id.to_owned()));
     }
 

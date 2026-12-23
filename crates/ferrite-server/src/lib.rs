@@ -42,7 +42,7 @@ use ferrite_engine::github::{GitHub, Gh};
 use ferrite_core::server::{settings_dir, store_dir, ServerId};
 use ferrite_core::settings::{ServerDefaults, SessionDefaults, Settings};
 use ferrite_engine::spawner::{ProcessRss, Spawn, RSS_LIMIT};
-use ferrite_engine::store::{apart, poll_all, Change, Owing, Receipt, Saved, Store};
+use ferrite_engine::store::{poll_all, Change, Owing, Receipt, Saved, Store};
 use ferrite_engine::usage_history;
 use ferrite_core::ThreadId;
 
@@ -1720,7 +1720,7 @@ impl Server {
         then: impl FnOnce(&mut Self, Result<T, E>) + 'static,
     ) {
         let (told, given) = mpsc::channel();
-        let over = apart(move || {
+        let over = Receipt::of(move || {
             let _ = told.send(work());
             Ok(())
         });

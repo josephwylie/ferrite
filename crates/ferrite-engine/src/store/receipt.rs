@@ -18,6 +18,16 @@ struct Slot {
 pub struct Receipt(Arc<Slot>);
 
 impl Receipt {
+    /// The receipt of `work`, done on a thread of its own.
+    pub fn of(work: impl FnOnce() -> Saved + Send + 'static) -> Self {
+        let (told, over) = Settles::pending();
+        std::thread::spawn(move || {
+            ferrite_core::spawn::serve_the_operator();
+            told.settle(work());
+        });
+        over
+    }
+
     fn over(&self) -> MutexGuard<'_, Option<Saved>> {
         self.0.over.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -74,16 +84,6 @@ impl Drop for Settles {
     fn drop(&mut self) {
         self.end(Err("the work stopped".into()));
     }
-}
-
-/// `work`, done on a thread of its own.
-pub fn apart(work: impl FnOnce() -> Saved + Send + 'static) -> Receipt {
-    let (told, over) = Settles::pending();
-    std::thread::spawn(move || {
-        ferrite_core::spawn::serve_the_operator();
-        told.settle(work());
-    });
-    over
 }
 
 /// Wait until each of `receipts` in turn is over, or one was refused.

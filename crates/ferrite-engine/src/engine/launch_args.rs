@@ -146,7 +146,7 @@ pub(super) fn path(dir: &Path, thread: ThreadId) -> PathBuf {
 }
 
 /// What their file becomes: `saved` whole, or no file for nothing saved.
-pub(super) fn save(saved: Option<&LaunchArgs>) -> io::Result<Change> {
+pub(super) fn change(saved: Option<&LaunchArgs>) -> io::Result<Change> {
     Ok(match saved {
         Some(saved) => Change::Whole(serde_json::to_vec(saved)?),
         None => Change::Remove,

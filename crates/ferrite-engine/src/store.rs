@@ -38,7 +38,7 @@ pub use log::{CompletionFacts, ThreadWriter};
 mod owing;
 mod receipt;
 pub use owing::Owing;
-pub use receipt::{apart, poll_all, wait_all, Receipt, Saved, Settles};
+pub use receipt::{poll_all, wait_all, Receipt, Saved, Settles};
 mod worker;
 #[cfg(any(test, feature = "test-support"))]
 pub use worker::lock as worker_lock;
@@ -1524,12 +1524,6 @@ impl Store {
         self.dir.join(OPEN_STATE_MARKER).is_file()
     }
 
-    /// Header-only read of one Thread: what wrote it, for what provider,
-    /// working where — without replaying its log. This exists for render
-    /// paths (#21's nav lists parked Threads): `read_until` pulls buffered
-    /// chunks only up to the first newline, so the records after the header
-    /// are never read off the disk, and a huge log peeks at the same cost
-    /// as an empty one.
     /// When a Thread was last written to — its log's modification time.
     /// The log is appended on every prompt, every stream and every act, so
     /// its mtime *is* "last used", and it costs one `stat` rather than a
@@ -1576,6 +1570,9 @@ impl Store {
         None
     }
 
+    /// What wrote a Thread, for what provider and working where, without a
+    /// replay: from its header and the end of its log. Waits for what is
+    /// still being written of it.
     pub fn peek(&self, id: ThreadId) -> Result<ThreadMeta, LoadError> {
         self.settle(id)?;
         self.peek_written(id)
@@ -3217,9 +3214,6 @@ mod tests {
         );
     }
 
-    /// A log from Ferrite's future refuses a peek exactly as it refuses a
-    /// load: a nav row half-read from an unknown schema would claim a
-    /// Thread that cannot actually be revived.
     /// Ferrite's own appends (an amendment such as a title) leave the log's
     /// modification time where the Thread's last real write put it: the
     /// time every reader takes for when the Thread was used.
@@ -3249,6 +3243,9 @@ mod tests {
         assert_eq!(store.peek(id).unwrap().title.as_deref(), Some("A title"));
     }
 
+    /// A log from Ferrite's future refuses a peek exactly as it refuses a
+    /// load: a nav row half-read from an unknown schema would claim a
+    /// Thread that cannot actually be revived.
     #[test]
     fn peek_refuses_a_future_schema_like_load_does() {
         let dir = scratch("peek-future");
