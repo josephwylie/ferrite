@@ -38,6 +38,7 @@ among them.
 | --- | --- | --- | --- |
 | launch, doctor, stop, `cli` | yes | yes | yes |
 | `key`, `type`, `click`, `find`, `text`, `focus`, `resize`, `drag` (headless) | yes | yes | yes |
+| `machine`: a second, linked Server (headless) | yes | yes | yes |
 | `shot` | yes, 2880x1800 | fails: `screenshots need macOS for now` | yes, 2880x1800 |
 | `launch --window` (the visible window) | yes | refused | refused |
 
@@ -63,7 +64,7 @@ through ps, lsof or /proc:
   give `--cwd` that Windows path. The binary is `target\debug\ferrite.exe`.
 - **Whose process.** Windows lends no process's argv or environment cheaply, so
   `doctor` and `stop` trust a pid only while it runs `ferrite.exe` of this checkout and
-  has the creation time `launch` kept (`SERVER_STARTED`, `WINDOW_STARTED` in `run.env`).
+  has the creation time `launch` kept (`SERVER_STARTED`, `WINDOW_STARTED` and so on in `run.env`).
   A reused pid has another creation time.
 - **The API is a named pipe**, `\\.\pipe\ferrite-server-<user SID>-<hash of
   <store>\api.sock>`. Doctor's `server owns …\api.sock` line asks the pipe for its
@@ -86,7 +87,7 @@ through ps, lsof or /proc:
   outside `fv` to "fix" it.
 
 `fv_windows.py` uses `fv`'s names `BINARY`, `TEMP`, `disowned`, `listens_on`, `start`,
-`Run` and `COMMANDS`. After renaming any of them in `fv`, run a Windows launch and doctor.
+`keep_logs`, `Run` and `COMMANDS`. After renaming any of them in `fv`, run a Windows launch and doctor.
 
 ## Launch
 
@@ -119,6 +120,21 @@ Ready means launch printed `export FV_RUN=…` and `$FV doctor` is all `ok`. Run
 each has its own Store, sockets and window. `--headless` refuses a Store outside the temp
 directory, and `fv` refuses a run id that would put its Store anywhere but `/tmp/fv-<id>`.
 
+### A linked machine
+
+```sh
+$FV machine                # a second Server on this computer, linked to the run
+$FV machine 256            # the same, taking at most 256 KiB/s from the window
+```
+
+It starts a second Server and its gateway on a Store of their own in
+`<run>/machine/`, on free ports, pairs it through Settings, Connections, and prints the
+machine's name and repo. `fv cli -- --machine <name> …` asks it. One per run; `doctor`
+and `stop` cover it. The recipe is [`features/machines.md`](features/machines.md).
+
+A headless run keeps its credentials in `<run>/threads/credentials/`, never in the
+operator's credential store, and they go with the run.
+
 ## Doctor
 
 ```sh
@@ -145,6 +161,7 @@ $FV text composer-block      # the lines of text it shows: {"lines":[…]}
 $FV focus                    # what holds the keyboard: {contexts,selector,label}
 $FV resize 700 900           # answers the size the window now has
 $FV drag --from-selector panel-edge --to-x 1000 --to-y 400   # left button, moved in steps
+$FV scroll 6 --up --selector terminal   # the wheel, in lines; down without --up
 $FV shot <name>              # PNG into the evidence dir (macOS)
 ```
 
@@ -176,11 +193,14 @@ A window command unanswered in 30 s (`FV_TIMEOUT=<seconds>`) exits 1, naming it 
   so at most one `view-thread-*` answers (none on a draft or the empty board). `focused`
   in `thread get` is not this: it means the operator is looking, needs the window to
   have the system's focus, and is `false` in every headless run.
+- A question the app asks in a system dialog (Quit, closing a busy terminal) is drawn in
+  the headless window, a white card: `shot` shows it and a click by point answers it.
 - **Shots are 2880x1800 at scale 2.** Divide pixel positions by 2 for `--x/--y`.
 - `key` presses each key and lets it go, as a keyboard does, so `enter` or `space` on
   a focused control (a Panel tab, `+`, a pull request's segment) clicks it from the
   release. It reports `unhandled` keys nothing took, the press or the release: the
-  focus is not where you think.
+  focus is not where you think. `held:cmd-enter` is that key repeating while it is
+  held down.
   The keymap is the platform's: on Linux `ctrl` stands where macOS has `cmd`
   (`ctrl-,` opens Settings; `cmd-,` comes back unhandled).
 - `resize` never goes under the app window's least size; the answer says the size it
@@ -217,7 +237,7 @@ Dropping files from another app has no helper in either mode; report it as unver
 
 - `key`, `type` and `click --x --y` post events to the window's pid
   (`scripts/fv_input.py`, logged to `input.log`). `find`, `text`, `focus`, `resize`,
-  `drag` and `--selector` are headless only.
+  `drag`, `scroll` and `--selector` are headless only.
 - It needs Accessibility for the app that runs `fv` (Ferrite itself for a Ferrite
   agent). Releases are unsigned, so an update can leave the switch on but stale. The fix
   is `tccutil reset Accessibility <bundle id>` (the `CFBundleIdentifier` in Ferrite.app's
@@ -260,7 +280,7 @@ $FV stop
 ```
 
 Sends SIGTERM to the run's window, then its Server (which ends the agent CLIs it
-spawned), each only after checking the pid still runs this checkout's binary on this
+spawned), then its linked machine's processes, each only after checking the pid still runs this checkout's binary on this
 run's Store. Copies the logs into the evidence dir, then deletes `/tmp/fv-<id>/`. If a
 pid does not exit, `stop` keeps the directory and says so: inspect the pid before
 anything harsher. Run `stop` after every failed launch too.

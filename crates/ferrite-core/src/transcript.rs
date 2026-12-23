@@ -308,8 +308,6 @@ pub struct ToolBlock {
 pub struct Background {
     /// The provider's id for the work, which a stop names.
     pub task: String,
-    /// When the launch was acknowledged: the live row's clock counts from it.
-    pub launched: std::time::Instant,
 }
 
 /// A running test suite's count, folded from its streamed output. `total`
@@ -2622,6 +2620,20 @@ impl Transcript {
             {
                 Update::default()
             }
+            // Effort stepped a rung at a time says only where it came to.
+            Input::Notice(line)
+                if crate::models::is_effort_notice(&line)
+                    && matches!(self.blocks.last(), Some(Block { body: Body::Notice(last), .. }) if crate::models::is_effort_notice(last)) =>
+            {
+                let clock = self.clock.clone();
+                let last = self.blocks.last_mut().expect("matched above");
+                last.body = Body::Notice(line);
+                last.at = clock;
+                Update {
+                    dirty: vec![last.id],
+                    ..Update::default()
+                }
+            }
             Input::Notice(line) => Update {
                 dirty: vec![self.push(Body::Notice(line))],
                 ..Update::default()
@@ -2718,10 +2730,7 @@ impl Transcript {
                     else {
                         return Update::default();
                     };
-                    tool.background.get_or_insert_with(|| Background {
-                        task,
-                        launched: crate::clock::instant(),
-                    });
+                    tool.background.get_or_insert(Background { task });
                     return Update {
                         dirty: vec![*block],
                         ..Update::default()
@@ -3174,6 +3183,29 @@ impl Transcript {
                 _ => None,
             })
             .collect()
+    }
+
+    /// A replay retires every call its log leaves open (`retire_tools`):
+    /// `call` runs on where the log is written. None for one that has settled.
+    pub(crate) fn resume_tool(&mut self, call: &str) -> Option<BlockId> {
+        let (id, tool) = self.blocks.iter_mut().rev().find_map(|block| match &mut block.body {
+            Body::Tool(tool) if tool.call == call => Some((block.id, tool)),
+            _ => None,
+        })?;
+        if !matches!(tool.state, ToolState::Running | ToolState::Unavailable) {
+            return None;
+        }
+        tool.state = ToolState::Running;
+        self.advance_revision();
+        Some(id)
+    }
+
+    /// The turn that runs began at `since`, before this Transcript heard of it.
+    pub(crate) fn resume_turn(&mut self, since: std::time::Instant) {
+        if self.turn_started.is_some() {
+            self.turn_started = Some(since);
+            self.advance_revision();
+        }
     }
 
     /// Thinking streams like prose but never shares a Block with the answer.
@@ -5187,6 +5219,27 @@ mod tests {
         transcript.apply(Input::Notice("send failed: broken pipe".into()));
         transcript.apply(failed());
         assert_eq!(notices(&transcript), 3, "a notice after another says something new");
+    }
+
+    #[test]
+    fn effort_changes_in_a_row_show_as_the_latest() {
+        let effort = |level| Input::Notice(crate::models::effort_notice(Some(level)));
+        let notices = |transcript: &Transcript| {
+            transcript.blocks().iter().filter_map(|block| match &block.body {
+                Body::Notice(line) => Some(line.clone()),
+                _ => None,
+            }).collect::<Vec<_>>()
+        };
+        let mut transcript = Transcript::default();
+        transcript.apply(effort("medium"));
+        transcript.apply(effort("high"));
+        let last = transcript.apply(effort("xhigh"));
+
+        assert_eq!(notices(&transcript), ["effort changed to Extra high"]);
+        assert_eq!(last.dirty, [transcript.blocks()[0].id], "the line is drawn again");
+        transcript.apply(Input::Notice("model changed to Opus 5.6".into()));
+        transcript.apply(effort("low"));
+        assert_eq!(notices(&transcript).len(), 3, "one after something else is its own line");
     }
 
     #[test]

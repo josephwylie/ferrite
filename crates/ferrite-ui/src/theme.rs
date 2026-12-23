@@ -1064,7 +1064,8 @@ pub const LIGHTBOX_ASPECT: f32 = 0.62;
 pub const SELECTION_CITE_EDGE: f32 = S4;
 pub const SELECTION_CITE_NEAR: f32 = S4;
 pub const SELECTION_CITE_BELOW: f32 = S2;
-pub const SELECTION_CITE_MULTI_CLICK_MS: u64 = 500;
+/// The second press of a double one, by mouse or key, falls within this.
+pub const DOUBLE_PRESS_MS: u64 = 500;
 /// How long the cursor stays lit, then dark, while it blinks.
 pub const TERMINAL_BLINK_MS: u64 = 530;
 /// The terminal's 16 ANSI colours, normal then bright, on the base hues.
@@ -1078,8 +1079,8 @@ pub const TERMINAL_FIRST_ROWS: f32 = 40.0;
 pub const TERMINAL_SCROLLBACK: usize = 10_000;
 /// How far over its selection the `Attach as context` pill hangs.
 pub const TERMINAL_PILL_LIFT: f32 = S7 + S4;
-/// Files' tree at the Panel's left (the prototype's 150).
-pub const FILES_TREE_W: f32 = 150.0;
+/// Files' tree at the Panel's left, until the operator drags it.
+pub const FILES_TREE_W: f32 = 180.0;
 /// What a wide or maximized Panel leaves the thread.
 pub const DOCK_THREAD_MIN_W: f32 = 30.0 * S6;
 // ------------------------------------------------- markdown and scrollbars
@@ -1173,12 +1174,10 @@ pub const CAPTION_RESIZE_EDGE: f32 = 4.0;
 pub const WINDOW_MIN_W: f32 = 640.0 + CAPTION_ALLOWANCE;
 pub const WINDOW_MIN_H: f32 = 26.0 * S6;
 
-/// The `Background work` dialog (T3's `BackgroundWorkDetails`): a sheet
-/// 512 wide, one section per task 20px apart.
-pub const BACKGROUND_DIALOG_W: f32 = 32.0 * S6;
-pub const BACKGROUND_DIALOG_MAX_H: f32 = 35.0 * S6;
-/// What stands back from the words beside it: a dialog title's activity, a
-/// message in the chat its agent has not read yet.
+/// A sheet that reports rather than asks (`form::COMPACT_WIDTH`).
+pub const COMPACT_FORM_W: f32 = 32.0 * S6;
+/// What stands back from the words beside it: what follows a line's title,
+/// a message in the chat its agent has not read yet.
 pub const QUIET_OPACITY: f32 = 0.6;
 /// The checks card (`open_checks`, a palette command): wide enough for a
 /// matrix job's own name — `test (windows-latest, stable)` — beside its
@@ -1245,10 +1244,6 @@ pub const HERO_SHORT_WINDOW: f32 = 28.0 * S6;
 /// Any pad or line change here must update `pane::composer_fixed_height` in
 /// the same commit.
 pub const COMPOSER_ROW_H: f32 = LH_LG;
-/// The context meter's state steps (`pane::context_ink`):
-/// `WARN` from `CTX_METER_WARN`, `DANGER` from `CTX_METER_FULL`.
-pub const CTX_METER_WARN: f32 = 0.60;
-pub const CTX_METER_FULL: f32 = 0.85;
 /// Multiline drafts, controls and queued prompts share a bounded part of
 /// the Pane, keeping most of its height available to the conversation.
 pub const COMPOSER_MAX_PANE_FRACTION: f32 = 0.45;

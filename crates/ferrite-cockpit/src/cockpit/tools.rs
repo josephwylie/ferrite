@@ -73,8 +73,8 @@ impl Tools {
 gpui::actions!(cockpit, [ToggleTerminal, ToggleChanges, ToggleFiles, ToggleFileTree, GoToFile]);
 
 #[cfg(test)]
-pub(crate) use ferrite_tools::files::{FileSaveState as SaveState, FileStatus, AUTO_SAVE_AFTER};
-pub(crate) use ferrite_tools::files::{Editor, FilesView, Sub as FilesSub, Verb as FilesVerb, WorkingSets};
+pub(crate) use ferrite_tools::files::{Editor, FileSaveState as SaveState, FileStatus, AUTO_SAVE_AFTER};
+pub(crate) use ferrite_tools::files::{FilesView, Sub as FilesSub, Verb as FilesVerb, WorkingSets};
 
 impl CockpitView {
     /// What the agents of the Threads that worked since the last call may
@@ -93,7 +93,7 @@ impl CockpitView {
     /// ⌘J: the focused Thread's last shell brought forward, or its first
     /// started.
     pub(super) fn toggle_terminal(&mut self, _: &ToggleTerminal, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(thread) = self.focused_thread(cx) else {
+        let Some(thread) = self.board_thread(cx) else {
             return;
         };
         if self.opener_unavailable(thread, panel::Opener::Terminal, cx).is_some() {
@@ -131,20 +131,20 @@ impl CockpitView {
     }
 
     fn open_tool_surface(&mut self, opener: panel::Opener, cx: &mut Context<Self>) {
-        if let Some(thread) = self.focused_thread(cx) {
+        if let Some(thread) = self.board_thread(cx) {
             self.run_opener(thread, opener, cx);
         }
     }
 
     pub(super) fn toggle_file_tree_action(&mut self, _: &ToggleFileTree, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(thread) = self.focused_thread(cx) {
+        if let Some(thread) = self.board_thread(cx) {
             self.tools.files
                 .update(cx, |files, cx| files.run_verb(thread, FilesVerb::ToggleTree, cx));
         }
     }
 
     pub(super) fn go_to_file_action(&mut self, _: &GoToFile, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(thread) = self.focused_thread(cx) {
+        if let Some(thread) = self.board_thread(cx) {
             self.go_to_file(thread, window, cx);
         }
     }

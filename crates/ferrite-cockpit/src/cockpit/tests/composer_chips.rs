@@ -4,9 +4,9 @@ use super::*;
 use ferrite_core::account::{Account, AccountId, AccountLabel, AccountSet, Held, Record, Token};
 use ferrite_settings::accounts::{AccountsInputs, MachineFacts, SignIn};
 
-/// The panel's Context section reads the Session's reported context
+/// The details card's Context reads the Session's reported context
 /// window, following live readings and never inventing a window. Account
-/// windows are not the panel's: the Composer's ring reads them, and a
+/// windows are not the card's: the Composer's ring reads them, and a
 /// click opens the prototype's `Plan usage limits` float over it — its
 /// foot `S3` above the ring's box, their left edges level. One account
 /// to run on is no choice, so the card has no Account section; with three
@@ -17,7 +17,8 @@ use ferrite_settings::accounts::{AccountsInputs, MachineFacts, SignIn};
 /// choice: a press pins the draft, and its first send starts the Thread
 /// pinned, its first Session on the account.
 #[gpui::test]
-fn the_context_section_reads_the_window_and_the_ring_the_plan(cx: &mut TestAppContext) {
+fn the_details_card_reads_the_window_and_the_ring_the_plan(cx: &mut TestAppContext) {
+    use super::provider_controls::details_context;
     use ferrite_ui::theme::{S2, S3};
     let (core, fake) = cockpit("context-tab", 1);
     bind_production_keys(cx);
@@ -34,16 +35,12 @@ fn the_context_section_reads_the_window_and_the_ring_the_plan(cx: &mut TestAppCo
     // A window never named is not invented.
     fake.streams.borrow()[0].send(usage(9_000, None)).unwrap();
     tick(cx);
-    assert!(
-        cx.debug_bounds("context-usage-maximum-unknown").is_some(),
-        "unknown limit is not invented"
-    );
+    assert_eq!(details_context(&view, cx), Some((9_000, None)));
     fake.streams.borrow()[0]
         .send(usage(64_000, Some(200_000)))
         .unwrap();
     tick(cx);
-    assert!(cx.debug_bounds("context-usage-current-64000").is_some());
-    assert!(cx.debug_bounds("context-usage-context-32").is_some());
+    assert_eq!(details_context(&view, cx), Some((64_000, Some(200_000))));
     assert!(
         cx.debug_bounds("plan-usage-ring").is_none(),
         "no account window reported: no ring"
@@ -59,8 +56,6 @@ fn the_context_section_reads_the_window_and_the_ring_the_plan(cx: &mut TestAppCo
         .send(usage(124_000, Some(200_000)))
         .unwrap();
     tick(cx);
-    assert!(cx.debug_bounds("context-usage-current-124000").is_some());
-    assert!(cx.debug_bounds("context-usage-maximum-200000").is_some());
     let ring = cx
         .debug_bounds("plan-usage-ring")
         .expect("the ring reads the plan");
@@ -80,12 +75,9 @@ fn the_context_section_reads_the_window_and_the_ring_the_plan(cx: &mut TestAppCo
     assert_eq!(card.size.width, px(ferrite_ui::theme::USAGE_POP_W + 2. * S2));
     fake.streams.borrow()[0].send(usage(31_000, None)).unwrap();
     tick(cx);
-    assert!(
-        cx.debug_bounds("context-usage-current-31000").is_some(),
-        "the section follows live usage"
-    );
-    assert!(
-        cx.debug_bounds("context-usage-maximum-200000").is_some(),
+    assert_eq!(
+        details_context(&view, cx),
+        Some((31_000, Some(200_000))),
         "a report without a window keeps the one last named (e3543a31)"
     );
     assert!(
@@ -145,7 +137,7 @@ fn the_context_section_reads_the_window_and_the_ring_the_plan(cx: &mut TestAppCo
         view.panes[view.focused(cx)]
             .composer(cx)
             .update(cx, |composer, cx| composer.set("on the studio account".into(), cx));
-        view.bootstrap_draft(cx);
+        view.bootstrap_draft(view.focused(cx), cx);
     });
     tick(cx);
     assert_eq!(fake.spawned_accounts.borrow()[started..], [studio()], "the first Session, on the pin");

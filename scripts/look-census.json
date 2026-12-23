@@ -46,7 +46,7 @@
     "duration": 24,
     "colour": 8,
     "face": 0,
-    "size": 41
+    "size": 39
   },
   "ferrite-prs": {
     "radius": 0,
@@ -98,6 +98,6 @@
     "size": 10
   },
   "theme tokens": {
-    "named": 411
+    "named": 408
   }
 }

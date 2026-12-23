@@ -567,7 +567,7 @@ fn delayed_bootstrap_preserves_edited_composer_focus_and_another_drafts_picker(
         view.panes[view.focused(cx)]
             .composer(cx)
             .update(cx, |composer, cx| composer.set("first".into(), cx));
-        view.bootstrap_draft(cx);
+        view.bootstrap_draft(view.focused(cx), cx);
         assert!(view.cockpit.read(cx).draft_starting(submitted));
         view.panes[view.focused(cx)]
             .composer(cx)
@@ -609,7 +609,7 @@ fn delayed_bootstrap_preserves_edited_composer_focus_and_another_drafts_picker(
         composer.update(cx, |composer, cx| {
             composer.set("cancel on choice".into(), cx)
         });
-        view.bootstrap_draft(cx);
+        view.bootstrap_draft(view.focused(cx), cx);
         assert!(view.cockpit.read(cx).draft_starting(other));
         view.pick_band(
             &BandChoice::Provider(ProviderChoice {
@@ -624,7 +624,7 @@ fn delayed_bootstrap_preserves_edited_composer_focus_and_another_drafts_picker(
     });
     cancel_tx.send(()).unwrap();
     view.update(cx, |view, cx| {
-        view.bootstrap_draft(cx);
+        view.bootstrap_draft(view.focused(cx), cx);
         assert!(view.cockpit.read(cx).draft_starting(other));
     });
     cx.update(|window, cx| view.update(cx, |view, cx| view.interrupt(&Interrupt, window, cx)));
@@ -695,7 +695,7 @@ fn a_draft_whose_start_waits_says_what_it_waits_on(cx: &mut TestAppContext) {
         view.panes[view.focused(cx)]
             .composer(cx)
             .update(cx, |composer, cx| composer.set("Keep the cart".into(), cx));
-        view.bootstrap_draft(cx);
+        view.bootstrap_draft(view.focused(cx), cx);
         draft
     });
     let waiting = Some(pane::Start::Place {

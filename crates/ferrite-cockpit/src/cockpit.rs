@@ -6,7 +6,6 @@
 pub(crate) mod archive;
 mod asks;
 mod attachments;
-mod background_dialog_view;
 mod background_work;
 pub(crate) mod beside;
 mod branch_reads;
@@ -38,6 +37,7 @@ pub(crate) mod environment;
 pub(crate) mod factory;
 mod history;
 mod leaving;
+mod image_drawing;
 mod lightbox;
 mod mode_menu;
 mod model_picker;
@@ -405,10 +405,9 @@ pub struct CockpitView {
     /// The operator's commands running, and what they and the keys have
     /// still to say.
     user_commands: user_commands::UserCommands,
-    /// Whether "Quit Ferrite?" is on screen (`leaving`).
-    leave_asked: bool,
-    /// What the last nav act has to say (a failed Park, a refused
-    /// rename).
+    /// Whether a question is on screen (`ask_first`).
+    asking: bool,
+    /// What the last nav act has to say (a failed Park or rename).
     nav_notice: nav_view::Notice,
     /// The chimes that would have played (`chime`).
     #[cfg(test)]
@@ -591,6 +590,7 @@ impl CockpitView {
         let _ = panel.hold(&cockpit);
         ferrite_pane::pane::init_components(cx);
         decision::init(cx);
+        panel.restore_side_chats(cx);
         cockpit.settings_changed(&prefs.settings);
         // This window says what it draws from its first frame on, so no
         // Thread streams to it before it is drawn (ADR 0032).
@@ -705,8 +705,8 @@ impl CockpitView {
         ]);
         cx.bind_keys([
             gpui::KeyBinding::new("escape", browser::CancelAnnotation, Some("BrowserAnnotationCapture")),
-            gpui::KeyBinding::new("escape", ferrite_pane::annotation_editor::Cancel, Some("AnnotationEditor")),
         ]);
+        image_drawing::bind_keys(cx);
         let cockpit = cx.new(|_| cockpit);
         let setup_sync = cx.new(|_| {
             setup_sync::SetupSync::new(prefs.setup_home.clone(), prefs.dir.clone(), cockpit.clone())
@@ -718,7 +718,7 @@ impl CockpitView {
             .detach();
         let sheets = cx.new(|_| sheets::Sheets::default());
         cx.subscribe(&sheets, Self::on_sheets_event).detach();
-        let files = Self::new_files(cx);
+        let files = Self::new_files(panel.working_sets.tree_w(), cx);
         let terminals = Self::new_terminals(cx);
         let changes = Self::new_changes(cx);
         // The root draws the diffs into its own frame (`changes_pane`), so
@@ -746,14 +746,7 @@ impl CockpitView {
         // A card's pick lives in its Pane's forms, and the root draws the
         // cards into its transcripts, so each change redraws the window.
         cx.observe(&decisions, |_, _, cx| cx.notify()).detach();
-        let browsers = browser::Browsers::new(cx);
-        // The root draws the chrome into the Browser's body, so each change
-        // redraws the window.
-        cx.observe(&browsers.chrome, |_, _, cx| cx.notify()).detach();
-        // So is a page's dialog, over the page.
-        cx.observe(&browsers.dialog, |_, _, cx| cx.notify()).detach();
-        // And a retained annotation's review, in the page's place.
-        cx.observe(&browsers.review, |_, _, cx| cx.notify()).detach();
+        let browsers = browser::Browsers::new(&prefs.dir, cx);
         let popups = popups::Popups::default();
         let nav_view = Self::new_nav(&cockpit, popups.triggers(), cx);
         let mut view = Self {
@@ -808,7 +801,7 @@ impl CockpitView {
             copies,
             unreadable_told: false,
             user_commands: Default::default(),
-            leave_asked: false,
+            asking: false,
             nav_notice: Default::default(),
             #[cfg(test)]
             chimed: Vec::new(),
@@ -858,16 +851,10 @@ impl CockpitView {
         view
     }
 
-    /// `sync_panes` when the Panes are not the roster's, in its order:
+    /// `sync_panes` when the Panes are not the ones wanted, in their order:
     /// whether they moved.
     fn follow_roster(&mut self, cx: &mut Context<Self>) -> bool {
-        let moved = !self.panes.iter().map(|pane| pane.identity).eq(self
-            .cockpit
-            .read(cx)
-            .roster()
-            .panes()
-            .iter()
-            .copied());
+        let moved = !self.panes.iter().map(|pane| pane.identity).eq(self.wanted_panes(cx));
         if moved {
             self.sync_panes(cx);
         }
@@ -875,30 +862,28 @@ impl CockpitView {
     }
 
     /// Mirror the roster (#28): a view for every Pane the Cockpit shows, in
-    /// the roster's order, and none for a Pane it no longer does. The one
-    /// way a Thread's Pane joins the grid — built, its Composer watched so
+    /// the roster's order, then the side chats' (`wanted_panes`), and none
+    /// for a Pane it no longer does. The one way a Thread's Pane joins the grid — built, its Composer watched so
     /// every edit of the line re-syncs the open menu (#23), and its caches
     /// filled here, never per frame. Drafts are made by
     /// `open_draft_with_choice`, which knows their binding; the roster
     /// never holds a draft this window did not open.
     fn sync_panes(&mut self, cx: &mut Context<Self>) {
-        // A side chat's fork has no Pane: one the roster took, as its
-        // machine listed it open on being held again, leaves it.
-        let forks: Vec<ThreadKey> = self
-            .cockpit
-            .read(cx)
-            .roster()
-            .panes()
-            .iter()
-            .filter_map(|pane| pane.thread())
-            .filter(|thread| self.panel.side_chat.read(cx).owns(*thread))
-            .collect();
+        // A side chat's fork is drawn in the Panel: one the roster took, as
+        // its machine listed it open on being held again, leaves it.
+        let forks: Vec<_> = self.panel.side_chat.read(cx).forks_held().collect();
         for fork in forks {
             self.cockpit.update(cx, |cockpit, _| cockpit.set_aside(fork));
         }
-        let wanted = self.cockpit.read(cx).roster().panes().to_vec();
+        let wanted: Vec<_> = self.wanted_panes(cx).collect();
         let before = self.panes.len();
-        self.panes.retain(|pane| wanted.contains(&pane.identity));
+        // A fork the roster showed before its tab took it is made again, on
+        // the Composer its tab has been typed in.
+        let side_chat = self.panel.side_chat.read(cx);
+        self.panes.retain(|pane| {
+            let composer = pane.thread().and_then(|thread| side_chat.composer_of(thread));
+            wanted.contains(&pane.identity) && composer.is_none_or(|composer| composer == pane.composer(cx))
+        });
         // What the File Surface kept of a Pane's preview goes with it, as
         // do its Decision forms.
         self.panel.file_surface
@@ -913,12 +898,17 @@ impl CockpitView {
             let PaneIdentity::Thread(thread) = *identity else {
                 continue;
             };
-            let pane = CockpitPane::new(PaneView::new(thread, cx), cx);
+            let mut pane = PaneView::new(thread, cx);
+            if let Some(composer) = self.panel.side_chat.read(cx).composer_of(thread) {
+                pane.composer = composer;
+            }
+            let pane = CockpitPane::new(pane, cx);
             self.decisions
                 .update(cx, |decisions, _| decisions.open_pane(*identity));
             pane.read(cx).preview.set_remote_files(self.elsewhere(thread.machine(), cx));
             self.aim_attachments(&pane.composer(cx), thread.machine(), cx);
             cx.subscribe(&pane.composer(cx), Self::composer_edited).detach();
+            cx.subscribe(&pane.composer(cx), Self::draw_on_image).detach();
             cx.subscribe(&pane.composer(cx), Self::composer_opens_source).detach();
             cx.subscribe(&pane.composer(cx), Self::composer_comment_opened).detach();
             self.restore_draft(thread, &pane.read(cx).composer.clone(), cx);
@@ -1029,7 +1019,7 @@ impl CockpitView {
         self.settle_side_forks(cx);
         self.fetch_attachment_previews(cx);
         self.tools.note_work(&frame);
-        self.prune_background_stops(cx);
+        self.prune_background_work(cx);
         self.close_sheet_with_nothing_to_draw(cx);
         self.pump_browsers(cx);
         if let Some(card) = self.project_card(cx) {
@@ -1063,11 +1053,11 @@ impl CockpitView {
         self.poll_environment(cx);
         self.apply_thread_rules(&frame, cx);
         self.settle_asks(cx);
-        self.sends.settle_held(self.cockpit.read(cx));
+        self.sends.settle_held(self.cockpit.read(cx), &self.returning.handed_back);
         for index in 0..self.panes.len() {
             if let Some(thread) = self.panes[index].thread() {
                 for draft in self.sends.take_lost(thread) {
-                    self.put_back_send(index, draft, true, cx);
+                    self.put_back_send(index, draft, cx);
                 }
             }
         }
@@ -1075,18 +1065,7 @@ impl CockpitView {
         let models_changed = self.cockpit.update(cx, |cockpit, _| cockpit.take_models_changed());
         // A reading comes from a read with no Thread, so with no frame.
         let accounts_changed = self.cockpit.update(cx, |cockpit, _| cockpit.take_accounts_changed());
-        let tuning_availability_changed = self.model_picker().is_some_and(|open| {
-            open.pane().and_then(PaneIdentity::thread).is_some_and(|thread| {
-                self.cockpit
-                    .read(cx)
-                    .thread(thread)
-                    .and_then(|thread| tuning_hold(&thread))
-                    != open.view.read(cx).hold
-            })
-        });
-        if models_changed || tuning_availability_changed {
-            self.refresh_model_picker(cx);
-        }
+        self.follow_tuning(models_changed, cx);
         let startup_changed = self.settle_draft_starts(&frame, cx);
         // The Server can open or park Threads without a window action (the
         // board and other windows do both). Keep this mirror in roster order
@@ -1178,6 +1157,7 @@ impl CockpitView {
         }
         let mut turn_ended = false;
         for update in &frame {
+            self.prune_request_forms(update.thread, cx);
             if let Some(index) = self.pane_for(update.thread) {
                 for (from, to) in &update.redirects {
                     self.panes[index].redirect_subject(from, to, cx);
@@ -1210,7 +1190,6 @@ impl CockpitView {
                 if update.activity_changed || content_changed || !update.evicted.is_empty() {
                     self.prune_tool_disclosures(update.thread, cx);
                 }
-                self.prune_request_forms(index, cx);
                 let history_error = self
                     .cockpit
                     .read(cx)
@@ -1315,21 +1294,6 @@ impl CockpitView {
             .position(|pane| pane.thread() == Some(thread))
     }
 
-    /// The focused identity's index in this window's mirror. A core act can
-    /// receive roster changes before the next pump reconciles the Panes;
-    /// another Thread's old index must never receive this one's input.
-    /// The focused Pane's index; with none focused, one no Pane has.
-    fn focused(&self, cx: &gpui::App) -> usize {
-        match self.cockpit.read(cx).roster().focused() {
-            Some(identity) => self.index_of(identity).unwrap_or(0),
-            None => self.panes.len(),
-        }
-    }
-
-    fn focused_thread(&self, cx: &gpui::App) -> Option<ThreadKey> {
-        self.cockpit.read(cx).roster().focused_thread()
-    }
-
     /// Ferrite's own words to one Pane: a Notice in a Thread's transcript,
     /// or the error line under a draft's band.
     fn say_to(&mut self, pane: PaneIdentity, message: String, cx: &mut gpui::App) {
@@ -1346,7 +1310,12 @@ impl CockpitView {
     /// Focus by grid index — the pointer's and the tests' spelling of the
     /// core's one door.
     fn focus_pane(&mut self, index: usize, cx: &mut gpui::App) {
-        if let Some(identity) = self.panes.get(index).map(|pane| pane.identity) {
+        let Some(identity) = self.panes.get(index).map(|pane| pane.identity) else {
+            return;
+        };
+        let side_chat = identity.thread().and_then(|thread| self.panel.side_chat.read(cx).tab_of(thread));
+        self.panel.side_chat_keys = side_chat.map(|(owner, _)| owner);
+        if side_chat.is_none() {
             self.cockpit.update(cx, |cockpit, _| cockpit.focus(identity));
         }
     }
@@ -1394,6 +1363,7 @@ impl CockpitView {
             cx.subscribe_in(&self.nav_view, window, Self::on_nav_event),
             cx.subscribe_in(&self.panel.side_chat, window, Self::on_side_chat_event),
             cx.subscribe_in(&self.tools.files, window, Self::on_files_event),
+            cx.subscribe_in(&self.tools.terminals, window, Self::on_terminals_event),
             cx.subscribe_in(&self.panel.overview, window, Self::on_overview_event),
             cx.subscribe_in(&self.toasts, window, Self::on_toast_event),
             cx.subscribe_in(&self.panel.file_surface, window, Self::on_file_surface_event),
@@ -1401,6 +1371,7 @@ impl CockpitView {
             cx.subscribe_in(&self.browsers.chrome, window, Self::on_browser_chrome_event),
             cx.subscribe_in(&self.browsers.dialog, window, Self::on_browser_dialog_event),
             cx.subscribe_in(&self.browsers.review, window, Self::on_browser_review_event),
+            cx.subscribe_in(&self.browsers.start, window, Self::on_open_recent),
             cx.subscribe_in(&self.composer_menu, window, Self::on_composer_menu_event),
         ]);
     }
@@ -1410,18 +1381,17 @@ impl Render for CockpitView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         ferrite_ui::motion::hover_frame_start(cx);
         self.measure_review_column(window);
-        if let Some((_, editor)) = self.rename.shown() {
-            let line = editor.read(cx).focus_handle(cx);
-            if !line.is_focused(window) {
-                window.focus(&line, cx);
-            }
-        }
         // Seen is on screen while the window has focus, and the window
         // coming back reads what it shows, which every part then draws.
         self.hear_window(window, cx);
         self.tend_history(cx);
         self.tend_popup_focus(window, cx);
-        self.tend_sheet_focus(window, cx);
+        self.tend_covered_focus(window, cx);
+        // A rename no cover ended has the keyboard.
+        if let Some((_, editor)) = self.rename.shown() {
+            let line = editor.read(cx).focus_handle(cx);
+            window.focus(&line, cx);
+        }
         let root = self.render_cockpit(window, cx);
         // The motion tail: the cockpit is the window's root view, so this
         // runs once per frame, after every hover blend has been read. A
@@ -1577,6 +1547,8 @@ impl CockpitView {
         self.present_unreadable_settings(window, cx);
         self.present_user_commands(window, cx);
         self.present_account_warnings(window, cx);
+        self.present_failed_starts(window, cx);
+        self.see_landed(cx);
         self.present_asked(window, cx);
         self.retire_task_toasts(window, cx);
         self.place_toasts(window, cx);
@@ -1585,6 +1557,8 @@ impl CockpitView {
         // regions to leave alone.
         let maximized = window.is_maximized();
         self.leave_destination_if_moved(cx);
+        self.tend_side_chat_keys(window, cx);
+        self.revive_shown_side_chat(cx);
         let drawn = self.transcripts_drawn(cx);
         self.cockpit.update(cx, |cockpit, _| cockpit.draws_transcripts(drawn));
 
@@ -1711,7 +1685,7 @@ impl CockpitView {
                 self.panes[index].read(cx).preview.held_focus(window, cx)
             })
             .or_else(|| {
-                let index = self.focused(cx);
+                let index = self.board_pane(cx);
                 if !self.preview_shown(index, cx) { return None; }
                 let pane = self.panes.get(index)?;
                 if !pane.read(cx).preview.document().is_some_and(|document| matches!(&document.body, ferrite_pane::preview::Body::Browser)) { return None; }
@@ -1719,10 +1693,11 @@ impl CockpitView {
             })
             .or_else(|| {
                 self.panes
-                    .get(self.focused(cx))?
+                    .get(self.board_pane(cx))?
                     .review
                     .held_focus(window, cx)
             })
+            .or_else(|| self.starting_side_chat_focus(window, cx))
             .or_else(|| {
                 let pane = self.panes.get(self.focused(cx))?;
                 // A Thread whose facts have not landed draws no Composer:
@@ -1785,8 +1760,8 @@ impl CockpitView {
         // is undone. The focused Pane's only: focus moving to another Pane
         // takes the keyboard with it, and the image viewer's own focus is
         // no text (`Preview::text_focused`).
-        let reader_text_focused = self.panes.get(self.focused(cx)).is_some_and(|pane| {
-            (self.preview_shown(self.focused(cx), cx) && pane.read(cx).preview.text_focused(window, cx))
+        let reader_text_focused = self.panes.get(self.board_pane(cx)).is_some_and(|pane| {
+            (self.preview_shown(self.board_pane(cx), cx) && pane.read(cx).preview.text_focused(window, cx))
                 || pane.review.inner_focused(window, cx)
         });
         // The list keeps the keyboard it was handed until the operator
@@ -1796,43 +1771,37 @@ impl CockpitView {
             window.focus(&wanted, cx);
         }
         // So does a Panel body that reads its own keys: "Open a surface",
-        // pressed, or a Files editor or filter being typed in.
-        let panel_keys_held =
-            self.panel.keys.contains_focused(window, cx) || self.panel_control_focused(window, cx);
+        // pressed, or a Files editor or filter being typed in. Not under a sheet.
+        let panel_keys_held = !self.sheet_up(cx)
+            && (self.panel.keys.contains_focused(window, cx) || self.panel_control_focused(window, cx));
         let field_holds_keyboard = self.field_holds_keyboard(&wanted, window, cx);
         let dialog_took_focus = self.focus_shown_dialogs(window, cx);
         // Here, before focus is handed out: a page's dialog is modal and
         // keeps the keys, and a popup left up would take them back.
         self.close_popup_with_nothing_to_draw(dialog_took_focus, cx);
-        if window.has_active_dialog(cx)
-            || dialog_took_focus
-            || self.dialog_holds_focus(window, cx)
-            || self.floats_hold_focus()
+        if window.has_active_dialog(cx) || self.floats_hold_focus() || self.popup_up() {
+            // Each has the keyboard already, a popup by `tend_popup_focus`.
+        } else if self.sheet_up(cx) {
+            self.keep_focus_in_sheet(window, cx);
+        } else if dialog_took_focus
             || nav_list_focused
-            || panel_keys_held
-            || self.details_hold_focus(window, cx)
-            || native_text_focused
-            || reader_text_focused
-            || self.terminal_holds_focus(window, cx)
-            || pane_control_focused
+            || field_holds_keyboard
+            || !self.thread_covered(cx)
+                && (self.dialog_holds_focus(window, cx)
+                    || panel_keys_held
+                    || self.details_hold_focus(window, cx)
+                    || native_text_focused
+                    || reader_text_focused
+                    || self.terminal_holds_focus(window, cx)
+                    || pane_control_focused)
         {
-            // Native text, dialogs, and the Inbox keep their own keyboard focus.
-        } else if self.popup_up() {
-            // A popup puts the keyboard where it says (`tend_popup_focus`).
-        } else if let Some(sheet) = self.sheets.read(cx).up().cloned() {
-            // The pump must not steal focus from a sheet's fields or controls.
-            let connection_focused = self
-                .connections(cx)
-                .is_some_and(|connections| connections.read(cx).holds_focus(window, cx));
-            if !sheet.holds_focus(window, cx) && !connection_focused {
-                window.focus(&sheet.focus(cx), cx);
-            }
-        } else if field_holds_keyboard {
+            // So do the Inbox, a field, and what the Thread drew if it shows.
         } else if !wanted.is_focused(window)
             && (wanted == self.focus || !wanted.contains_focused(window, cx))
         {
             window.focus(&wanted, cx);
         }
+        self.note_keyboard(window, cx);
 
         let frame = || div().flex_1().min_w_0().min_h_0();
         let visible = self.visible_indices(cx);
@@ -1882,23 +1851,11 @@ impl CockpitView {
                         }
                     }))
                     .on_action(cx.listener(Self::unqueue_from_backspace))
-                    .on_action(cx.listener(Self::allow))
-                    .on_action(cx.listener(Self::deny))
-                    .on_action(cx.listener(Self::always))
                     .on_action(cx.listener(|view, _: &AttachFiles, _, cx| {
                         let index = view.focused(cx);
                         if view.panes.get(index).is_some_and(|pane| pane.read(cx).is_main()) {
                             view.attach_files(index, false, cx);
                         }
-                    }))
-                    .on_action(cx.listener(|view, _: &AllowOnce, window, cx| {
-                        view.answer_chorded(Answer::Allow, window, cx)
-                    }))
-                    .on_action(cx.listener(|view, _: &DenyOnce, window, cx| {
-                        view.answer_chorded(Answer::Deny, window, cx)
-                    }))
-                    .on_action(cx.listener(|view, _: &AlwaysAllow, window, cx| {
-                        view.answer_chorded(Answer::Always, window, cx)
                     }))
                     .on_action(cx.listener(Self::close_thread))
                     .on_action(cx.listener(|view, _: &TranscriptPageUp, window, cx| {
@@ -1928,6 +1885,7 @@ impl CockpitView {
                         view.pick_or_type(3, "4", window, cx)
                     }))
                     .map(|root| self.register_decision_actions(root, cx))
+                    .map(|root| Self::hold_unread(root, cx))
             })
             .on_action(cx.listener(Self::interrupt))
             .on_action(cx.listener(Self::next_thread))
@@ -1994,12 +1952,12 @@ impl CockpitView {
             .on_action(cx.listener(Self::toggle_notifications))
             .on_action(cx.listener(|view, _: &nav::Focus, window, cx| view.focus_nav(window, cx)))
             .on_action(cx.listener(|view, _: &RefreshPrStatus, _, cx| {
-                if let Some(thread) = view.focused_thread(cx) {
+                if let Some(thread) = view.board_thread(cx) {
                     view.check_pr(thread, true, cx);
                 }
             }))
             .on_action(cx.listener(|view, _: &OpenPrInBrowser, _, cx| {
-                if let Some(thread) = view.focused_thread(cx) {
+                if let Some(thread) = view.board_thread(cx) {
                     view.open_pr(thread, cx);
                 }
             }))

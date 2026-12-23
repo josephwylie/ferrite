@@ -27,6 +27,14 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 #[derive(Clone)]
 pub(crate) struct Listener(Sender<Event>);
 
+#[cfg(test)]
+impl Listener {
+    /// For an emulator with no shell behind it.
+    pub(crate) fn unheard() -> Self {
+        Self(channel().0)
+    }
+}
+
 impl EventListener for Listener {
     fn send_event(&self, event: Event) {
         let _ = self.0.send(event);
@@ -41,12 +49,15 @@ pub struct Terminal {
     /// How a dropped Terminal ends its shell, on Unix (`hangup`).
     #[cfg(unix)]
     hangup: Option<hangup::Hangup>,
+    #[cfg(windows)]
+    shell: Option<u32>,
     columns: u16,
     lines: u16,
 }
 
 #[cfg(unix)]
 mod hangup;
+mod jobs;
 
 impl Terminal {
     /// Start the platform shell in `directory`, keeping `scrollback`
@@ -119,6 +130,8 @@ impl Terminal {
         let pty = tty::new(&options, size, 0)?;
         #[cfg(unix)]
         let hangup = hangup::Hangup::of(&pty)?;
+        #[cfg(windows)]
+        let shell = pty.child_watcher().pid().map(std::num::NonZeroU32::get);
         let event_loop = EventLoop::new(term.clone(), listener, pty, options.drain_on_exit, false)?;
         let sender = event_loop.channel();
         let io = event_loop.spawn();
@@ -129,9 +142,24 @@ impl Terminal {
             io: Some(io),
             #[cfg(unix)]
             hangup: Some(hangup),
+            #[cfg(windows)]
+            shell,
             columns,
             lines,
         })
+    }
+
+    /// The programs the shell runs beside itself, by name: what closing the
+    /// terminal would end.
+    pub(crate) fn jobs(&self) -> Vec<String> {
+        #[cfg(unix)]
+        return self
+            .hangup
+            .as_ref()
+            .map(hangup::Hangup::jobs)
+            .unwrap_or_default();
+        #[cfg(windows)]
+        return self.shell.map(jobs::of).unwrap_or_default();
     }
 
     /// The emulator's events, once: the view that draws this shell holds them.

@@ -32,6 +32,7 @@ mod environment;
 mod factory;
 mod file_operations;
 mod keep_awake;
+mod machine_load;
 mod machine_restart;
 mod remote_handover;
 mod remote_operations;
@@ -151,6 +152,10 @@ impl Session for Scripted {
     }
     fn interrupt(&mut self) -> io::Result<()> {
         Ok(())
+    }
+    /// The test's own process plays its provider's.
+    fn pid(&self) -> Option<u32> {
+        Some(std::process::id())
     }
     fn holds_place(&self) -> bool {
         self.placed.load(std::sync::atomic::Ordering::SeqCst)
@@ -1101,21 +1106,6 @@ fn a_review_is_read_by_git_where_the_server_runs() {
     ]);
     std::fs::write(repo.join("notes.md"), "fresh\n").unwrap();
     let mut window = cockpit(&harness);
-    fn landed<T>(
-        window: &mut ferrite_client::cockpit::Cockpit,
-        answer: io::Result<Receiver<io::Result<T>>>,
-    ) -> io::Result<T> {
-        let answer = answer.unwrap();
-        let landed = std::cell::RefCell::new(None);
-        pump_until(window, |_| {
-            if let Ok(read) = answer.try_recv() {
-                *landed.borrow_mut() = Some(read);
-            }
-            landed.borrow().is_some()
-        });
-        landed.into_inner().unwrap()
-    }
-
     use ferrite_reviewr::ferrite::Read;
     let asked = window.review_diff(window.first_machine(), &repo, Read::Uncommitted);
     let uncommitted = landed(&mut window, asked).unwrap();
@@ -1154,7 +1144,7 @@ fn a_review_is_read_by_git_where_the_server_runs() {
         "{found:?}"
     );
 
-    let asked = window.review_pull_request(window.first_machine(), &repo, None);
+    let asked = window.review_pull_request(window.first_machine(), &repo, None, None);
     let pr = landed(&mut window, asked).unwrap();
     assert!(
         pr.pr
@@ -1170,24 +1160,32 @@ fn a_review_is_read_by_git_where_the_server_runs() {
     );
 }
 
-/// A Thread row's PR is read where the Server runs: a window asks for a
-/// checkout's PR and hears the Server's reading. A checkout `gh` cannot
-/// read has none to say, and that silence is an answer, not an error.
-#[test]
-fn a_pull_request_is_read_by_gh_where_the_server_runs() {
-    let harness = start("pull-request");
-    let mut window = cockpit(&harness);
-    let answer = window
-        .pull_request(window.first_machine(), &harness.dir.join("no-such-checkout"))
-        .unwrap();
+/// What the Server answers, waited for.
+fn landed<T>(
+    window: &mut ferrite_client::cockpit::Cockpit,
+    answer: io::Result<Receiver<io::Result<T>>>,
+) -> io::Result<T> {
+    let answer = answer.unwrap();
     let landed = std::cell::RefCell::new(None);
-    pump_until(&mut window, |_| {
+    pump_until(window, |_| {
         if let Ok(read) = answer.try_recv() {
             *landed.borrow_mut() = Some(read);
         }
         landed.borrow().is_some()
     });
-    assert_eq!(landed.into_inner().unwrap().unwrap(), None);
+    landed.into_inner().unwrap()
+}
+
+/// A Thread row's PR is read where the Server runs: a window asks for a
+/// checkout's PR and hears the Server's reading. One it cannot read is an
+/// error, never "this branch has no PR".
+#[test]
+fn a_pull_request_is_read_by_gh_where_the_server_runs() {
+    let harness = start("pull-request");
+    let mut window = cockpit(&harness);
+    let gone = harness.dir.join("no-such-checkout");
+    let asked = window.pull_request(window.first_machine(), &gone);
+    assert!(landed(&mut window, asked).is_err());
 }
 
 /// A request id is unique only within one provider process: an answer to
@@ -2938,6 +2936,38 @@ fn prompts_wait_for_a_provider_that_cannot_queue_yet() {
         queued.lock().unwrap().len() == 1
     });
     assert_eq!(prompts(&engine, thread), vec!["first", "second"]);
+}
+
+/// The same for an agent that was up before anything was sent: a prompt
+/// sent right behind the first, before the agent said it can queue, waits
+/// for it, and so does what is sent after that.
+#[test]
+fn prompts_sent_right_behind_the_first_wait_for_a_new_agent_to_queue() {
+    for provider in [Provider::Claude, Provider::Codex] {
+        let dir = scratch(&format!("new-cannot-queue-{provider:?}"));
+        let (spawn, agents) = Spawn::new(None);
+        let told = spawn.told.clone();
+        let can_queue = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let spawn = Spawn {
+            can_queue: Some(can_queue.clone()),
+            ..spawn
+        };
+        let mut engine = engine(&dir.join("threads"), Box::new(spawn));
+        let checkout = ferrite_core::checkout::WorkspaceChoice::Main { checkout: dir.clone() };
+        let thread = engine.open(provider, checkout).unwrap();
+        let agent = agents.recv().unwrap();
+        let _ = engine.send(thread, "first".into());
+        assert!(engine.queue(thread, "second".into()), "{provider:?}: held, not refused");
+        assert!(engine.queue(thread, "third".into()));
+        engine.pump();
+        assert_eq!(told.lock().unwrap().heard, ["first"]);
+        assert_eq!(engine.thread(thread).unwrap().queued_all(), ["third", "second"]);
+
+        can_queue.store(true, std::sync::atomic::Ordering::SeqCst);
+        engine.pump();
+        assert_eq!(told.lock().unwrap().heard, ["first", "second", "third"], "{provider:?}: once, in order");
+        drop(agent);
+    }
 }
 
 /// Reopening a parked Thread shows it again; its agent starts only when

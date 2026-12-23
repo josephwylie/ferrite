@@ -753,6 +753,43 @@ fn the_effort_keys_step_a_threads_and_a_drafts_effort(cx: &mut TestAppContext) {
     });
 }
 
+/// Quick presses each count, though the provider answers one change at a
+/// time, and with Settings or the palette up the keys do nothing.
+#[gpui::test]
+fn quick_effort_presses_each_count_and_none_reach_a_covered_thread(cx: &mut TestAppContext) {
+    let (mut core, fake) = cockpit("effort-keys-quick", 1);
+    let thread = core.threads()[0];
+    core.set_effort(thread, Some("low".into())).now().unwrap();
+    *fake.effort_answers.borrow_mut() = Some(Vec::new());
+    bind_production_keys(cx);
+    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
+    tick(cx);
+    let effort = |cx: &mut gpui::VisualTestContext| {
+        view.read_with(cx, |view, cx| view.cockpit.read(cx).thread(thread).unwrap().effort().map(str::to_string))
+    };
+    let answer = |cx: &mut gpui::VisualTestContext| {
+        let answers = std::mem::take(fake.effort_answers.borrow_mut().as_mut().unwrap());
+        answers.iter().for_each(|answer| answer.send(Ok(())).unwrap());
+        tick(cx);
+        answers.len()
+    };
+    cx.simulate_keystrokes("ctrl-> ctrl-> ctrl->");
+    tick(cx);
+    assert_eq!(answer(cx), 1, "one change is asked for at a time");
+    assert_eq!(answer(cx), 1);
+    assert_eq!(effort(cx).as_deref(), Some("xhigh"), "three presses, three rungs");
+
+    for open in ["cmd-,", "cmd-k"] {
+        cx.simulate_keystrokes(open);
+        tick(cx);
+        cx.simulate_keystrokes("ctrl-<");
+        tick(cx);
+        assert_eq!(answer(cx), 0, "{open} covers the Thread");
+        cx.simulate_keystrokes("escape");
+        tick(cx);
+    }
+}
+
 #[gpui::test]
 fn wrapped_composer_draft_lands_and_stops_animating(cx: &mut TestAppContext) {
     bind_production_keys(cx);
@@ -766,6 +803,9 @@ fn wrapped_composer_draft_lands_and_stops_animating(cx: &mut TestAppContext) {
     cx.executor().advance_clock(Duration::from_secs(2));
     ferrite_ui::motion::testing::drive();
     view.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    // The Panel's tabs ask for a frame as each new width reaches them.
+    cx.update(|window, cx| window.simulate_next_frame(cx));
     cx.run_until_parked();
     assert_eq!(
         cx.update(|window, cx| window.simulate_next_frame(cx)),

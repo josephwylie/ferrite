@@ -17,7 +17,7 @@
 //! vocabulary. Fixtures for every message are in `protocol/fixtures/gen1`
 //! and are append-only.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -138,6 +138,10 @@ pub enum Capability {
     /// A Server without it would keep an Endpoint as a Claude subscription,
     /// so no window puts one there.
     Endpoints,
+    /// This Server gives back each prompt it took that no agent read, a
+    /// parked Thread's too (`ThreadState::recovered`). A Server without it
+    /// loses a parked Thread's, so the window gives back its own copy.
+    GivesBack,
     #[serde(other)]
     Unknown,
 }
@@ -551,6 +555,9 @@ pub enum Op {
     ListRepo {
         project: ProjectId,
     },
+    /// How loaded the Server's computer is, read there. Replied
+    /// `machine_load`.
+    MachineLoad,
     /// Which repository each of the Server's Projects is, read where it
     /// runs: how a window finds a Project's counterpart on a machine
     /// (ADR 0048). Replied `repositories`.
@@ -567,6 +574,11 @@ pub enum Op {
     ListSessions {
         cap: usize,
     },
+    /// What the provider CLIs on the Server's computer spent, from their
+    /// history files there, as far as it has counted. Asking starts a read
+    /// of what is new, so a count with files `unread` is asked for again.
+    /// Replied `usage_history`.
+    UsageHistory,
     /// A review's git scope of the checkout at `path`, read by git on the
     /// Server's computer (ADR 0021). Replied `diff`: what a window from
     /// before `review_read` reviews with.
@@ -620,6 +632,17 @@ pub enum Op {
         /// the branch's own.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         number: Option<u64>,
+        /// That pull request's address, which names its repository: a
+        /// fork's clone has two.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        url: Option<String>,
+    },
+    /// `write` done once by `gh`, from the checkout at `path`, to the pull
+    /// request at `url`. Replied `changed`, or refused in `gh`'s words.
+    WritePullRequest {
+        path: PathBuf,
+        url: String,
+        write: crate::pull_request::PrWrite,
     },
     /// The pull requests of the repository the checkout at `path` belongs
     /// to, the newest first, as `filter` admits them. Replied
@@ -668,6 +691,11 @@ pub enum Op {
     CancelDelegate {
         thread: ThreadId,
         delegate: crate::delegate::DelegateId,
+    },
+    /// The servers `thread`'s agent has listening on the Server's
+    /// computer, read now. Replied `local_servers`.
+    LocalServers {
+        thread: ThreadId,
     },
     Restart {
         when: When,
@@ -727,6 +755,7 @@ impl Op {
             | Op::SearchFiles { thread, .. }
             | Op::WatchPr { thread, .. }
             | Op::CancelDelegate { thread, .. }
+            | Op::LocalServers { thread }
             | Op::Composing { thread, .. } => Some(*thread),
             Op::Open { .. }
             | Op::Bootstrap { .. }
@@ -754,9 +783,11 @@ impl Op {
             | Op::Tree { .. }
             | Op::Changes { .. }
             | Op::ListRepo { .. }
+            | Op::MachineLoad
             | Op::Repositories
             | Op::ListCommands { .. }
             | Op::ListSessions { .. }
+            | Op::UsageHistory
             | Op::ReviewDiff { .. }
             | Op::ReviewRead { .. }
             | Op::ReviewPullRequestDiff { .. }
@@ -764,6 +795,7 @@ impl Op {
             | Op::SearchRepo { .. }
             | Op::ReadFile { .. }
             | Op::ReviewPullRequest { .. }
+            | Op::WritePullRequest { .. }
             | Op::ListPullRequests { .. }
             | Op::ListFiles { .. }
             | Op::ListBases { .. }
@@ -2202,6 +2234,9 @@ pub enum Done {
         worktrees: Vec<WireWorktree>,
         branches: Vec<String>,
     },
+    MachineLoad {
+        load: crate::machine_load::MachineLoad,
+    },
     /// A `repositories`' Projects that are git checkouts with a remote,
     /// each with `repository::repository_key` of its root.
     Repositories {
@@ -2216,6 +2251,10 @@ pub enum Done {
     Sessions {
         sessions: Vec<WireSession>,
         roots: Vec<PathBuf>,
+    },
+    /// A `usage_history`'s count so far.
+    UsageHistory {
+        history: crate::usage_history::UsageHistory,
     },
     /// A `review_diff`'s changes as a git-style unified diff.
     Diff {
@@ -2352,8 +2391,8 @@ pub enum Done {
         token: Withheld,
     },
     /// A `pull_request`'s reading: `gh pr view`'s JSON as `gh` printed it
-    /// (`workspace::pr_view`), or none when `gh` had nothing to say — no
-    /// `gh`, not logged in, no PR for the branch.
+    /// (`workspace::pr_view`), or none for a branch without a PR. A read
+    /// that failed is an error; a Server from before says none for it.
     PullRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         json: Option<String>,
@@ -2361,6 +2400,11 @@ pub enum Done {
     /// A `watch_pr`'s outcome: whether the PR is watched now.
     PrWatch {
         watching: bool,
+    },
+    /// A `local_servers`' reading, by port.
+    LocalServers {
+        #[serde(default)]
+        servers: Vec<crate::local_server::LocalServer>,
     },
     #[serde(other)]
     Unknown,
@@ -2516,6 +2560,10 @@ pub struct WireAccountState {
     /// Server before it sends none.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reading: bool,
+    /// Its last read was refused: its sign-in expired or was revoked. A
+    /// Server before it sends none.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sign_in_expired: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2975,6 +3023,14 @@ pub enum Live {
         subject: WireSubject,
         timings: BTreeMap<String, u64>,
     },
+    /// For how long the turn that runs now has run, and its open calls by
+    /// call id, in milliseconds: what the log a watch replayed leaves open.
+    Running {
+        subject: WireSubject,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn: Option<u64>,
+        calls: BTreeMap<String, u64>,
+    },
     Retain {
         subject: WireSubject,
     },
@@ -3248,6 +3304,7 @@ pub fn welcome(
             Capability::PromptIds,
             Capability::BootstrapAccount,
             Capability::Endpoints,
+            Capability::GivesBack,
         ],
         error: (generation != GENERATION).then(|| WireError {
             code: ErrorCode::UnsupportedGeneration,
@@ -3366,10 +3423,12 @@ pub fn outgoing(input: &ActivityInput, duration: Option<Duration>) -> Outgoing {
         }),
         ActivityInput::RestoreTimings { subject, timings } => live(Live::RestoreTimings {
             subject: subject.into(),
-            timings: timings
-                .iter()
-                .map(|(id, total)| (id.clone(), total.as_millis() as u64))
-                .collect(),
+            timings: millis(timings),
+        }),
+        ActivityInput::Running { subject, turn, calls, .. } => live(Live::Running {
+            subject: subject.into(),
+            turn: turn.map(|turn| turn.as_millis() as u64),
+            calls: millis(calls),
         }),
         ActivityInput::Retain(subject) => live(Live::Retain {
             subject: subject.into(),
@@ -3379,6 +3438,14 @@ pub fn outgoing(input: &ActivityInput, duration: Option<Duration>) -> Outgoing {
         }),
         ActivityInput::DrainHighlights => Outgoing::Local,
     }
+}
+
+fn millis(calls: &HashMap<String, Duration>) -> BTreeMap<String, u64> {
+    calls.iter().map(|(id, time)| (id.clone(), time.as_millis() as u64)).collect()
+}
+
+fn durations(calls: &BTreeMap<String, u64>) -> HashMap<String, Duration> {
+    calls.iter().map(|(id, ms)| (id.clone(), Duration::from_millis(*ms))).collect()
 }
 
 fn main_outgoing(input: &Input, duration: Option<Duration>) -> Outgoing {
@@ -3620,10 +3687,13 @@ pub fn incoming(
                 }),
                 Live::RestoreTimings { subject, timings } => ActivityInput::RestoreTimings {
                     subject: subject.try_into().ok()?,
-                    timings: timings
-                        .iter()
-                        .map(|(id, ms)| (id.clone(), Duration::from_millis(*ms)))
-                        .collect(),
+                    timings: durations(timings),
+                },
+                Live::Running { subject, turn, calls } => ActivityInput::Running {
+                    subject: subject.try_into().ok()?,
+                    turn: turn.map(Duration::from_millis),
+                    calls: durations(calls),
+                    at,
                 },
                 Live::Retain { subject } => ActivityInput::Retain(subject.try_into().ok()?),
                 Live::Evict { subject } => ActivityInput::Evict(subject.try_into().ok()?),

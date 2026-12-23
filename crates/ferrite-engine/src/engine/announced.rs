@@ -5,7 +5,7 @@
 //! agent to ask.
 
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::providers::Session;
 use ferrite_core::{
@@ -131,17 +131,26 @@ impl Announced {
         }
     }
 
+    /// Say the same at `path`, for a Thread that goes on from this one.
+    pub fn copy_to(&self, path: &Path) {
+        write(&self.said, path);
+    }
+
     /// Best effort: what is lost is asked again of the next Session.
     fn save(&self) {
-        let written = serde_json::to_vec(&self.said)
-            .map_err(io::Error::from)
-            .and_then(|bytes| ferrite_core::disk::replace_file(&self.path, &bytes));
-        if let Err(error) = written {
-            ferrite_core::log!(
-                "{}: what the agent said of itself could not be kept: {error}",
-                self.path.display()
-            );
-        }
+        write(&self.said, &self.path);
+    }
+}
+
+fn write(said: &Said, path: &Path) {
+    let written = serde_json::to_vec(said)
+        .map_err(io::Error::from)
+        .and_then(|bytes| ferrite_core::disk::replace_file(path, &bytes));
+    if let Err(error) = written {
+        ferrite_core::log!(
+            "{}: what the agent said of itself could not be kept: {error}",
+            path.display()
+        );
     }
 }
 

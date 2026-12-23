@@ -157,7 +157,7 @@ impl TranscriptView {
                 .child(
                     div()
                         .debug_selector(|| "unread-state".into())
-                        .child("Not read yet"),
+                        .child(if unread.uploading { "Uploading" } else { "Not read yet" }),
                 )
                 .children(acts),
         );

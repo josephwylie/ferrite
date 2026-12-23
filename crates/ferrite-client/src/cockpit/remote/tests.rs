@@ -239,7 +239,8 @@ fn server_restarting(
     watched
 }
 
-/// A snapshot of a Server on `boot_id` with Thread 1 open.
+/// A snapshot of a Server on `boot_id` with Thread 1 open and Thread 2
+/// parked, whose row it has not read yet.
 fn one_thread_open(boot_id: &str) -> Snapshot {
     let state = serde_json::from_value(serde_json::json!({
         "thread": 1,
@@ -259,7 +260,7 @@ fn one_thread_open(boot_id: &str) -> Snapshot {
         threads: vec![state],
         roster: SharedRoster {
             open: vec![ThreadId::new(1)],
-            parked: Vec::new(),
+            parked: vec![ThreadId::new(2)],
         },
         decisions: Vec::new(),
         groups: None,
@@ -571,6 +572,7 @@ fn whether_the_server_names_fork_owners_is_learned_on_every_attach() {
     assert!(!remote.names_fork_owners(), "an older Server does not say it");
     assert!(!remote.starts_pinned(), "nor that it starts a draft on its pin");
     assert!(!remote.holds_endpoints(), "nor that it keeps self-hosted servers");
+    assert!(!remote.gives_back(), "nor that it gives back what no agent read");
 
     let _ = remote.execute(Op::Interrupt {
         thread: ThreadId::new(1),
@@ -578,10 +580,12 @@ fn whether_the_server_names_fork_owners_is_learned_on_every_attach() {
     assert!(taken.recv_timeout(Duration::from_secs(5)).is_ok());
     poll_until(&mut remote, |remote| remote.attachment.is_none());
     assert!(!remote.names_fork_owners(), "nor does a window with no Server");
+    assert!(remote.gives_back(), "with none, the next one may have the prompt");
     poll_until(&mut remote, |remote| remote.attachment.is_some());
     assert!(remote.names_fork_owners(), "the newer Server says it");
     assert!(remote.starts_pinned());
     assert!(remote.holds_endpoints());
+    assert!(remote.gives_back());
     let _ = std::fs::remove_dir_all(&store);
 }
 
@@ -906,6 +910,25 @@ fn a_restart_onto_the_same_boot_keeps_the_mirrors_and_resumes_each_thread() {
     );
     pump_until(&mut window, |window| shows(window, thread, "after"));
     assert!(shows(&window, thread, "before"), "the mirror as it was drawn");
+    let _ = std::fs::remove_dir_all(&store);
+}
+
+/// A Server names the Threads it parked before it has read their rows: a
+/// window that has just attached takes none of them for a deleted one.
+#[test]
+fn a_parked_thread_whose_row_is_not_read_yet_is_known() {
+    let store = scratch("parked-unread");
+    let _watched = server_restarting(&store, |_| ("b-1", Some("i-1")), None);
+    let (mut window, open) = window_on(&store);
+    pump_until(&mut window, |window| window.thread(open).is_some());
+    let parked = window
+        .resolve(&ferrite_core::SavedThread {
+            machine: ferrite_core::MachineKey(None),
+            thread: ThreadId::new(2),
+        })
+        .unwrap();
+    assert_eq!(window.known_threads(), [open, parked].into());
+    assert_eq!(window.holds(parked), Some(true));
     let _ = std::fs::remove_dir_all(&store);
 }
 
@@ -1529,6 +1552,32 @@ fn a_prompt_in_flight_across_a_plain_disconnect_is_not_held() {
     assert_eq!(error.code, ErrorCode::Unconfirmed, "{error:?}");
     assert_eq!(error.message, "the Ferrite server went away; this may not have arrived");
     let _ = std::fs::remove_dir_all(&store);
+}
+
+/// Words given back leave the Server with its reply, so a reply that is
+/// late is still waited for: past `REPLY_WAIT`, giving it up would lose them.
+#[test]
+fn words_given_back_by_a_slow_server_still_arrive() {
+    let slow: Answers = |op| {
+        std::thread::sleep(Duration::from_millis(200));
+        Some(Ok(match op {
+            Op::TakeRecovered { .. } => Done::Recovered { text: "do it again".into(), prepend: false },
+            _ => Done::Text { text: "do it again".into() },
+        }))
+    };
+    let store = scratch("slow-give-back");
+    let _taken = server_answering(&store, usize::MAX, slow);
+    let mut remote = remote(&store);
+    let clock = ferrite_core::clock::ThreadFixture::install(ferrite_core::clock::now());
+    let thread = ThreadId::new(4);
+    for op in [Op::TakeRecovered { thread }, Op::Unqueue { thread }] {
+        let (answer, answered) = answered();
+        remote.ask_act(op, answer);
+        clock.advance(REPLY_WAIT * 2);
+        let words = answer_of(&mut remote, &answered).expect("its words, however late");
+        assert!(matches!(words, Some(Done::Recovered { text, .. } | Done::Text { text }) if text == "do it again"));
+    }
+    let _ = std::fs::remove_dir_all(store);
 }
 
 fn connected(op: &Op) -> bool {

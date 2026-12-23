@@ -3,6 +3,10 @@
 use ferrite_core::server::{settings_dir, store_dir};
 
 pub fn run() {
+    #[cfg(feature = "headless")]
+    if ferrite_cockpit::headless::is_throwaway(&store_dir()) {
+        crate::run_credentials::keep_in(&store_dir());
+    }
     if let Some(code) = ferrite_core::machine::auth::dispatch() {
         std::process::exit(code);
     }

@@ -434,11 +434,28 @@ When a read runs:
   account's first try in the Server's life may run a turn, and only while
   it has no reading. A Server before it answers `unsupported`.
 
+- **A CLI signed in from Ferrite** is read on the Server it was signed in
+  on, for no turn's price.
+
 Nothing else starts a read: no timer, and no retry but the next opening. While a read runs, the
 Server lists the account in `ProviderState.accounts` with `reading`, and
 Settings says "Reading…" in place of "Not reported", as a Machine's
 sign-in says "Checking…". A window before `reading` shows "Not reported"
-until the reading comes. A restart ends every read under way and hands
+until the reading comes.
+
+A read that fails because the account must sign in again says so. Codex
+0.171.0 answers with an error whose text quotes the service's body, and only
+the codes `token_expired` and `token_revoked` there count: any other failure
+stays "Not reported". The Server lists the account with `sign_in_expired`,
+the Usage page says "Sign in again", a button that opens the account in
+Settings, and Settings says "Expired" beside its sign-in button, though
+`codex login status` still says signed in. Windows read before it expired
+stay on the page, with the button under the account's name; a reading by
+another computer whose sign-in works needs no button. Such an account is read at every opening, fresh or not,
+since the operator may have signed in elsewhere. A read that works, a
+Thread's reading or a sign-in from Ferrite takes the word away.
+
+A restart ends every read under way and hands
 none on.
 
 ## The cache and the log

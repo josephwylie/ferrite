@@ -37,6 +37,15 @@ use gpui::component::WindowExt as _;
 /// Tags the toast `step_effort` raises, so a second press replaces it.
 struct EffortHeld;
 
+/// A run of effort key presses on one Thread, while its provider answers.
+pub(super) struct EffortSteps {
+    /// The rung the last press reached.
+    wanted: String,
+    /// The one asked of the Server.
+    asked: String,
+    answered: bool,
+}
+
 gpui::actions!(
     model_picker,
     [Up, Down, Confirm, Dismiss, Left, Right, Jump1, Jump2, Jump3, Jump4, Jump5, Jump6, Jump7, Jump8, Jump9]
@@ -1586,9 +1595,13 @@ impl CockpitView {
     }
 
     /// ⌃< and ⌃>: the focused Thread's or draft's effort, `step` rungs along
-    /// its model's ladder. Nothing past an end, or while the last change
-    /// waits on the provider; a running turn holds it, and a toast says so.
+    /// its model's ladder from the last rung asked for. Nothing past an end,
+    /// or with something over the board; a running turn holds it, and a
+    /// toast says so.
     pub(super) fn step_effort(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.thread_covered(cx) {
+            return;
+        }
         let index = self.focused(cx);
         let Some(pane) = self.panes.get(index).map(|pane| pane.identity) else {
             return;
@@ -1597,8 +1610,10 @@ impl CockpitView {
             PaneIdentity::Thread(thread) => self.effort_ladder(thread, cx),
             PaneIdentity::Draft(_) => self.draft_effort_ladder(index, cx),
         };
+        let asked = self.panes[index].effort_steps.as_ref().map(|steps| steps.wanted.clone());
         let Some(level) = ladder.and_then(|(steps, _, chosen)| {
-            steps.into_iter().nth(chosen?.checked_add_signed(step)?)
+            let from = asked.and_then(|asked| steps.iter().position(|rung| *rung == asked)).or(chosen);
+            steps.into_iter().nth(from?.checked_add_signed(step)?)
         }) else {
             return;
         };
@@ -1607,17 +1622,85 @@ impl CockpitView {
             self.pick_band(&BandChoice::Effort(Some(level)), &composer, cx);
             return;
         };
-        let hold = self.cockpit.read(cx).thread(thread).and_then(|open| tuning_hold(&open));
-        match hold {
-            None => self.pick_effort(thread, Some(level), cx),
-            Some(TUNING_BUSY_HINT) => window.push_notification(
+        if self.cockpit.read(cx).thread(thread).is_some_and(|open| open.busy()) {
+            window.push_notification(
                 Notification::new()
                     .id::<EffortHeld>()
                     .title("Effort")
                     .message(TUNING_BUSY_HINT),
                 cx,
-            ),
-            Some(_) => {}
+            );
+            return;
+        }
+        match self.panes[index].effort_steps.as_mut() {
+            Some(steps) => steps.wanted = level,
+            None => self.ask_effort_step(index, thread, level, cx),
+        }
+    }
+
+    /// Ask for `level`, stepped to in Pane `index`: further presses count
+    /// from it until the provider takes it (`settle_effort_steps`).
+    fn ask_effort_step(&mut self, index: usize, thread: ThreadKey, level: String, cx: &mut Context<Self>) {
+        self.panes[index].effort_steps = Some(EffortSteps {
+            wanted: level.clone(),
+            asked: level.clone(),
+            answered: false,
+        });
+        let asked = self.cockpit.update(cx, |cockpit, _| cockpit.set_effort(thread, Some(level)));
+        self.when_answered(
+            asked,
+            move |view, answered, cx| {
+                let steps = view.pane_for(thread).and_then(|index| view.panes[index].effort_steps.as_mut());
+                if let Some(steps) = steps {
+                    steps.answered = true;
+                }
+                if let Err(error) = answered {
+                    view.cockpit
+                        .update(cx, |cockpit, _| cockpit.say(thread, format!("effort unchanged: {error}")));
+                }
+                view.facts.acted(view.cockpit.read(cx), thread);
+                view.settle_effort_steps(cx);
+                cx.notify();
+            },
+            cx,
+        );
+    }
+
+    /// Once a stepped change is taken, ask for the rung the keys have
+    /// reached since. One the provider refused ends the run there.
+    fn settle_effort_steps(&mut self, cx: &mut Context<Self>) {
+        for index in 0..self.panes.len() {
+            let Some(thread) = self.panes[index].thread() else {
+                continue;
+            };
+            let (tuning, busy, effort) = match self.cockpit.read(cx).thread(thread) {
+                Some(open) => (open.tuning(), open.busy(), open.effort().map(str::to_string)),
+                None => (false, true, None),
+            };
+            let settled = self.panes[index].effort_steps.take_if(|steps| steps.answered && !tuning);
+            if let Some(steps) = settled {
+                if steps.wanted != steps.asked && effort.as_ref() == Some(&steps.asked) && !busy {
+                    self.ask_effort_step(index, thread, steps.wanted, cx);
+                }
+            }
+        }
+    }
+
+    /// The Threads' models or their changes moved: what the picker shows
+    /// and what the effort keys wait on follow.
+    pub(super) fn follow_tuning(&mut self, models_changed: bool, cx: &mut Context<Self>) {
+        self.settle_effort_steps(cx);
+        let hold_changed = self.model_picker().is_some_and(|open| {
+            open.pane().and_then(PaneIdentity::thread).is_some_and(|thread| {
+                self.cockpit
+                    .read(cx)
+                    .thread(thread)
+                    .and_then(|thread| tuning_hold(&thread))
+                    != open.view.read(cx).hold
+            })
+        });
+        if models_changed || hold_changed {
+            self.refresh_model_picker(cx);
         }
     }
 }

@@ -19,6 +19,14 @@ gpui = { package = "gpui-kit", version = "=0.6.0" }
 # Windows uses ConPTY teardown.
 libc.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+# What the shell runs beside itself (`session::jobs`).
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Threading",
+] }
+
 [dev-dependencies]
 # The test programs' own temporary folder (ferrite-core/src/test_temp.rs).
 ctor = "1"

@@ -1250,7 +1250,7 @@ fn a_machine_turned_off_mid_copy_stops_it_and_resume_finishes_once_it_is_on(cx: 
     assert_eq!(text_of(cx, "band-copy-waits").as_deref(), Some("Copy stopped"));
     assert_eq!(text_of(cx, ENVIRONMENT).as_deref(), Some("box"), "the band keeps box");
     assert!(debug_bounds(cx, "composer-send".into()).is_none(), "no Send: the copy it waits on stopped");
-    view.update(cx, |view, cx| view.bootstrap_draft(cx));
+    view.update(cx, |view, cx| view.bootstrap_draft(view.focused(cx), cx));
     tick(cx);
     assert_eq!(draft_project(&view, draft, cx), mine, "its first send starts nothing here");
     assert_eq!(draft_text(&view, draft, cx), "hello");
@@ -1511,7 +1511,7 @@ fn a_draft_waiting_on_its_copy_is_sent_there_once_it_is_in(cx: &mut TestAppConte
     let note = debug_bounds(cx, "band-copy-waits".into()).unwrap();
     assert!(note.left() >= chip.right() && note.top() < chip.bottom(), "beside the chip");
     assert!(debug_bounds(cx, "composer-send".into()).is_none(), "no Send while the copy runs");
-    view.update(cx, |view, cx| view.bootstrap_draft(cx));
+    view.update(cx, |view, cx| view.bootstrap_draft(view.focused(cx), cx));
     tick(cx);
     assert_eq!(draft_project(&view, draft, cx), mine, "still a draft, here");
     assert_eq!(draft_text(&view, draft, cx), "hello");
