@@ -174,3 +174,59 @@ fn a_prompt_after_a_crash_begins_a_turn() {
         asked(&[("compile", false), ("again", false)])
     );
 }
+
+/// The agent works on its own when the operator's prompt goes out. That
+/// work's end is not the end of the operator's turn, which runs on: its call
+/// prints on, a second prompt steers it, and a reload before its end says it
+/// was interrupted.
+#[test]
+fn a_background_turn_that_ends_leaves_the_operators_turn_running() {
+    let mut thread = Lived::new();
+    let stamp = || Input::CompletionObservation {
+        elapsed_ms: 5_000,
+        completed_at: "2026-12-23T09:05:00+00:00".into(),
+        input_tokens: None,
+        output_tokens: None,
+        account: None,
+    };
+    let says = |id: &str, event| {
+        let id = Some(id.into());
+        SessionEvent::Activity(ActivityEvent::MainContent { id, event })
+    };
+    let words = |text: &str| ExecutionEvent::Text { text: text.into() };
+    thread.event(says("woken", words("the build is done")));
+    thread.hear(Input::Prompt("run the tests".into()));
+    thread.event(says("call", call()));
+    thread.activity(ActivityEvent::BackgroundTurnEnded {
+        outcome: TurnOutcome::Completed,
+        cost_usd: None,
+    });
+    thread.hear(stamp());
+
+    let mut reopened = thread.reloaded();
+    reopened.apply(ActivityInput::Main {
+        input: Input::Revived,
+        at: Instant::now(),
+    });
+    let last = reopened.main.transcript.blocks().last().unwrap();
+    assert!(
+        matches!(&last.body, Body::TurnEnd(end) if end.outcome == TurnOutcome::Interrupted),
+        "{:?}",
+        last.body
+    );
+    assert!(!reopened.view().main_operator_turn());
+
+    thread.event(says("prints", prints("1 passed\n")));
+    let running = (ToolState::Running, Some("1 passed\n".into()));
+    assert_eq!(thread.call(&Subject::Main), running);
+    thread.hear(Input::Prompt("only the slow ones".into()));
+    let prompts = asked(&[("run the tests", false), ("only the slow ones", true)]);
+    assert_eq!(thread.prompts(&Subject::Main), prompts);
+
+    // Drawn again from its records it reads the same.
+    let shown = thread.rows(&Subject::Main);
+    thread.event(says("unsaid", words("never mind")));
+    let ids = vec!["unsaid".into()];
+    thread.event(says("retract", ExecutionEvent::Retract { ids }));
+    assert_eq!(thread.rows(&Subject::Main), shown);
+}

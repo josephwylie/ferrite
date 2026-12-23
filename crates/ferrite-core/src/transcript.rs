@@ -936,10 +936,11 @@ pub enum Input {
     Retired,
     /// Another name of the Subject brought its records in among these. What
     /// one name still ran when the other's turn ended runs no more from
-    /// here, and the Subject stands as the name heard from last did. `None`
-    /// once a third name joins: this says nothing of how that one stood.
+    /// here, and the Subject stands as the name heard from last did, in a
+    /// turn that has its prompt or not. `None` once a third name joins: this
+    /// says nothing of how that one stood.
     /// Never recorded: the log holds the alias.
-    Joined { status: Option<Status> },
+    Joined { stood: Option<(Status, bool)> },
     /// A highlighter's answer, arriving whenever it is ready.
     Highlighted {
         block: BlockId,
@@ -1937,6 +1938,12 @@ impl Transcript {
         }
     }
 
+    /// What was just applied is over, and took no prompt from the turn that
+    /// runs, which had one if `prompted`.
+    pub(crate) fn still_prompted(&mut self, prompted: bool) {
+        self.prompted |= prompted;
+    }
+
     /// `other` was this Subject all along, and its turn is this one's.
     pub(crate) fn share_turn(&mut self, other: &Transcript) {
         self.prompted |= other.prompted;
@@ -2535,8 +2542,11 @@ impl Transcript {
                     ..Update::default()
                 }
             }
-            Input::Joined { status } => {
-                self.status = status.unwrap_or(self.status);
+            Input::Joined { stood } => {
+                if let Some((status, prompted)) = stood {
+                    self.status = status;
+                    self.prompted = prompted;
+                }
                 Update {
                     dirty: self.end_cut(),
                     ..Update::default()
@@ -2558,6 +2568,7 @@ impl Transcript {
                     self.progress.end_turn();
                     self.latest_reasoning_part = None;
                     self.turn_outcome = Some(TurnOutcome::Interrupted);
+                    self.prompted = false;
                     dirty.extend(self.place_next_steps());
                     dirty.push(self.push(Body::TurnEnd(TurnEnd {
                         outcome: TurnOutcome::Interrupted,
@@ -2943,6 +2954,7 @@ impl Transcript {
                     })));
                 }
                 self.turn_outcome = Some(outcome);
+                self.prompted = false;
                 Update {
                     dirty,
                     boundary: Some(Boundary::TurnEnded),
@@ -3047,6 +3059,7 @@ impl Transcript {
                 if matches!(self.status, Status::Streaming | Status::Blocked) {
                     let outcome = TurnOutcome::Error(TurnEnd::UNFINISHED.into());
                     self.turn_outcome = Some(outcome.clone());
+                    self.prompted = false;
                     dirty.extend(self.place_next_steps());
                     dirty.push(self.push(Body::TurnEnd(TurnEnd {
                         outcome,
@@ -3466,10 +3479,8 @@ impl Transcript {
         if matches!(body, Body::TurnEnd(_)) {
             self.settle_compaction();
         }
-        match body {
-            Body::Prompt(_) => self.prompted = true,
-            Body::TurnEnd(_) => self.prompted = false,
-            _ => {}
+        if matches!(body, Body::Prompt(_)) {
+            self.prompted = true;
         }
         self.thinking_open = false;
         let id = self.mint();

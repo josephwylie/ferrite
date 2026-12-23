@@ -398,7 +398,7 @@ struct Record {
     sequence: u64,
     /// This prompt joined a turn that had one.
     steer: bool,
-    /// Said by history content (`SubjectState::past`).
+    /// Said of what is over (`SubjectState::past`).
     past: bool,
     stream: Option<(String, bool)>, // item identity, thinking versus answer
     content_id: Option<String>,
@@ -421,7 +421,7 @@ impl Record {
             Input::Retired | Input::Event(SessionEvent::TurnEnded { .. }) => {
                 self.spares.get_or_insert_default().extend(calls.iter().cloned());
             }
-            Input::Joined { status } => *status = None,
+            Input::Joined { stood } => *stood = None,
             _ => {}
         }
     }
@@ -466,8 +466,9 @@ struct SubjectState {
     went_on: bool,
     coverage: TranscriptCoverage,
     last_outcome: Option<TurnOutcome>,
-    /// What is said now happened before all this, and leaves how the Subject
-    /// stands as it is (`ActivityEvent::HistoryContent`).
+    /// What is said now is of what is over, and leaves how the Subject stands
+    /// as it is: `ActivityEvent::HistoryContent`, or the end of a background
+    /// turn while the operator's runs.
     past: bool,
     timings_revision: u64,
     /// History-rebuild generation. It is intentionally distinct from the
@@ -998,7 +999,9 @@ impl SubjectState {
         for at in 0..self.records.len() {
             let serial = at as u64;
             let record = &mut self.records[at];
-            let stood = record.past.then(|| self.transcript.runtime());
+            let stood = record
+                .past
+                .then(|| (self.transcript.runtime(), self.transcript.prompted()));
             let newest = self.transcript.blocks().last().map(|block| block.id);
             let update = match &record.spares {
                 Some(spares) => self.transcript.apply_sparing(record.input.clone(), spares),
@@ -1020,8 +1023,9 @@ impl SubjectState {
                 &update,
                 newest,
             );
-            if let Some(stood) = stood {
+            if let Some((stood, prompted)) = stood {
                 self.transcript.restore_runtime(stood);
+                self.transcript.still_prompted(prompted);
             }
             adopt_orphans(&mut self.records, at);
             if rewound {
@@ -1611,7 +1615,7 @@ impl Activity {
         // A wake starts a Main turn as the operator's prompt does.
         let prompt = matches!(input, Input::Prompt(_) | Input::Wake(_));
         let previous_busy = self.main.busy;
-        if prompt && live {
+        if prompt && self.is_now(live) {
             self.main_operator_turn = true;
         }
         let ended = matches!(input, Input::Event(SessionEvent::TurnEnded { .. }));
@@ -1625,8 +1629,11 @@ impl Activity {
             main_settled: live && ended,
             ..ActivityUpdate::default()
         };
-        if live && ended {
+        // A log can end inside the turn that a revival then ends.
+        if (ended && self.is_now(live)) || matches!(input, Input::Revived) {
             self.main_operator_turn = false;
+        }
+        if live && ended {
             self.remove_subject_decisions(&Subject::Main, &mut update);
         }
         let blocks = self
@@ -1805,6 +1812,7 @@ impl Activity {
                 self.ensure_agent(key.clone());
                 let state = &mut self.agents.get_mut(&key).expect("ensured child").state;
                 let old = RuntimeState::capture(state);
+                let prompted = state.transcript.prompted();
                 state.past = true;
                 update = self.execution(
                     Subject::Subagent(key.clone()),
@@ -1817,6 +1825,7 @@ impl Activity {
                 let state = &mut self.agents.get_mut(&key).expect("ensured child").state;
                 state.past = false;
                 old.restore(state);
+                state.transcript.still_prompted(prompted);
             }
             ActivityEvent::Coverage { key, coverage } => {
                 let key = self.resolve(key);
@@ -1864,7 +1873,9 @@ impl Activity {
                         .iter()
                         .any(|pending| pending.subject.as_ref() == Some(&Subject::Main));
                 let runtime = preserve_foreground.then(|| RuntimeState::capture(&self.main));
+                let prompted = self.main.transcript.prompted();
                 let pending = self.pending.clone();
+                self.main.past = preserve_foreground;
                 update = self.execution(
                     Subject::Main,
                     None,
@@ -1876,9 +1887,11 @@ impl Activity {
                     live,
                     false,
                 );
+                self.main.past = false;
                 self.pending = pending;
                 if let Some(runtime) = runtime {
                     runtime.restore(&mut self.main);
+                    self.main.transcript.still_prompted(prompted);
                     update.main_settled = false;
                 }
                 update.attention_changed = false;
@@ -2135,10 +2148,10 @@ impl Activity {
             main_settled: live && ended && subject == Subject::Main,
             ..ActivityUpdate::default()
         };
+        if ended && root_signal && subject == Subject::Main && self.is_now(live) {
+            self.main_operator_turn = false;
+        }
         if live && ended {
-            if root_signal && subject == Subject::Main {
-                self.main_operator_turn = false;
-            }
             self.remove_subject_decisions(&subject, &mut update);
         }
         self.refresh_waiting(&subject);
@@ -2415,7 +2428,7 @@ impl Activity {
                 } else {
                     (&target.state, &source.state)
                 };
-                let status = Some(newer.transcript.status());
+                let status = newer.transcript.status();
                 let mut runtime = RuntimeState::capture(newer);
                 runtime.transcript.join(older.transcript.runtime());
                 let calls = target.state.transcript.calls();
@@ -2461,7 +2474,8 @@ impl Activity {
                 records.sort_by_key(|record| record.sequence);
                 target.state.records = records.into();
                 target.state.bytes = target.state.records.iter().map(|record| record.bytes).sum();
-                let joined = Input::Joined { status };
+                let stood = Some((status, target.state.transcript.prompted()));
+                let joined = Input::Joined { stood };
                 target.state.record(joined, self.sequence, None);
                 target.state.trim(self.limits);
                 let blocks = target.state.rebuild(self.limits);
