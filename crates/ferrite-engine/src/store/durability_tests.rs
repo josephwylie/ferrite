@@ -87,6 +87,26 @@ fn a_thread_marked_open_twice_is_synced_once() {
     assert_eq!(store.open_threads().unwrap(), [id], "a park is undone");
 }
 
+/// A marker made but not synced could be lost to a power cut, and would
+/// pass for placed at the next try.
+#[test]
+fn a_marker_whose_sync_failed_is_synced_at_the_next_try() {
+    use std::sync::atomic::Ordering;
+    let store = Store::open(scratch("marker-sync-failed")).unwrap();
+    let (id, _writer) = store.create(Provider::Claude, None, main()).unwrap();
+    store.mark_parked(id).unwrap();
+
+    store.faults().fail_marker.store(true, Ordering::SeqCst);
+    assert!(store.mark_open(id).is_err());
+    store.faults().fail_marker.store(false, Ordering::SeqCst);
+    assert_eq!(store.open_threads().unwrap(), [], "not open: it was refused");
+
+    let (before, _) = store.syncs();
+    store.mark_open(id).unwrap();
+    assert!(store.syncs().0 > before, "placed again, and synced");
+    assert_eq!(store.open_threads().unwrap(), [id]);
+}
+
 /// An open that may wait takes a claim another process lets go within its
 /// wait; one that may not finds it taken.
 #[test]
