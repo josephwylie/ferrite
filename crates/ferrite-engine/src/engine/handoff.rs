@@ -16,8 +16,8 @@
 //! its windows saw.
 //!
 //! The two Engines may be of two builds, so what is written down is data
-//! from outside to the one that reads it. It is read whole (`CarriedThread`)
-//! before any process it hands over is touched. A field a build adds is one
+//! from outside to the one that reads it. It is read whole
+//! (`EngineHandoff::check`) before any process it hands over is touched. A field a build adds is one
 //! an older build's hand-off lacks: it is optional, and what it says is read
 //! off the log where it is absent. Nothing in it says where in the log
 //! something stands, for a build that rewrites an older log moves that.
@@ -30,7 +30,6 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::subagents::ManagedSubagent;
 use super::*;
 use crate::providers::handoff::{Held, ProcessHandoff, SessionHandoff, Transferred};
 use crate::store::{LogPages, Reopening, ResumePoint};
@@ -93,9 +92,9 @@ pub struct BootIdentity {
 /// The Engine, frozen (`Engine::freeze`): one hand-off per open Thread it
 /// could freeze, in the order they opened. Held, as `freeze` makes it, it
 /// thaws here; transferred into the Server that replaces this one, it is
-/// written down, read there (`C` is `CarriedThread` then) and continued.
+/// written down and continued there.
 #[derive(Serialize, Deserialize)]
-pub struct EngineHandoff<H = Held, C = serde_json::Value> {
+pub struct EngineHandoff<H = Held> {
     boot: BootIdentity,
     /// The boot's Notices, whose ids a window keeps a watermark against,
     /// and the Decisions waiting on the operator.
@@ -103,7 +102,7 @@ pub struct EngineHandoff<H = Held, C = serde_json::Value> {
     /// The boot's count of Attention changes, which an API reader compares
     /// across looks.
     attention: windows::AttentionCount,
-    threads: Vec<ThreadHandoff<H, C>>,
+    threads: Vec<ThreadHandoff<H>>,
     /// The Sessions it started outside any Thread for whoever runs it
     /// (`spawn_ephemeral_session`), frozen by that one and carried here,
     /// by the id it knows each by, for it to take back
@@ -118,12 +117,11 @@ pub struct EngineHandoff<H = Held, C = serde_json::Value> {
 
 /// One open Thread, frozen: what its log does not hold, and its Sessions.
 #[derive(Serialize, Deserialize)]
-pub struct ThreadHandoff<H = Held, C = serde_json::Value> {
+pub struct ThreadHandoff<H = Held> {
     thread: ThreadId,
-    /// What it holds beside its log and its Sessions (`Beside`), written
-    /// down as it froze: a Thread holding anything with no JSON is left out
-    /// of the hand-off, and no other.
-    carried: C,
+    /// Its `Carried`, written down as it froze: a Thread holding anything
+    /// with no JSON is left out of the hand-off, and no other.
+    carried: serde_json::Value,
     /// Its turn ended while it was frozen, with prompts held over an
     /// interrupt: they go out once its Session runs again (`resend_held`).
     resend: bool,
@@ -132,15 +130,9 @@ pub struct ThreadHandoff<H = Held, C = serde_json::Value> {
     subagents: Vec<(String, SessionHandoff<H>)>,
 }
 
-/// What a frozen Thread held beside its log and its Sessions, as this build
-/// reads it.
-#[derive(Deserialize)]
-pub struct CarriedThread(Beside<BTreeMap<String, ManagedSubagent>>);
-
-/// `M`: its managed Subagents' records, borrowed as it freezes, since their
-/// Sessions do not clone.
+/// What a frozen Thread holds beside its log and its Sessions.
 #[derive(Serialize, Deserialize)]
-struct Beside<M> {
+struct Carried {
     /// Its Session's generation: a Decision asked under it is answered
     /// under it.
     generation: u64,
@@ -151,7 +143,7 @@ struct Beside<M> {
     /// was let go to its digest, and is read back from the log when next
     /// used, there as here.
     runtime: Option<ActivityRuntime>,
-    live: ThreadLive<M>,
+    live: ThreadLive,
 }
 
 /// What a Thread holds beside its log and its Activity, as it stood when
@@ -160,7 +152,7 @@ struct Beside<M> {
 /// ensures it was: no Session starting or being replaced, no change
 /// waiting on its provider, no rewind, no history being read.
 #[derive(Serialize, Deserialize)]
-struct ThreadLive<M> {
+struct ThreadLive {
     resume_lost: bool,
     history_errors: HashMap<AgentKey, String>,
     wake_waiting: bool,
@@ -188,8 +180,9 @@ struct ThreadLive<M> {
     suggestion: Option<String>,
     suggestion_revision: u64,
     agent_args: Option<launch_args::LaunchArgs>,
-    /// Their Sessions are handed over beside them.
-    managed_subagents: M,
+    /// The managed Subagents' records, their Sessions handed over beside
+    /// them. Written down here, since a Session does not clone.
+    managed_subagents: serde_json::Value,
     next_subagent: u64,
     /// The Subject its window shows, when not Main.
     visible_subject: Option<Subject>,
@@ -325,8 +318,7 @@ impl Refused {
 struct OpenedHandoff {
     thread: ThreadId,
     taken: Taken,
-    carried: CarriedThread,
-    log: JoinHandle<Result<OpenedLog, LoadError>>,
+    read: Result<(Carried, JoinHandle<Result<OpenedLog, LoadError>>), LoadError>,
 }
 
 /// A Thread's log, its one writer, and the Thread as it was where the log
@@ -338,32 +330,49 @@ struct OpenedLog {
     recalled: Recalled,
 }
 
-impl ThreadHandoff<Held, CarriedThread> {
+impl ThreadHandoff {
     fn open_log(self, store: &Store) -> OpenedHandoff {
-        let Self { thread, mut carried, resend, session, subagents } = self;
-        let store = store.clone();
-        let (runtime, recalled) = (carried.0.runtime.take(), carried.0.live.recalled.take());
-        let log = std::thread::spawn(move || {
-            let writer = store.take(thread)?;
-            store.open_taken(thread, &writer)?;
-            let mut pages = store.log_pages(thread, &writer);
-            let recalled = match recalled {
-                Some(recalled) => recalled,
-                None => {
-                    let Reopening { prompts, resume_at, .. } = pages.reopening()?;
-                    Recalled { prompts, resume_at }
-                }
-            };
-            let end = writer.end();
-            let reader = match runtime {
-                Some(runtime) => Reader::open(pages.opening(Some(Live::new(runtime, end)))?),
-                None => Reader::starting(end),
-            };
-            Ok(OpenedLog { writer, pages, reader, recalled })
-        });
+        let Self { thread, carried, resend, session, subagents } = self;
         let taken = Taken { main: session, subagents, resend };
-        OpenedHandoff { thread, taken, carried, log }
+        let store = store.clone();
+        let read = serde_json::from_value(carried).map_err(unread).map(|mut carried: Carried| {
+            let (runtime, recalled) = (carried.runtime.take(), carried.live.recalled.take());
+            let log = std::thread::spawn(move || OpenedLog::read(&store, thread, runtime, recalled));
+            (carried, log)
+        });
+        OpenedHandoff { thread, taken, read }
     }
+}
+
+impl OpenedLog {
+    fn read(
+        store: &Store,
+        thread: ThreadId,
+        runtime: Option<ActivityRuntime>,
+        recalled: Option<Recalled>,
+    ) -> Result<Self, LoadError> {
+        let writer = store.take(thread)?;
+        store.open_taken(thread, &writer)?;
+        let mut pages = store.log_pages(thread, &writer);
+        let recalled = match recalled {
+            Some(recalled) => recalled,
+            None => {
+                let Reopening { prompts, resume_at, .. } = pages.reopening()?;
+                Recalled { prompts, resume_at }
+            }
+        };
+        let end = writer.end();
+        let reader = match runtime {
+            Some(runtime) => Reader::open(pages.opening(Some(Live::new(runtime, end)))?),
+            None => Reader::starting(end),
+        };
+        Ok(Self { writer, pages, reader, recalled })
+    }
+}
+
+/// A part of a hand-off that does not read here.
+fn unread(error: serde_json::Error) -> LoadError {
+    LoadError::Io(io::Error::other(error))
 }
 
 impl Engine {
@@ -708,11 +717,13 @@ impl Engine {
         let thread = &self.threads[&id];
         // A path that is not Unicode, wherever the Thread holds one, has no
         // JSON.
-        let carried = serde_json::to_value(Beside {
-            generation: thread.generation,
-            published: self.published.get(&id).cloned().unwrap_or_default(),
-            runtime: thread.held.then(|| thread.activity.runtime()),
-            live: self.thread_live(id),
+        let carried = serde_json::to_value(&thread.managed_subagents).and_then(|managed_subagents| {
+            serde_json::to_value(Carried {
+                generation: thread.generation,
+                published: self.published.get(&id).cloned().unwrap_or_default(),
+                runtime: thread.held.then(|| thread.activity.runtime()),
+                live: self.thread_live(id, managed_subagents),
+            })
         });
         match carried {
             Ok(carried) => Ok(ThreadHandoff {
@@ -726,8 +737,9 @@ impl Engine {
         }
     }
 
-    /// What the open Thread `id` holds beside its log and its Activity.
-    fn thread_live(&self, id: ThreadId) -> ThreadLive<&BTreeMap<String, ManagedSubagent>> {
+    /// What the open Thread `id` holds beside its log and its Activity,
+    /// its managed Subagents' records written down already.
+    fn thread_live(&self, id: ThreadId, managed_subagents: serde_json::Value) -> ThreadLive {
         let thread = &self.threads[&id];
         ThreadLive {
             resume_lost: thread.resume_lost,
@@ -755,7 +767,7 @@ impl Engine {
             suggestion: thread.suggestion.clone(),
             suggestion_revision: thread.suggestion_revision,
             agent_args: thread.agent_args.clone(),
-            managed_subagents: &thread.managed_subagents,
+            managed_subagents,
             next_subagent: thread.next_subagent,
             visible_subject: self.visible_subjects.get(&id).cloned(),
             stale: self.stale_sessions.contains(&id),
@@ -794,7 +806,7 @@ impl Engine {
         store: Store,
         spawner: Box<dyn Spawner>,
         given: Box<dyn Given>,
-        handoff: EngineHandoff<Held, CarriedThread>,
+        handoff: EngineHandoff,
     ) -> io::Result<(Self, Vec<ThawFailure>)> {
         let mut engine = match Self::try_new(store, spawner) {
             Ok(engine) => engine,
@@ -860,17 +872,22 @@ impl Engine {
     /// then what it held beside it. Answers its Sessions, to thaw; refused,
     /// their processes are ended.
     fn take_over(&mut self, handoff: OpenedHandoff) -> Result<Taken, LoadError> {
-        let OpenedHandoff { thread: id, taken, carried, log } = handoff;
-        let CarriedThread(Beside { generation, published, live, .. }) = carried;
-        self.published.insert(id, published);
-        let stopped = |_| Err(io::Error::other("its read stopped").into());
-        let OpenedLog { writer, pages, reader, recalled } = match log.join().unwrap_or_else(stopped) {
-            Ok(log) => log,
+        let OpenedHandoff { thread: id, taken, read } = handoff;
+        let read = read.and_then(|(Carried { generation, published, mut live, .. }, log)| {
+            self.published.insert(id, published);
+            let managed = std::mem::take(&mut live.managed_subagents);
+            let managed = serde_json::from_value(managed).map_err(unread)?;
+            let stopped = |_| Err(io::Error::other("its read stopped").into());
+            Ok((generation, live, managed, log.join().unwrap_or_else(stopped)?))
+        });
+        let (generation, live, managed_subagents, log) = match read {
+            Ok(read) => read,
             Err(error) => {
                 taken.end(&mut *self.given);
                 return Err(error);
             }
         };
+        let OpenedLog { writer, pages, reader, recalled } = log;
         let mut activity = Journaled::new(reader, self.boot);
         activity.reset = false;
         // The windows go on from what they have, which nothing here says.
@@ -911,7 +928,7 @@ impl Engine {
         state.suggestion_revision = live.suggestion_revision;
         state.agent_args = live.agent_args;
         state.account = live.account;
-        state.managed_subagents = live.managed_subagents;
+        state.managed_subagents = managed_subagents;
         state.next_subagent = live.next_subagent;
         // What the Server holds of it, as its Activity told it there.
         if state.held {
@@ -1108,7 +1125,7 @@ fn in_session(thread: &Thread) -> Vec<String> {
         .collect()
 }
 
-impl<H, C> EngineHandoff<H, C> {
+impl<H> EngineHandoff<H> {
     /// The Threads it carries, in the order they opened.
     pub fn threads(&self) -> impl Iterator<Item = ThreadId> + '_ {
         self.threads.iter().map(|thread| thread.thread)
@@ -1123,9 +1140,7 @@ impl<H, C> EngineHandoff<H, C> {
     pub fn take_ephemeral(&mut self) -> Vec<(String, SessionHandoff<H>)> {
         std::mem::take(&mut self.ephemeral)
     }
-}
 
-impl<H> EngineHandoff<H> {
     /// The same Engine around other handles: `move_session` of each
     /// Session's hand-off.
     fn moved<T>(
@@ -1211,9 +1226,7 @@ impl EngineHandoff {
     pub fn keep_across_exec(&self, keep: bool) -> io::Result<()> {
         self.sessions().try_for_each(|session| session.keep_across_exec(keep))
     }
-}
 
-impl<C> EngineHandoff<Held, C> {
     /// End every process it hands over: a hand-off no Server will take on.
     pub fn end(self) {
         for thread in self.threads {
@@ -1228,7 +1241,19 @@ impl<C> EngineHandoff<Held, C> {
     }
 }
 
-impl<C> EngineHandoff<Transferred, C> {
+impl EngineHandoff<Transferred> {
+    /// Whether this build can read all that keeps a Session running, down to
+    /// what each part carries for its own reader alone: asked before a handle
+    /// is owned, so a build that cannot leaves every process as it found it.
+    pub fn check(&self) -> io::Result<()> {
+        let invalid = |error| io::Error::new(io::ErrorKind::InvalidData, error);
+        for thread in &self.threads {
+            let Carried { live, .. } = Carried::deserialize(&thread.carried).map_err(invalid)?;
+            BTreeMap::<String, subagents::ManagedSubagent>::deserialize(live.managed_subagents).map_err(invalid)?;
+        }
+        self.sessions().try_for_each(SessionHandoff::check)
+    }
+
     /// Own every handle a predecessor transferred into this process
     /// (`SessionHandoff::adopt`), all or none: should one Session's fail,
     /// every process it hands over is ended, so none runs on with nothing
@@ -1237,7 +1262,7 @@ impl<C> EngineHandoff<Transferred, C> {
     /// # Safety
     ///
     /// As `SessionHandoff::adopt`'s, for every Session it carries.
-    pub unsafe fn adopt(self) -> io::Result<EngineHandoff<Held, C>> {
+    pub unsafe fn adopt(self) -> io::Result<EngineHandoff> {
         let EngineHandoff {
             boot,
             notifications,

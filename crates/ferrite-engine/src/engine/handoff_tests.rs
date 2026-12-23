@@ -624,7 +624,9 @@ fn taken_in(dir: PathBuf) -> Run {
     let clock = ThreadFixture::install(at.with_timezone(&chrono::Local));
     let written = fs::read_to_string(format!("{HANDED_OVER}/handoff.json")).unwrap();
     let store = serde_json::to_string(&dir).unwrap();
-    let handoff = adopted(&written.replace("@STORE@", store.trim_matches('"')));
+    let written = written.replace("@STORE@", store.trim_matches('"'));
+    serde_json::from_str::<EngineHandoff<Transferred>>(&written).unwrap().check().unwrap();
+    let handoff = adopted(&written);
 
     let processes = Processes::default();
     let (spawn, gate) = Spawn::new(&processes);
@@ -1148,7 +1150,7 @@ fn same(path: &str, actual: &Value, expected: &Value) {
 
 /// The hand-off as a successor reads it: transferred, written down, read
 /// and adopted.
-fn through_json(handoff: EngineHandoff) -> EngineHandoff<Held, CarriedThread> {
+fn through_json(handoff: EngineHandoff) -> EngineHandoff {
     let written = written(&handoff);
     // The same descriptors, which `exec` would have left open.
     #[cfg(unix)]
@@ -1172,8 +1174,8 @@ pub(super) fn written(handoff: &EngineHandoff) -> String {
     serde_json::to_string(&transferred).unwrap()
 }
 
-pub(super) fn adopted(written: &str) -> EngineHandoff<Held, CarriedThread> {
-    let read: EngineHandoff<Transferred, CarriedThread> = serde_json::from_str(written).unwrap();
+pub(super) fn adopted(written: &str) -> EngineHandoff {
+    let read: EngineHandoff<Transferred> = serde_json::from_str(written).unwrap();
     // SAFETY: every handle it names was transferred into this process for
     // it, and nothing else here owns one.
     unsafe { read.adopt() }.unwrap()

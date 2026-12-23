@@ -540,7 +540,7 @@ impl Shared {
 /// a field is added.
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
-struct Carried {
+pub(super) struct Carried {
     cwd: Option<PathBuf>,
     capabilities: ClaudeCapabilities,
     next_request_id: u64,
@@ -560,6 +560,11 @@ struct Carried {
     menu: menu::McpMenu,
     shells: shell_output::ShellOutputs,
     mcp: mcp::State,
+}
+
+/// What `freeze` wrote down of a Session, read back.
+pub(super) fn carried(adapter: &serde_json::Value) -> io::Result<Carried> {
+    Carried::deserialize(adapter).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
 impl ClaudeSession {
@@ -678,8 +683,7 @@ impl ClaudeSession {
                 format!("a {} hand-off is not Claude's", handoff.provider),
             ));
         }
-        let carried: Carried = serde_json::from_value(handoff.adapter)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let carried = carried(&handoff.adapter)?;
         let pipes = (stdin.into(), stdout.into(), stderr.into());
         Self::run(process, pipes, handoff.unread, carried, config, None)
     }

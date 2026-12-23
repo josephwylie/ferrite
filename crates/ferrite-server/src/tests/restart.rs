@@ -5,24 +5,10 @@
 //! ended and reopened.
 
 use super::*;
+pub(super) use crate::handoff::Taken;
 use ferrite_core::protocol::WireOutcome;
 use ferrite_engine::engine::EngineHandoff;
 use ferrite_engine::providers::handoff::Transferred;
-
-/// What a successor took (`handoff::take`), on its way to the thread that
-/// serves it: there it is read and served in one process of its own.
-#[derive(Default)]
-pub(super) struct Taken(handoff::Taken);
-
-// SAFETY: all of it that is not `Send` is a managed Subagent's Session, and
-// no record read off a file holds one.
-unsafe impl Send for Taken {}
-
-impl Taken {
-    pub(super) fn into_inner(self) -> handoff::Taken {
-        self.0
-    }
-}
 
 /// What a test Server's restart started in place of a process: the
 /// hand-off, taken as a successor takes it.
@@ -59,7 +45,7 @@ impl handoff::Successor for InProcess {
     }
 
     fn taken(&mut self, file: &Path) -> io::Result<()> {
-        let taken = Taken(handoff::take(file, None)?);
+        let taken = handoff::take(file, Some(std::process::id()))?;
         self.relaunched
             .send(Relaunched {
                 executable: self.executable.clone(),
@@ -339,7 +325,7 @@ fn a_server_before_pages_hands_its_running_turn_to_this_one() {
     let handoff = std::fs::read_to_string(written.join("handoff.json")).unwrap();
     let file = dir.join("handoff.json");
     std::fs::write(&file, handoff.replace("@STORE@", path.trim_matches('"'))).unwrap();
-    let taken = Taken(handoff::take(&file, None).unwrap());
+    let taken = handoff::take(&file, Some(std::process::id())).unwrap();
     assert!(!file.exists(), "it says it took it");
 
     let (spawn, sessions) = Spawn::new(None);
@@ -374,13 +360,11 @@ fn a_server_before_pages_hands_its_running_turn_to_this_one() {
 }
 
 /// A successor that changes the hand-off to `written` before it reads it.
-#[cfg(windows)]
 struct Refusing {
     written: fn(&mut serde_json::Value),
     process: InProcess,
 }
 
-#[cfg(windows)]
 impl handoff::Successor for Refusing {
     fn transfer(&self, handoff: &EngineHandoff) -> io::Result<EngineHandoff<Transferred>> {
         self.process.transfer(handoff)
@@ -401,16 +385,20 @@ impl handoff::Successor for Refusing {
 
 /// A successor that cannot read all of what it is handed takes nothing on:
 /// not a version it does not know, nor logs of a schema after its own, nor a
-/// Thread's record that does not read. The Server it would replace carries
+/// Thread's record or its agent's that does not read. The Server it would replace carries
 /// on, and no agent stops.
-#[cfg(windows)]
 #[test]
 fn a_hand_off_its_successor_cannot_read_ends_no_agent() {
-    let unreadable: [(&str, fn(&mut serde_json::Value)); 3] = [
-        ("version", |it| it["version"] = 2.into()),
+    let unreadable: [(&str, fn(&mut serde_json::Value)); 4] = [
+        ("version", |it| it["version"] = 99.into()),
         ("schema", |it| it["log_schema"] = 9_999.into()),
         ("record", |it| {
             it["engine"]["threads"][0]["carried"]["live"]["held"] = "?".into();
+        }),
+        ("adapter", |it| {
+            let process = serde_json::json!({ "pid": 0, "process": 0, "job": 0, "stdin": 0, "stdout": 0, "stderr": 0 });
+            let cli = serde_json::json!({ "provider": "codex", "process": process, "unread": [], "adapter": { "queue": 7 } });
+            it["engine"]["threads"][0]["session"] = serde_json::json!({ "Cli": cli });
         }),
     ];
     for (name, written) in unreadable {

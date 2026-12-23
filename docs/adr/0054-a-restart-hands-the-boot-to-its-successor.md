@@ -158,10 +158,10 @@ monotonic clock does not.
 
 | Part | Owner | Holds |
 | --- | --- | --- |
-| `Envelope` | `ferrite-server` | `version`, a handle to the predecessor (Windows only), `log_schema`, the newest schema the Threads' logs may be in, and every process by its handles alone. Every version of the document holds this part. |
+| `Envelope` | `ferrite-server` | `version`, `log_schema` (that of its Threads' logs), a handle to the predecessor (Windows only), and every process by its handles alone. Every version of the document holds this part, so a successor that cannot take the rest still ends each process. |
 | `left` | `ferrite-server` | The open Threads left out, and why. |
 | `engine` | `ferrite_engine::engine::handoff` | `EngineHandoff`: the `BootIdentity` (`boot_id`, the zero of `at_ms`, `revision`, the next Session generation), the Notifications, the count of Attention changes, and one `ThreadHandoff` per Thread. |
-| `ThreadHandoff` | `ferrite_engine::engine::handoff` | The Thread's generation, what its windows were last told, its Activity's runtime, its live state (`ThreadLive`), and the hand-off of each of its Sessions. What its log says too (`Recalled`: the prompts, where to resume) is there to spare a read. |
+| `ThreadHandoff` | `ferrite_engine::engine::handoff` | The Thread's generation, what its windows were last told, its Activity's runtime, its live state (`ThreadLive`), and the hand-off of each of its Sessions. The prompts and where to resume (`Recalled`) are in its log too, and are carried to spare a read of all of it. |
 | `SessionHandoff` | `ferrite_engine::providers::handoff` | `CliHandoff`: the provider, the `ProcessHandoff` (pid, stdin, stdout and stderr, plus the process and job handles on Windows), the bytes read from stdout and not yet parsed, and the adapter's state, which is private to the provider that froze it. |
 | `server` | `ferrite-server` | `ServerHandoff`: each handed-over Thread's ring, the pending Decisions that the windows were told of, the wakes that wait for their Thread, what the Factory decided and has not carried out, and the last request of each kind handed to a window (`Numbering`). |
 
@@ -170,27 +170,6 @@ never serializes. `Transferred` holds each handle's value in the process
 that receives it, and is the only form that serializes. A document can
 therefore never carry a value that means something only in the process
 that wrote it.
-
-The successor is usually another build, so the document is data from
-outside, and one rule keeps an update or a rollback from ending agents:
-
-- **It is read whole before any handle is touched** (`Handoff::read`):
-  `version`, `log_schema`, and then every field, each Thread's record
-  included (`CarriedThread`).
-- **A field a build adds is optional, and derived where it is absent.** An
-  older Server does not write it. What the log says is read off the log, and
-  what only the runtime says is left as the log has it. No field is renamed.
-- **Nothing in it is a place in a log.** A build with a newer schema writes
-  an older log anew as it opens it, and every place moves. The log ends where
-  the successor finds it to end, for nothing writes it in between.
-- **A change that no older build may read past raises `VERSION`.** So does a
-  change that a newer build cannot derive. A log of a schema newer than the
-  reader's is refused as well: the reader could not open the Threads.
-
-A document written by the last build before this rule is a fixture
-(`tests/fixtures/handoff-v1` in both crates), and the tests take it in with
-its agents running. The other way is tested by the same fixture: what is
-written now has every field that build requires.
 
 ### Windows: a two-phase transfer
 
@@ -204,9 +183,9 @@ Windows cannot `exec`, so the successor is a second process (`Spawned`).
    it. No handle is made inheritable, because an inheritable handle
    leaks into any child that starts at the same moment. Then it writes
    the document.
-2. The successor waits up to `WRITE_WAIT` (30 s) for the file, reads it
-   whole, adopts every handle and deletes the file. The deletion is its
-   acknowledgement. The Server waits up to `TAKE_WAIT` (10 s) for it.
+2. The successor waits up to `WRITE_WAIT` (30 s) for the file and reads
+   all of it. Then it adopts every handle and deletes the file. The
+   deletion is its acknowledgement. The Server waits up to `TAKE_WAIT` (10 s) for it.
 
 After the acknowledgement the Server finishes step 7 and exits. The
 successor waits for that exit before it claims the Store and the pipe's
@@ -234,7 +213,8 @@ successor adopts the descriptors and sets close-on-exec again.
 
 `Engine::try_continue` opens an Engine on the same Store and takes the
 `BootIdentity`. For each Thread it opens the log at its newest page,
-restores the Activity's runtime, sets the live state, and thaws each Session around the process that kept running
+restores the Activity's runtime, sets the live state, and thaws each
+Session around the process that kept running
 (`Spawner::thaw`). It publishes nothing of this. What it publishes next
 follows the last `seq` that the windows saw.
 
@@ -268,11 +248,15 @@ are listed last.
   attach to the same Server again.
 - **A Session that does not thaw.** It ends as a Session whose provider
   died. Its Thread stays open and starts another Session when next used.
-- **A hand-off the successor cannot read.** On Windows it exits, with the
-  file left there and no handle touched. The old Server sees that exit
-  and carries on with every agent. On Unix no Server is left to go back to:
-  the successor ends every process in the `Envelope` and reopens the
-  Threads. Adoption is whole or nothing. If one Session's
+- **A hand-off the successor cannot read.** The document comes from
+  another build. The successor reads every part before it owns a handle:
+  the `version`, the `log_schema`, each Thread's own state, each adapter's
+  (`EngineHandoff::check`), and the Server's. On Windows one it cannot
+  read is refused there. It exits, and the old Server thaws the Engine as
+  in the first case, so no agent ends. On Unix `exec` left no old Server.
+  The successor ends every process in the `Envelope` and reopens the
+  Threads.
+- **Handles that do not adopt.** Adoption is whole or nothing. If one Session's
   handles fail, the successor ends every process the hand-off holds.
 - **A Thread whose log does not read back.** The successor ends its
   processes, stops its remote Subagents on their hosts, and reopens it.
@@ -302,9 +286,10 @@ These two leave each CLI of the hand-off running with no owner:
   starts a new boot. Nothing names the handles it was given, so they stay
   open in it, unread, until that Server exits. The Threads reopen, and a
   Session started for one runs beside its old CLI.
-- **A document whose `Envelope` does not read** (Unix). The successor cannot
-  name the processes, so it ends none and starts a new boot. Their pipes,
-  kept across the `exec`, stay open in it, unread, until that Server exits.
+- **A document whose `Envelope` does not read.** The successor cannot
+  name the processes, so it ends none and starts a new boot. Their handles
+  on Windows, or their pipes kept across the `exec` on Unix, stay open in
+  it, unread, until that Server exits.
 
 ### What the window does
 
@@ -574,10 +559,16 @@ order.
 - Every provider adapter freezes and thaws its own state. The default
   `Session::freeze` answers `Unsupported`, so the Threads of an adapter
   without one end and are reopened on a restart.
-- The document has a `VERSION` (1). It is raised only for a change that the
-  rule above cannot carry. On Windows an update across one is refused while
-  the old Server runs, and says so. The operator stops that Server first, as
-  ADR 0025 has it, and its agents with it.
+- The document has a `VERSION` (1). A field that an earlier build does not say is
+  derived from the rest, or has a default that is safe to assume. No field
+  says where in a log something stands: a build with a newer schema writes
+  an older log anew as it opens it, and every place moves. A build
+  that writes what the last one would not read, or would read wrong,
+  raises `VERSION`. It keeps a document of the last one, made by that
+  build, as a test's fixture (`handoff-v1` in both crates' fixtures).
+- A build from before `log_schema` was said ends the agents of a document it
+  cannot read, on every platform. It reads this build's: what it does not
+  know there it passes over.
 - `welcome`'s `instance` is an optional generation-1 field with its own
   fixture, `welcome_instance.json`. `instance_uptime_ms` is another, with
   `welcome_instance_uptime.json`. `send`'s and `queue`'s `prompt_id` are
