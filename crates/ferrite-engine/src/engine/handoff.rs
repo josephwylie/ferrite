@@ -17,10 +17,11 @@
 //!
 //! The two Engines may be of two builds, so what is written down is data
 //! from outside to the one that reads it. It is read whole
-//! (`EngineHandoff::check`) before any process it hands over is touched. A field a build adds is one
-//! an older build's hand-off lacks: it is optional, and what it says is read
-//! off the log where it is absent. Nothing in it says where in the log
-//! something stands, for a build that rewrites an older log moves that.
+//! (`EngineHandoff::check`) before any process it hands over is touched. A
+//! field a build adds is one an older build's hand-off lacks: it is optional,
+//! and what it says is read off the log where it is absent. Nothing in it says
+//! where in the log something stands, for a build that rewrites an older log
+//! moves that.
 //!
 //! A Thread that cannot be frozen now (`Unfreezable`) is left out of the
 //! hand-off and ended within the freeze, its Sessions as ones whose
