@@ -335,6 +335,7 @@ impl Engine {
             | Op::SearchRepo { .. }
             | Op::ReadFile { .. }
             | Op::ReviewPullRequest { .. }
+            | Op::WritePullRequest { .. }
             | Op::ListPullRequests { .. }
             | Op::ListFiles { .. }
             | Op::ListBases { .. }

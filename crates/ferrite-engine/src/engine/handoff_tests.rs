@@ -456,7 +456,7 @@ fn before(run: &mut Run) {
     let main = run.engine.threads[&thread].activity.view();
     assert!(main.main().busy(), "Main is mid-turn");
     assert_eq!(main.decisions().len(), 1, "a Decision waits");
-    assert_eq!(run.engine.threads[&thread].awaiting.prompts.len(), 1, "a prompt is held");
+    assert_eq!(run.engine.threads[&thread].native_queue.awaiting().len(), 1, "a prompt is held");
     assert_eq!(run.processes.told(0).1.len(), 1, "a prompt is in its provider's queue");
     // Said, and not yet taken.
     run.clock.advance(Duration::from_secs(1));

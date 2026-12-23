@@ -1594,12 +1594,17 @@ impl Record {
 
     /// Whether the log is consistent here — the transcript's boundary marks,
     /// seen from the store's side of the conversion. A handover is one too:
-    /// the header rewrite that follows it must find it on disk.
+    /// the header rewrite that follows it must find it on disk. So is what
+    /// the operator sent, and the Session it went to: a quiet tool call can
+    /// be the last record for an hour, and a crash must cost neither.
     pub fn is_boundary(&self) -> bool {
         matches!(self, Record::Activity { observation } if observation.is_boundary())
             || matches!(
                 self,
-                Record::TurnEnded { .. }
+                Record::Prompt { .. }
+                    | Record::PromptObservation { .. }
+                    | Record::Init { .. }
+                    | Record::TurnEnded { .. }
                     | Record::CompletionObservation { .. }
                     | Record::Closed { .. }
                     | Record::Handover { .. }

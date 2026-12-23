@@ -2441,6 +2441,7 @@ dependencies = [
  "ferrite-core",
  "ferrite-engine",
  "ferrite-reviewr",
+ "indexmap",
  "libc",
  "memchr",
  "portable-pty",
@@ -2553,6 +2554,7 @@ dependencies = [
  "ignore",
  "neo_frizbee",
  "process-wrap",
+ "serde",
  "serde_json",
  "similar",
  "syntect",
@@ -2614,6 +2616,7 @@ dependencies = [
  "ferrite-ui",
  "gpui-kit",
  "libc",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2628,9 +2631,14 @@ dependencies = [
  "ferrite-ui",
  "futures",
  "gpui-kit",
+ "image",
  "libc",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
  "serde",
  "serde_json",
+ "unicode-width",
+ "windows 0.62.2",
 ]
 
 [[package]]

@@ -6,13 +6,17 @@ use windows::Win32::Graphics::{
         D3D11_BIND_SHADER_RESOURCE, D3D11_BOX, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
         ID3D11Device, ID3D11DeviceContext, ID3D11ShaderResourceView, ID3D11Texture2D,
     },
-    Dxgi::Common::*,
+    Dxgi::{Common::*, IDXGIDevice3},
 };
+use windows::core::Interface as _;
 
 use gpui::{
     AtlasKey, AtlasTextureId, AtlasTextureKind, AtlasTextureList, AtlasTile, Bounds, DevicePixels,
     PlatformAtlas, Point, Size,
 };
+
+/// The bytes of textures let go after which the driver is asked for them back.
+const TRIM_AFTER: usize = 64 << 20;
 
 pub(crate) struct DirectXAtlas(Mutex<DirectXAtlasState>);
 
@@ -23,6 +27,8 @@ struct DirectXAtlasState {
     polychrome_textures: AtlasTextureList<DirectXAtlasTexture>,
     subpixel_textures: AtlasTextureList<DirectXAtlasTexture>,
     tiles_by_key: FxHashMap<AtlasKey, AtlasTile>,
+    /// The bytes of the textures let go since the last trim.
+    released: usize,
 }
 
 struct DirectXAtlasTexture {
@@ -43,6 +49,7 @@ impl DirectXAtlas {
             polychrome_textures: Default::default(),
             subpixel_textures: Default::default(),
             tiles_by_key: Default::default(),
+            released: 0,
         }))
     }
 
@@ -118,6 +125,9 @@ impl PlatformAtlas for DirectXAtlas {
             texture.decrement_ref_count();
             if texture.is_unreferenced() {
                 textures.free_list.push(texture.id.index as usize);
+                let bytes = texture.bytes();
+                drop(texture);
+                lock.let_go(bytes);
             } else {
                 *texture_slot = Some(texture);
             }
@@ -126,6 +136,19 @@ impl PlatformAtlas for DirectXAtlas {
 }
 
 impl DirectXAtlasState {
+    /// A driver keeps the memory of released textures and of their uploads for
+    /// reuse, and page after page of large images it can keep gigabytes.
+    fn let_go(&mut self, bytes: usize) {
+        self.released += bytes;
+        if self.released < TRIM_AFTER {
+            return;
+        }
+        self.released = 0;
+        if let Ok(device) = self.device.cast::<IDXGIDevice3>() {
+            unsafe { device.Trim() };
+        }
+    }
+
     fn allocate(
         &mut self,
         size: Size<DevicePixels>,
@@ -317,6 +340,11 @@ impl DirectXAtlasTexture {
                 0,
             );
         }
+    }
+
+    fn bytes(&self) -> usize {
+        let size = self.allocator.size();
+        size.width as usize * size.height as usize * self.bytes_per_pixel as usize
     }
 
     fn decrement_ref_count(&mut self) {

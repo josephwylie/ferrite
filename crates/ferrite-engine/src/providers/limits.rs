@@ -18,6 +18,7 @@
 //! crossing, because the remembered reading it is compared with survives
 //! launches too.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -95,6 +96,9 @@ pub(crate) struct LimitCache {
     documents: Documents,
     dir: PathBuf,
     heard: Vec<(Provider, Heard)>,
+    /// The accounts last refused since their sign-in expired, in this
+    /// Engine's life. A reading says the sign-in works.
+    expired: HashSet<(Provider, Account)>,
 }
 
 impl LimitCache {
@@ -111,13 +115,35 @@ impl LimitCache {
                     .map(move |heard| (provider, heard))
             })
             .collect();
-        Self { documents, dir, heard }
+        Self {
+            documents,
+            dir,
+            heard,
+            expired: HashSet::new(),
+        }
     }
 
     /// What this account last reported, with any window that can no
     /// longer be the one measured dropped back to unknown.
     pub(crate) fn get(&self, provider: Provider, account: &Account) -> RateLimits {
         self.find(provider, account).map(|heard| standing(&heard.limits, now())).unwrap_or_default()
+    }
+
+    pub(crate) fn set_sign_in_expired(&mut self, provider: Provider, account: &Account, expired: bool) {
+        let key = (provider, account.clone());
+        if expired {
+            self.expired.insert(key);
+        } else {
+            self.expired.remove(&key);
+        }
+    }
+
+    pub(crate) fn sign_in_expired(&self, provider: Provider, account: &Account) -> bool {
+        self.expired_sign_ins(provider).any(|expired| expired == account)
+    }
+
+    pub(crate) fn expired_sign_ins(&self, provider: Provider) -> impl Iterator<Item = &Account> {
+        self.expired.iter().filter(move |(of, _)| *of == provider).map(|(_, account)| account)
     }
 
     /// The account's name, when its CLI reported one.
@@ -137,6 +163,7 @@ impl LimitCache {
                 label: heard.label.clone(),
                 limits: standing(&heard.limits, now),
                 reading: false,
+                sign_in_expired: false,
             })
             .collect()
     }
@@ -154,6 +181,7 @@ impl LimitCache {
         if limits.is_empty() {
             return false;
         }
+        self.set_sign_in_expired(provider, account, false);
         let now = now();
         // A repeat of a reading still served is that reading, first
         // sighting and all: the window has certainly rolled over a span

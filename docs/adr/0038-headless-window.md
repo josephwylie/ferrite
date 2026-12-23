@@ -40,8 +40,10 @@ window.
   because `visual-reference` also turns off the window's `gh` reads, its
   free-disk check and its chimes, and a headless window must behave as
   the production one does.
+- **A question is drawn.** The window has no system dialog to ask with, so
+  gpui's own card asks in it, and a click answers it.
 - **Driven through the API.** `window.key`, `window.type`, `window.click`,
-  `window.find` and `window.shot` are API operations like the others.
+  `window.scroll`, `window.find` and `window.shot` are API operations like the others.
   Their parameters are `ferrite_core::drive`'s action types, so the CLI
   reads them from the schema. The Server hands each one to the one
   attached window whose hello declared the `driven` capability, as a

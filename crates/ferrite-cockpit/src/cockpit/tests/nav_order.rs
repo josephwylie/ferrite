@@ -23,7 +23,7 @@ fn turn_ended() -> SessionEvent {
     }
 }
 
-fn streaming() -> SessionEvent {
+pub(super) fn streaming() -> SessionEvent {
     SessionEvent::TextDelta {
         text: "working".into(),
     }

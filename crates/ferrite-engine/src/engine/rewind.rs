@@ -361,7 +361,7 @@ impl Engine {
         state.invalidate_suggestion();
         let text = pending.text.unwrap_or_default();
         if pending.edit {
-            state.native_queue.recovered.push((text.clone(), false));
+            state.native_queue.give_back(text.clone(), false);
         }
         let restored = files
             .map(|files| format!(" · {} restored", files_restored(&files)))
@@ -398,7 +398,11 @@ impl Engine {
             unreachable!("a fork's answer");
         };
         let before = request.before.clone();
-        let read = self.fork_apart(source, before, native);
+        // It has no Session of its own to ask yet: what this Thread's agent
+        // said, the permission mode among it, is the fork's until its own
+        // says otherwise.
+        let said = state.announced.hand_on();
+        let read = self.fork_apart(source, before, native, said);
         let state = self.threads.get_mut(&thread).expect("checked by caller");
         let pending = state.rewinding.as_mut().expect("checked by caller");
         pending.stage = Stage::Forking(read);
@@ -422,7 +426,7 @@ impl Engine {
             unreachable!("a fork's answer");
         };
         if let (Some(draft), Some(state)) = (draft, self.threads.get_mut(&fork)) {
-            state.native_queue.recovered.push((draft, false));
+            state.native_queue.give_back(draft, false);
         }
         self.ask_focus(fork, Some(thread));
     }
@@ -468,7 +472,7 @@ fn refusal(state: &Thread) -> Option<&'static str> {
     if state.busy() || state.activity.view().main_operator_turn() {
         return Some("a turn is running; stop it first");
     }
-    if state.native_queue.pending() || !state.awaiting.prompts.is_empty() {
+    if state.native_queue.pending() || !state.native_queue.awaiting().is_empty() {
         return Some("prompts are queued; send or take them back first");
     }
     if !state.activity.view().decisions().is_empty() {

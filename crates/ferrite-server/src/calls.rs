@@ -500,6 +500,10 @@ impl Server {
                 self.drive(caller_id, id, Action::Drag(drag));
                 return None;
             }
+            Method::WindowScroll(scroll) => {
+                self.drive(caller_id, id, Action::Scroll(scroll));
+                return None;
+            }
             Method::WindowText(find) => {
                 self.drive(caller_id, id, Action::Read(find));
                 return None;

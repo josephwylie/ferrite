@@ -239,7 +239,8 @@ Thread's header remains the durable truth about that Thread.
 
 **Sheet**
 A dialog that covers the whole window over a dimmed veil: Settings, the
-Project card, New task, and a Task's Rework or Direct this task. One is up at a time.
+Project card, New task, a Task's Rework or Direct this task, and
+drawing on a draft's image. One is up at a time.
 _Avoid_: modal.
 
 **Popup**
@@ -267,10 +268,18 @@ A message sent while a turn runs that joins that turn: the agent reads it
 at its next tool round. It stands in the chat at once with a steer mark,
 `Not read yet` under it until the agent takes it, and can be edited or
 removed until then (Codex's cannot: its app-server has no way to take one
-back). Its opposite is a queued message, which waits in the strip over the
-Composer and opens the next turn. Settings picks which one Enter sends;
-Cmd+Enter (Ctrl+Enter) sends the other. Grok takes nothing mid-turn, so
+back). One its Session ended without reading (it died, its Server did, or
+the Thread was parked) goes back to the Composer once, as a queued one does.
+Its opposite is a queued message, which waits in the strip over the Composer
+and opens the next turn. Settings picks which one Enter sends;
+Cmd+Enter (Ctrl+Enter) sends the other. (At rest that key sends and goes on
+to the next open Thread that can take a reply, or from a Draft to a fresh
+one. Nothing it goes on to is sent or answered by a held key, or by a press in
+the first half second, except words typed there since.) Grok takes nothing mid-turn, so
 there both queue.
+A message whose files are still uploading to its Machine stands in the
+chat the same way, `Uploading` under it, and its turn starts once they are
+in; what is sent after it waits behind it.
 
 **Decision**
 A live request that only the operator can answer: tool permission, plan
@@ -316,6 +325,11 @@ _Avoid_: agent-private browser.
 **Browser annotation**
 Feedback attached to a selected page element or a marked region of a page,
 using comments, drawings, or both.
+
+**Marked image**
+A draft's image that was drawn on. The draft sends a copy with the marks in
+its pixels; the image it was stays with the draft until the send.
+_Avoid_: annotated image (a Browser annotation is of a page).
 
 **Review**
 A diff of a Thread's changes beside its Pane, the one thing that stands
@@ -411,7 +425,8 @@ until that first prompt: picking another moves it to its Project's
 counterpart there, made by a copy when there is none (ADR 0048). The Draft
 waits on that copy, with no Send, and moves there once it is in; a copy
 that stopped short keeps it waiting until it is resumed or the operator
-picks where the Draft runs.
+picks where the Draft runs. The new thread key walks the Drafts that stand,
+one that failed to start among them with its words and why.
 
 **Current Thread**
 The Thread the operator is in: the focused one, else the open Thread focus

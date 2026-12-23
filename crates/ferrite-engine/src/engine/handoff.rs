@@ -663,7 +663,7 @@ impl Engine {
             resume_lost: thread.resume_lost,
             history_errors: thread.history_errors.clone(),
             wake_waiting: thread.wake_waiting,
-            awaiting: thread.awaiting.prompts.clone(),
+            awaiting: thread.native_queue.awaiting().clone(),
             woken: thread.woken,
             settled_at: thread.settled_at,
             scheduled_work: thread.scheduled_work,
@@ -829,7 +829,7 @@ impl Engine {
         let start = Start {
             generation,
             activity,
-            native_queue: live.native_queue,
+            native_queue: live.native_queue.with_awaiting(live.awaiting),
             announced: announced::Announced::open(&self.store, id),
         };
         let writer = revival.take_writer();
@@ -841,7 +841,6 @@ impl Engine {
         state.resume_lost = live.resume_lost;
         state.history_errors = live.history_errors;
         state.wake_waiting = live.wake_waiting;
-        state.awaiting.prompts = live.awaiting;
         state.woken = live.woken;
         state.settled_at = live.settled_at;
         state.scheduled_work = live.scheduled_work;

@@ -1,9 +1,10 @@
 //! Glass: a surface that lets what is behind it through, blurred. The
 //! prototype's `backdrop-filter: blur()` under a tint and a `LINE_2` ring,
 //! lifted where the surface floats. The blur follows the surface's own
-//! corners and fades with it. A renderer that cannot blur (DirectX, wgpu)
-//! draws nothing for it, so there the surface is its tint and ring alone,
-//! with no change at the call site.
+//! corners and fades with it. Only Metal's renderer blurs (`BLURS`);
+//! DirectX and wgpu draw nothing for it, and a tint alone lets the words
+//! behind it read through its own. So there the glass that floats over text
+//! covers it instead, with no change at the call site.
 
 use gpui::{
     div, point, px, AnyElement, App, Bounds, BoxShadow, Corners, Div, Element, ElementId,
@@ -30,9 +31,19 @@ pub enum Glass {
     Enter,
 }
 
+/// Whether this platform's renderer blurs (`Window::paint_backdrop_blur`).
+const BLURS: bool = cfg!(target_os = "macos");
+
 impl Glass {
     pub fn fill(self) -> theme::Paint {
+        self.fill_over(BLURS)
+    }
+
+    /// Its tint over a blur; with none, a float over text is opaque, and
+    /// the Composer and Enter, over art alone, keep their tint.
+    fn fill_over(self, blurs: bool) -> theme::Paint {
         match self {
+            Glass::Pill | Glass::Menu if !blurs => theme::Paint::solid(theme::FLOAT),
             Glass::Composer => theme::FLOAT_GLASS,
             Glass::Pill => theme::FLOAT_PILL,
             Glass::Menu => theme::FLOAT_MENU,
@@ -264,10 +275,22 @@ mod tests {
             (Glass::Menu, theme::mix(theme::FLOAT, 0.88), 14.),
             (Glass::Enter, theme::mix(theme::INK, 0.06), 6.),
         ] {
+            assert_eq!(kind.fill_over(true), fill, "{kind:?}");
             let mut surface = glass(kind);
-            assert_eq!(surface.style().background, Some(Fill::from(fill)), "{kind:?}");
+            assert_eq!(surface.style().background, Some(Fill::from(kind.fill())), "{kind:?}");
             assert_eq!(surface.blur, blur, "{kind:?}");
         }
+    }
+
+    /// Where nothing blurs, what floats over text hides it; the Composer
+    /// still shows a draft's art.
+    #[test]
+    fn glass_over_text_covers_it_where_nothing_blurs() {
+        for kind in [Glass::Pill, Glass::Menu] {
+            assert_eq!(kind.fill_over(false), theme::Paint::solid(theme::FLOAT), "{kind:?}");
+        }
+        assert_eq!(Glass::Composer.fill_over(false), theme::FLOAT_GLASS);
+        assert_eq!(Glass::Enter.fill_over(false), theme::GLASS);
     }
 
     /// `var(--lift),0 0 0 1px var(--line-2)`: the floats cast the lift's

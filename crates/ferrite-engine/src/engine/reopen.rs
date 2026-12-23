@@ -155,8 +155,12 @@ impl Reopen {
                 kept.display()
             ));
         }
-        if let Some(notice) = start.native_queue.disconnect(provider == Provider::Codex) {
-            start.say(notice);
+        let unheard = start.native_queue.disconnect(provider == Provider::Codex, |ids| {
+            crate::providers::prompts_read(provider, resume.as_deref(), ids)
+        });
+        for text in unheard {
+            revival.writer().record_prompt(&text);
+            start.activity.apply(ActivityInput::Replay(Input::Prompt(text)));
         }
         start.activity.apply(ActivityInput::Connect {
             generation: start.generation,
@@ -229,6 +233,7 @@ impl Engine {
 
     /// `settle_openings`, waiting for every read.
     pub(super) fn await_openings(&mut self) {
+        ferrite_core::disk::pump::waits();
         for (_, opening) in std::mem::take(&mut self.openings) {
             let read = opening.read.recv().unwrap_or_else(|_| Err(stopped()));
             self.open_read(opening, read);
@@ -257,12 +262,14 @@ impl Engine {
         source: LogAt,
         prompt: Option<String>,
         native: Option<ResumePoint>,
+        said: impl FnOnce(&Store, ThreadId) + Send + 'static,
     ) -> Reading {
         let store = self.store.clone();
         let boot = self.boot;
         let registry = (*self.registry).clone();
         read_apart(move || {
             let thread = store.fork(source, prompt.as_deref(), native.as_ref())?;
+            said(&store, thread);
             let writer = store.take(thread)?;
             Reopen { thread, writer, launch: None, store, boot, registry }.read()
         })

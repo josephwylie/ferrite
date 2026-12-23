@@ -161,6 +161,7 @@ $FV text composer-block      # the lines of text it shows: {"lines":[…]}
 $FV focus                    # what holds the keyboard: {contexts,selector,label}
 $FV resize 700 900           # answers the size the window now has
 $FV drag --from-selector panel-edge --to-x 1000 --to-y 400   # left button, moved in steps
+$FV scroll 6 --up --selector terminal   # the wheel, in lines; down without --up
 $FV shot <name>              # PNG into the evidence dir (macOS)
 ```
 
@@ -192,11 +193,14 @@ A window command unanswered in 30 s (`FV_TIMEOUT=<seconds>`) exits 1, naming it 
   so at most one `view-thread-*` answers (none on a draft or the empty board). `focused`
   in `thread get` is not this: it means the operator is looking, needs the window to
   have the system's focus, and is `false` in every headless run.
+- A question the app asks in a system dialog (Quit, closing a busy terminal) is drawn in
+  the headless window, a white card: `shot` shows it and a click by point answers it.
 - **Shots are 2880x1800 at scale 2.** Divide pixel positions by 2 for `--x/--y`.
 - `key` presses each key and lets it go, as a keyboard does, so `enter` or `space` on
   a focused control (a Panel tab, `+`, a pull request's segment) clicks it from the
   release. It reports `unhandled` keys nothing took, the press or the release: the
-  focus is not where you think.
+  focus is not where you think. `held:cmd-enter` is that key repeating while it is
+  held down.
   The keymap is the platform's: on Linux `ctrl` stands where macOS has `cmd`
   (`ctrl-,` opens Settings; `cmd-,` comes back unhandled).
 - `resize` never goes under the app window's least size; the answer says the size it
@@ -233,7 +237,7 @@ Dropping files from another app has no helper in either mode; report it as unver
 
 - `key`, `type` and `click --x --y` post events to the window's pid
   (`scripts/fv_input.py`, logged to `input.log`). `find`, `text`, `focus`, `resize`,
-  `drag` and `--selector` are headless only.
+  `drag`, `scroll` and `--selector` are headless only.
 - It needs Accessibility for the app that runs `fv` (Ferrite itself for a Ferrite
   agent). Releases are unsigned, so an update can leave the switch on but stale. The fix
   is `tccutil reset Accessibility <bundle id>` (the `CFBundleIdentifier` in Ferrite.app's

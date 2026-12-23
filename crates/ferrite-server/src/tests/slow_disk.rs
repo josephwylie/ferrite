@@ -45,12 +45,13 @@ struct Row {
     act: fn(Stage),
 }
 
+/// The syncs left are `queue.json`'s (`pump::Excuse::Queue`).
 const ROWS: &[Row] = &[
     Row { action: "words stream", syncs: 0, act: words },
     Row { action: "an agent asks, right after a turn ended", syncs: 0, act: ask_behind_a_sync },
     Row { action: "a prompt, the agent idle", syncs: 0, act: idle_prompt },
     Row { action: "a prompt steers the running turn", syncs: 3, act: steer },
-    Row { action: "a prompt waits for the turn's end", syncs: 2, act: queued },
+    Row { action: "a prompt waits for the turn's end", syncs: 3, act: queued },
     Row { action: "first send, known Project", syncs: 0, act: first_send },
     Row { action: "first send, new Project", syncs: 0, act: first_send_elsewhere },
     Row { action: "a parked Thread opens", syncs: 0, act: revive },
@@ -62,7 +63,7 @@ const ROWS: &[Row] = &[
     Row { action: "a Project is renamed", syncs: 0, act: rename_project },
     Row { action: "this machine's defaults change", syncs: 0, act: defaults },
     Row { action: "the active account changes", syncs: 0, act: account },
-    Row { action: "a Factory Task starts", syncs: 0, act: task },
+    Row { action: "a Factory Task starts", syncs: 2, act: task },
     Row { action: "a window attaches and watches", syncs: 0, act: attaches },
     Row { action: "a past session is imported", syncs: 0, act: import },
     Row { action: "a keyed start, right after a park", syncs: 0, act: keyed_start },
@@ -98,11 +99,13 @@ fn a_window_waits_for_the_disk_only_where_the_table_says() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// Each on a drive that takes longer than a window may wait.
+/// Each on a drive that takes longer than a window may wait: another window
+/// waits for the syncs the table gives the pump, and for nothing else.
 fn holds_no_window(action: &str) {
     let row = ROWS.iter().find(|row| row.action == action).expect("a row of the table");
-    let waited = measure("disk-real", ANSWERED * 3 / 2, row.act);
-    assert!(waited.worst < ANSWERED, "{waited:?}");
+    let delay = ANSWERED * 3 / 2;
+    let waited = measure("disk-real", delay, row.act);
+    assert!(waited.worst < ANSWERED + delay * row.syncs as u32, "{waited:?}");
 }
 
 #[test]
@@ -116,7 +119,7 @@ fn a_park_and_a_reopen_hold_no_other_window() {
 }
 
 #[test]
-fn a_factory_task_holds_no_other_window() {
+fn a_factory_task_holds_other_windows_for_its_queue_file_alone() {
     holds_no_window("a Factory Task starts");
 }
 

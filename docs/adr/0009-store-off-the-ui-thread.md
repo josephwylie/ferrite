@@ -421,7 +421,7 @@ that is safe.
 
 | Moment | Sync |
 |---|---|
-| Boundaries: turn end, `closed`, `handover`, child terminal facts, amendments, the 5 s interval, and before every mark | Barrier: `fcntl(F_BARRIERFSYNC)` on macOS, `fdatasync` elsewhere on Unix |
+| Boundaries: a sent prompt, a Session's init, turn end, `closed`, `handover`, child terminal facts, amendments, the 5 s interval, and before every mark | Barrier: `fcntl(F_BARRIERFSYNC)` on macOS, `fdatasync` elsewhere on Unix |
 | Park, quit, upgrade, `create` | F_FULLFSYNC |
 | Any log written since its last full sync | F_FULLFSYNC every 30 s |
 
@@ -442,7 +442,12 @@ The durability contract this implies:
 - The log stays consistent in every case, because repair handles the cut.
 
 `queue.json` keeps its synchronous save, with its refusal contract. It uses
-a barrier before its rename. An unreadable `queue.json` now produces a
+a barrier before its rename. It holds every prompt of the operator's that
+no agent has read, wherever it waits: at the provider, for the turn's end,
+for a Session still starting, or for a Composer to take it back. A prompt
+leaves it when an agent reads it or a window takes it. It is the one place
+such a prompt comes back from (`Capability::GivesBack`): the window's own
+copy only gives it its files and quotes back. An unreadable `queue.json` now produces a
 Notice instead of silently starting empty.
 
 ### 5. Migration and rollback

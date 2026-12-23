@@ -37,7 +37,7 @@ use ferrite_core::protocol::{
     ServerMessage, Snapshot, WireError, WirePng,
 };
 use ferrite_core::protocol::{ReviewPullRequest, ReviewPullRequests, WirePrFilter, WirePrList};
-use ferrite_core::pull_request::{parse_pr_json, PullRequest};
+use ferrite_core::pull_request::{parse_pr_json, PrWrite, PullRequest};
 use ferrite_core::roster::{BootstrapResult, Bootstrapped, DraftId};
 use ferrite_core::server::ServerId;
 use ferrite_core::visual::{RenderRequest, Renderer};
@@ -100,6 +100,12 @@ impl Held {
 /// Whether a restart holds `op`: what the operator says to an agent.
 fn kept(op: &Op) -> bool {
     matches!(op, Op::Send { .. } | Op::Queue { .. } | Op::Answer { .. })
+}
+
+/// Whether the reply to `op` carries the operator's own words, which leave
+/// the Server with it: given up as late, they would be lost.
+fn hands_back(op: &Op) -> bool {
+    matches!(op, Op::TakeRecovered { .. } | Op::Unqueue { .. })
 }
 
 /// Whether a Server takes `op` a second time as the first: an answer
@@ -269,6 +275,8 @@ struct Attachment {
     starts_pinned: bool,
     /// The Server keeps Endpoints in its set (`Capability::Endpoints`).
     holds_endpoints: bool,
+    /// It welcomed this connection with `Capability::GivesBack`.
+    gives_back: bool,
 }
 
 pub(crate) struct Remote {
@@ -902,6 +910,7 @@ impl Remote {
             prompt_ids: capabilities.contains(&Capability::PromptIds),
             starts_pinned: capabilities.contains(&Capability::BootstrapAccount),
             holds_endpoints: capabilities.contains(&Capability::Endpoints),
+            gives_back: capabilities.contains(&Capability::GivesBack),
         });
         self.backoff = RETRY_FIRST;
         self.attention = None;
@@ -1383,6 +1392,15 @@ impl Link for Remote {
             .is_some_and(|attachment| attachment.holds_endpoints)
     }
 
+    /// Whether the Server attached now gives back what no agent read
+    /// (`Capability::GivesBack`); true while detached, for the next one to
+    /// say.
+    fn gives_back(&self) -> bool {
+        self.attachment
+            .as_ref()
+            .is_none_or(|attachment| attachment.gives_back)
+    }
+
     /// One act: sent, and its reply waited for. What the Server said
     /// before the reply waits in the inbox for the next `poll`.
     fn execute(&mut self, op: Op) -> Result<Option<Done>, WireError> {
@@ -1433,7 +1451,8 @@ impl Link for Remote {
 
     /// An ask whose answer is all of the Server's reply, a refusal's code
     /// included (ADR 0041): sent now, and answered as it comes or, without
-    /// a reply in `REPLY_WAIT`, that the Server did not answer in time. It
+    /// a reply in `REPLY_WAIT`, that the Server did not answer in time,
+    /// unless the reply `hands_back` the operator's words. It
     /// never waits: a send that cannot go is answered at once.
     /// A prompt, a queued prompt or a Decision's answer made while the
     /// Server is away for a restart is held instead, looking sent, and goes
@@ -1457,13 +1476,14 @@ impl Link for Remote {
                 return;
             }
         }
+        let by = (!hands_back(&op)).then(|| ferrite_core::clock::instant() + REPLY_WAIT);
         match self.send_command(op) {
             Ok(id) => {
                 self.answers.insert(
                     id,
                     Waiting {
                         answer,
-                        by: Some(ferrite_core::clock::instant() + REPLY_WAIT),
+                        by,
                         act: None,
                     },
                 );
@@ -1787,10 +1807,12 @@ impl Link for Remote {
         &mut self,
         path: &Path,
         number: Option<u64>,
+        url: Option<&str>,
     ) -> io::Result<Receiver<io::Result<ReviewPullRequest>>> {
         let op = Op::ReviewPullRequest {
             path: path.to_path_buf(),
             number,
+            url: url.map(Into::into),
         };
         self.ask(op, |done| match done {
             Done::ReviewPullRequest {
@@ -1805,6 +1827,20 @@ impl Link for Remote {
             }),
             _ => None,
         })
+    }
+
+    fn write_pull_request(
+        &mut self,
+        path: &Path,
+        url: &str,
+        write: PrWrite,
+    ) -> io::Result<Receiver<io::Result<()>>> {
+        let op = Op::WritePullRequest {
+            path: path.to_path_buf(),
+            url: url.into(),
+            write,
+        };
+        self.ask(op, |done| matches!(done, Done::Changed { .. }).then_some(()))
     }
 
     fn list_pull_requests(

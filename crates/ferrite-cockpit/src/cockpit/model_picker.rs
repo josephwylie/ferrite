@@ -1599,7 +1599,7 @@ impl CockpitView {
     /// or with something over the board; a running turn holds it, and a
     /// toast says so.
     pub(super) fn step_effort(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sheet_up(cx) || self.sheet_float_open() || self.destination_shown() {
+        if self.thread_covered(cx) {
             return;
         }
         let index = self.focused(cx);

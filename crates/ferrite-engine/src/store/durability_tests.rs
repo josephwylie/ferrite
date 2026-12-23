@@ -208,10 +208,33 @@ fn a_boundary_orders_the_log_without_a_full_sync() {
     let store = Store::open(scratch("sync-boundary")).unwrap();
     let (_, mut writer) = store.create(Provider::Claude, None, main()).unwrap();
     let (barriers, full) = store.syncs();
-    writer.record_prompt("go");
     writer.record_event(&turn_end(), None);
     store.settle_all();
     assert_eq!(store.syncs(), (barriers + 1, full));
+}
+
+/// What the operator sent, and the Session it went to, are in the log at
+/// once: the agent may say nothing more for an hour, and the Server die.
+#[test]
+fn a_sent_prompt_waits_for_no_later_record() {
+    let dir = scratch("prompt-at-once");
+    let store = Store::open(&dir).unwrap();
+    let (id, mut writer) = store.create(Provider::Claude, None, main()).unwrap();
+    let log = || {
+        while store.saving() {
+            std::thread::yield_now();
+        }
+        fs::read_to_string(dir.join(id.to_string()).join("log.jsonl")).unwrap()
+    };
+    writer.record_prompt("go");
+    writer.record_prompt_observation("7:31 pm", Some("sent-1"));
+    assert!(log().contains(r#""go""#) && log().contains("sent-1"), "{}", log());
+    let init = SessionEvent::Init { session_id: "sess-1".into(), model: "haiku".into() };
+    writer.record_event(&init, None);
+    assert!(log().contains("sess-1"), "{}", log());
+    let delta = SessionEvent::TextDelta { text: "said".into() };
+    writer.record_event(&delta, None);
+    assert!(!log().contains("said"), "what streams is still batched");
 }
 
 /// Barriers bound what a crash costs; the interval bounds what a power cut
@@ -656,8 +679,9 @@ fn flushing_the_store_writes_every_log_past_one_that_fails() {
     assert!(amend(&mut closed, |facts| facts.title = Some("stuck".into())).is_err());
     store.faults().fail_commit.store(false, Ordering::SeqCst);
     store.faults().fail_rollback.store(false, Ordering::SeqCst);
-    closed.record_prompt("never written");
-    open.record_prompt("buffered");
+    let said = |text: &str| SessionEvent::TextDelta { text: text.into() };
+    closed.record_event(&said("never written"), None);
+    open.record_event(&said("buffered"), None);
 
     assert!(store.flush().is_err(), "the closed log's failure");
     let log = dir.join(id.to_string()).join("log.jsonl");
@@ -920,10 +944,11 @@ fn a_boundary_never_waits_for_its_sync() {
     let dir = scratch("worker-boundary");
     let store = Store::open(&dir).unwrap();
     let (id, mut writer) = store.create(Provider::Claude, None, main()).unwrap();
+    writer.record_prompt("go");
+    store.settle_all();
     *worker::lock(&store.faults().sync_delay) = std::time::Duration::from_millis(400);
     let (barriers, _) = store.syncs();
     let started = std::time::Instant::now();
-    writer.record_prompt("go");
     writer.record_event(&turn_end(), None);
     assert!(started.elapsed() < std::time::Duration::from_millis(150));
     assert_eq!(

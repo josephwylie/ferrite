@@ -13,6 +13,7 @@ and a press on the veil each close it, and opening another replaces it.
 - `sheet-direct` Rework and Direct this task keep their own text and choices per Task.
 - `sheet-one-at-a-time` opening one sheet over another leaves exactly one drawn.
 - `sheet-escape` Escape closes the sheet and never stops a running turn.
+- `sheet-keyboard` the sheet has the keyboard, walks it round, and gives it back.
 
 ## How to get to it (user POV)
 
@@ -58,6 +59,15 @@ Preconditions:
   shoot at once, and `fv find` both cards: only the new one is drawn.
 - **Escape keeps the turn.** Start a turn that runs 40 s or more, open a sheet, `escape`
   once: the sheet is gone and `fv cli -- thread get <id>` still says `working`.
+
+- **Keyboard.** Put it in the Panel's terminal (`ctrl-j`) or a question's own answer, then
+  open Settings: `fv focus` is `settings-card`, and typing and `enter` change nothing
+  behind it. `tab` and `shift-tab` go round its controls, `shift-tab` first to the last.
+  One `escape` closes it, and `fv focus` is where it was. Usage (`ctrl-shift-u`), Pull
+  requests and the palette do the same. So does one opened from another: `ctrl-k`,
+  "Settings", `enter`, `escape` is back in the terminal. A rename in the sidebar (`cmd-shift-e`,
+  `f2`) ends as any of them opens (`fv find rename-field`: `nothing drawn`), and the list
+  has the keyboard back after.
 
 ## Gotchas
 

@@ -42,7 +42,7 @@ percent-encoding = "2"
 # Visuals: a rendered frame becomes a gpui RenderImage (which holds
 # image::Frames), and the agent's screenshot is a PNG. Already in the tree
 # via gpui.
-image = { version = "0.25.1", default-features = false, features = ["png"] }
+image = { version = "0.25.1", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 # The visual engine's wake -> cx.notify bridge (a channel a foreground task
 # drains). Already in the tree via gpui.
 futures = "0.3"

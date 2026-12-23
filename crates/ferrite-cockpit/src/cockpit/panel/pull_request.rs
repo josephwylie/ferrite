@@ -81,11 +81,24 @@ impl CockpitView {
         else {
             return;
         };
+        let url = self.pr_url(target, cx);
         let answer = self.cockpit.update(cx, |cockpit, _| {
-            cockpit.review_pull_request(target.source.machine(), &path, Some(target.number))
+            cockpit.review_pull_request(target.source.machine(), &path, Some(target.number), url.as_deref())
         });
         self.pull_request
             .update(cx, |reader, cx| reader.wait(target, request, answer, cx));
+    }
+
+    /// `target`'s own address: as its Thread's branch has it, else as it was
+    /// last read. A fork's clone has two repositories with a #48.
+    fn pr_url(&self, target: PrTarget, cx: &gpui::App) -> Option<String> {
+        let branch = match target.source {
+            PrSource::Thread(thread) => self.facts.pr(thread).filter(|pr| pr.number == target.number),
+            PrSource::Project(_) => None,
+        };
+        branch
+            .and_then(|pr| pr.url.clone())
+            .or_else(|| Some(self.pull_request.read(cx).snapshot(target)?.url.clone()))
     }
 
     /// Whether an answer for `target` is still wanted: a Thread's tab
@@ -223,12 +236,16 @@ impl CockpitView {
         Some(PrInputs {
             shown,
             reading,
+            merge: self.doors().door(MenuTarget::PrMerge(shown.target)),
             more: self.doors().door(MenuTarget::PrMore(shown.target)),
             stops: self.panel.focus.handles(|control| match control {
                 PanelControl::PrNumber => Some(PrStop::Number),
                 PanelControl::PrPrimary => Some(PrStop::Primary),
                 PanelControl::PrMore => Some(PrStop::More),
+                PanelControl::PrRetry => Some(PrStop::Retry),
+                PanelControl::PrDismiss => Some(PrStop::Dismiss),
                 PanelControl::PrView(tab) => Some(PrStop::View(*tab)),
+                PanelControl::PrReadAgain => Some(PrStop::ReadAgain),
                 _ => None,
             }),
         })
@@ -249,7 +266,10 @@ impl CockpitView {
                 PrStop::Number => PanelControl::PrNumber,
                 PrStop::Primary => PanelControl::PrPrimary,
                 PrStop::More => PanelControl::PrMore,
+                PrStop::Retry => PanelControl::PrRetry,
+                PrStop::Dismiss => PanelControl::PrDismiss,
                 PrStop::View(tab) => PanelControl::PrView(tab),
+                PrStop::ReadAgain => PanelControl::PrReadAgain,
             };
             self.panel.focus.register(control, semantics, cx);
         }
@@ -262,7 +282,14 @@ impl CockpitView {
         cx: &mut Context<Self>,
     ) {
         match *event {
-            PrEvent::Read(target) => self.read_pr_snapshot(target, true, cx),
+            PrEvent::Read(target) => {
+                self.read_pr_snapshot(target, true, cx);
+                // What failed the tab's read failed the branch's too, which
+                // says whether the PR can be merged from here.
+                if let PrSource::Thread(thread) = target.source {
+                    self.ask_branch_pr(thread, true, cx);
+                }
+            }
             PrEvent::SelectTab(target, tab) => {
                 if tab == PrTab::Code {
                     self.ensure_diff(ferrite_tools::changes::Diff::PullRequest(target), cx);
@@ -278,9 +305,16 @@ impl CockpitView {
             }
             PrEvent::EnsureCode(target) => self.ensure_diff(ferrite_tools::changes::Diff::PullRequest(target), cx),
             PrEvent::Run(target, action) => self.run_pr_action(target, action, cx),
+            PrEvent::Written(target) => self.pr_written(target, cx),
+            PrEvent::Merge(target) => self.toggle_door(pr_merge_door(target), cx),
             PrEvent::More(target) => self.toggle_door(pr_more_door(target), cx),
         }
     }
+}
+
+/// The PR header's Merge menu, hung from its right edge.
+pub(super) fn pr_merge_door(target: PrTarget) -> Door {
+    Door::new(MenuTarget::PrMerge(target), Edge::Right)
 }
 
 /// The PR header's `⋯` menu, hung from its right edge.

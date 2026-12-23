@@ -27,7 +27,7 @@ const CONTROLS: [ControlKind; 10] = [
     ControlKind::RewindFiles,
 ];
 
-#[derive(Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 struct Said {
     commands: Vec<SessionCommand>,
@@ -141,6 +141,13 @@ impl Announced {
             self.said = Said::default();
             self.save();
         }
+    }
+
+    /// Has the Thread that goes on from this one say the same, once it is
+    /// there.
+    pub fn hand_on(&self) -> impl FnOnce(&Store, ThreadId) + Send + 'static {
+        let said = self.said.clone();
+        move |store, thread| Self { said, ..Self::new(store, thread) }.save()
     }
 
     fn save(&self) {

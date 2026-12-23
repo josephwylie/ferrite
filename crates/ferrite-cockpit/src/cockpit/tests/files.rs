@@ -39,7 +39,7 @@ fn the_door_opens_files_with_its_empty_word_and_the_tree(cx: &mut TestAppContext
     view.update(cx, |view, cx| view.run_opener(thread, Opener::Files, cx));
     tick(cx);
     assert!(cx.debug_bounds("files-empty").is_some(), "Open files appear here");
-    assert!(cx.debug_bounds("files-filter").is_none(), "no filter until Go to file");
+    assert!(cx.debug_bounds("files-filter").is_some(), "its filter over it");
     // Folders first: `src`, then README.md.
     assert!(cx.debug_bounds("files-row-0").is_some());
     assert!(cx.debug_bounds("files-row-1").is_some());
@@ -76,12 +76,12 @@ fn a_question_mark_searches_in_files_and_a_match_opens_at_its_line(cx: &mut Test
 }
 
 #[gpui::test]
-fn an_image_from_the_tree_opens_the_lightbox_and_a_pdf_names_its_kind(cx: &mut TestAppContext) {
+fn an_image_from_the_tree_opens_the_lightbox_and_an_archive_names_its_kind(cx: &mut TestAppContext) {
     let (view, thread, checkout, cx) = files_window("files-media", cx);
     image::RgbaImage::from_pixel(8, 8, image::Rgba([90, 140, 200, 255]))
         .save(checkout.join("a.png"))
         .unwrap();
-    std::fs::write(checkout.join("b.pdf"), [0x25, 0x50, 0x44, 0x46, 0xff, 0xfe, 0x00]).unwrap();
+    std::fs::write(checkout.join("b.zip"), [0x50, 0x4b, 0x03, 0x04, 0xff, 0xfe, 0x00]).unwrap();
     view.update(cx, |view, cx| view.run_opener(thread, Opener::Files, cx));
     tick(cx);
     let row = |name: &str, view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext| {
@@ -103,17 +103,17 @@ fn an_image_from_the_tree_opens_the_lightbox_and_a_pdf_names_its_kind(cx: &mut T
     });
     tick(cx);
     assert!(view.read_with(cx, |view, cx| view.panes[0].read(cx).preview.lightbox().is_none()), "closed");
-    let at = row("b.pdf", &view, cx);
+    let at = row("b.zip", &view, cx);
     cx.simulate_click(at, gpui::Modifiers::none());
     tick(cx);
     cx.simulate_click(at, gpui::Modifiers::none());
     tick(cx);
-    assert_eq!(tab_names(&view, thread, cx).len(), 1, "the pdf has a tab");
+    assert_eq!(tab_names(&view, thread, cx).len(), 1, "the archive has a tab");
     assert!(cx.debug_bounds("files-unshown").is_some());
     assert!(cx.debug_bounds("files-open-original").is_some(), "its own app is offered");
     assert_eq!(
         view.read_with(cx, |view, cx| view.tools.files.read(cx).unshown_note(thread)).as_deref(),
-        Some("PDF document")
+        Some("Archive")
     );
 }
 
@@ -451,14 +451,15 @@ fn a_changed_files_tab_offers_show_changes(cx: &mut TestAppContext) {
         let out = std::process::Command::new("git").args(args).current_dir(&checkout).output().unwrap();
         assert!(out.status.success(), "git {args:?}: {out:?}");
     }
-    std::fs::write(checkout.join("fresh.rs"), "new\n").unwrap();
+    let fresh = checkout.join("src").join("fresh.rs");
+    std::fs::write(&fresh, "new\n").unwrap();
     view.update(cx, |view, cx| view.run_opener(thread, Opener::Changes, cx));
     until(cx, |cx| {
         view.read_with(cx, |view, cx| view.tools.changes.read(cx).files_read(Diff::Changes(thread)).is_some())
     });
     open(&view, thread, &checkout.join("src/lib.rs"), true, cx);
     assert!(cx.debug_bounds("files-show-changes").is_none(), "unchanged");
-    open(&view, thread, &checkout.join("fresh.rs"), true, cx);
+    open(&view, thread, &fresh, true, cx);
     let link = cx.debug_bounds("files-show-changes").expect("a changed file");
     view.update(cx, |view, cx| view.close_surface(thread, &SurfaceId::Changes, cx));
     tick(cx);
@@ -967,6 +968,41 @@ fn go_to_file_and_the_files_menu_reach_the_tree(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("files-tree-column").is_none(), "its row hides the tree");
 }
 
+/// What is cited in a file waits in the Thread's Composer as a quote that
+/// names the file and its lines.
+#[gpui::test]
+fn a_cited_selection_waits_in_the_composer(cx: &mut TestAppContext) {
+    let (view, thread, _file, editor, cx) = open_editor("files-cite", cx);
+    let at = cx.debug_bounds("editor").expect("the editor").center();
+    cx.simulate_click(at, gpui::Modifiers::none());
+    tick(cx);
+    super::panel_focus::press("cmd-a", cx);
+    super::panel_focus::press("cmd-shift-l", cx);
+    tick(cx);
+    let text = editor.read_with(cx, |editor, _| editor.text().trim_end().to_string());
+    let replies = view.read_with(cx, |view, cx| {
+        let pane = view.pane_for(thread).unwrap();
+        view.panes[pane].composer(cx).read(cx).replies().to_vec()
+    });
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0].quote, format!("src/lib.rs:1\n{text}"));
+}
+
+/// The tree's width comes back with the window, for every Thread.
+#[gpui::test]
+fn the_trees_width_is_kept_in_files_json(cx: &mut TestAppContext) {
+    let (view, thread, _checkout, cx) = files_window("files-tree-w", cx);
+    view.update(cx, |view, cx| view.run_opener(thread, Opener::Files, cx));
+    view.update(cx, |view, cx| {
+        view.tools.files.update(cx, |files, cx| files.set_tree_w(260., cx));
+        view.sync_working_sets(cx);
+    });
+    let dir = std::env::temp_dir().join(format!("ferrite-files-tree-w-{}", std::process::id()));
+    view.read_with(cx, |view, _| view.panel.working_sets.save(&dir)).unwrap();
+    let again = crate::cockpit::tools::WorkingSets::load(&dir);
+    assert_eq!(again.tree_w(), Some(260.));
+}
+
 /// A deleted Thread's edit still reaches the disk, as auto save promised,
 /// and its Files go once it has.
 #[gpui::test]
@@ -990,4 +1026,32 @@ fn a_deleted_threads_refused_edit_is_still_named_when_leaving(cx: &mut TestAppCo
     press_nav_verb(&view, thread, MenuVerb::Delete, cx);
     pause_and_settle(cx);
     assert_eq!(view.read_with(cx, |view, cx| view.tools.files.read(cx).unsaved_at_leaving(view.cockpit.read(cx).first_machine(), cx)), Some(1));
+}
+
+/// A rendered paragraph wraps in the Panel: a long one is taller than it.
+#[gpui::test]
+fn a_rendered_paragraph_wraps_in_the_panel(cx: &mut TestAppContext) {
+    let (view, thread, checkout, cx) = files_window("files-prose-wrap", cx);
+    let file = checkout.join("NOTES.md");
+    std::fs::write(&file, "word ".repeat(3000)).unwrap();
+    open(&view, thread, &file, true, cx);
+    let scrolls = view.read_with(cx, |view, cx| view.tools.files.read(cx).prose_scrolls(thread));
+    assert!(scrolls.is_some_and(|by| by > px(0.)), "{scrolls:?}");
+}
+
+/// Word wrap takes a long line to the next row inside the Panel, whose own
+/// text does not wrap, and the head row's button turns it off.
+#[gpui::test]
+fn a_long_line_wraps_in_the_panel_until_wrap_is_off(cx: &mut TestAppContext) {
+    let (view, thread, checkout, cx) = files_window("files-wrap", cx);
+    let file = checkout.join("src").join("lib.rs");
+    std::fs::write(&file, format!("{}\n", "word ".repeat(200))).unwrap();
+    open(&view, thread, &file, true, cx);
+    let height = |cx: &mut gpui::VisualTestContext| cx.debug_bounds("editor-line-0").unwrap().size.height;
+    let one = px(ferrite_ui::theme::LH_DIFF);
+    assert!(height(cx) > one * 2., "wrapped: {:?}", height(cx));
+    let wrap = cx.debug_bounds("files-wrap").unwrap().center();
+    cx.simulate_click(wrap, gpui::Modifiers::none());
+    tick(cx);
+    assert_eq!(height(cx), one);
 }

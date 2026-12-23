@@ -29,9 +29,10 @@ mod ledger;
 /// How far back the count goes: the page's longest range, and a day for
 /// every computer's own midnight.
 const KEPT: Duration = Duration::from_secs(92 * 24 * 60 * 60);
-/// How long after the files were last looked at they are looked at again:
-/// no longer than a page waits between two asks.
-const FRESH_FOR: Duration = Duration::from_secs(60);
+/// How long after the files were last looked at an ask has them looked at
+/// again: longer than a page waits for what a read found, and short, so
+/// Cost opens on what was just spent. An open page asks once a minute.
+const FRESH_FOR: Duration = Duration::from_secs(10);
 /// How often a long read puts what it has so far on the page.
 const TELL_EVERY: Duration = Duration::from_secs(2);
 const HALF_HOUR: i64 = 30 * 60;
@@ -173,16 +174,33 @@ impl History {
 
     fn read(&self) {
         let counted = self.lock().counted;
-        let read = scan(&self.roots, &self.ledger, SystemTime::now(), counted, |count| self.lock().count = count);
+        let origin = origin(&self.roots);
+        let read = scan(&self.roots, &self.ledger, SystemTime::now(), counted, |count| {
+            self.lock().count = UsageHistory { origin, ..count };
+        });
         let counted = read.unwrap_or_else(|error| {
             ferrite_core::log!("usage history: {error}");
             None
         });
         let mut state = self.lock();
         state.counted = counted;
+        // Told here too: a scan that found no file changed tells nothing.
+        state.count.origin = origin;
         state.count.unread = 0;
         state.reading = false;
     }
+}
+
+/// A key of the folders under `roots`: when each was made, which another
+/// Server that counts them reads too, whatever path it has them at. 0 where
+/// there is none.
+fn origin(roots: &[(Provider, PathBuf)]) -> u64 {
+    let made = |root: &PathBuf| Some(millis(std::fs::metadata(root).ok()?.created().ok()?).to_le_bytes());
+    let made: Vec<_> = roots.iter().filter_map(|(_, root)| made(root)).collect();
+    if made.is_empty() {
+        return 0;
+    }
+    key(&made.iter().map(|made| made.as_slice()).collect::<Vec<_>>())
 }
 
 /// Bring the ledger up to date with the files under `roots` and count what

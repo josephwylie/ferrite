@@ -14,7 +14,7 @@ impl CockpitView {
     /// shows (else the first card).
     pub(super) fn focus_nav(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let shown = self
-            .focused_thread(cx)
+            .board_thread(cx)
             ;
         let nav = self.nav_view.read(cx);
         let start = nav.inputs().and_then(|inputs| {
@@ -84,7 +84,7 @@ impl CockpitView {
             return;
         }
         let at = self
-            .focused_thread(cx)
+            .board_thread(cx)
             .and_then(|shown| order.iter().position(|thread| *thread == shown));
         let next = match at {
             Some(at) => (at as isize + delta).rem_euclid(len),
@@ -93,6 +93,20 @@ impl CockpitView {
         };
         let thread = order[next as usize];
         self.switch_thread(window, cx, |view, _, cx| view.land_on_thread(thread, cx));
+    }
+
+    /// The Thread below the shown one in the sidebar, wrapping, that takes a
+    /// reply: not a snoozed or a working one. A parked one is not in
+    /// `thread_order`.
+    pub(super) fn thread_to_answer_next(&self, cx: &App) -> Option<ThreadKey> {
+        let order = self.thread_order(cx);
+        let shown = self.focused_thread(cx);
+        let after = order.iter().position(|thread| Some(*thread) == shown).map_or(0, |at| at + 1);
+        let cockpit = self.cockpit.read(cx);
+        order[after..].iter().chain(&order[..after]).copied().find(|thread| {
+            Some(*thread) != shown
+                && cockpit.thread(*thread).is_some_and(|open| open.snooze().is_none() && !super::nav_view::works(open))
+        })
     }
 
     /// ⌘1…⌘9: show the sidebar's `ordinal`th Thread (`thread_order`). A
@@ -127,7 +141,7 @@ impl CockpitView {
         };
         // What `switch_thread` reads before the switch, read at the press:
         // the Thread is back only once its Server answers.
-        let shown = self.focused_thread(cx);
+        let shown = self.board_thread(cx);
         let on_stop = self.panel_control_focused(window, cx);
         self.when_answered_in(
             asked,
@@ -142,7 +156,7 @@ impl CockpitView {
                     view.sync_panes(cx);
                 }
                 view.report_failures("reopen", &[outcome]);
-                if on_stop && view.focused_thread(cx) != shown {
+                if on_stop && view.board_thread(cx) != shown {
                     window.blur(cx);
                 }
                 cx.notify();
@@ -164,7 +178,7 @@ impl CockpitView {
             self.close_lightbox(index, cx);
             return;
         }
-        let index = self.focused(cx);
+        let index = self.board_pane(cx);
         if let Some(pane) = self.panes.get(index) {
             if self.preview_shown(index, cx) && pane.read(cx).preview.focused(window, cx) {
                 self.close_preview(index, cx);

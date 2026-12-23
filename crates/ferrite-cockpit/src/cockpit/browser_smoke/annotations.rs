@@ -131,14 +131,14 @@ fn drag(window:&mut Window,cx:&mut App,from:gpui::Point<gpui::Pixels>,to:gpui::P
     }
     window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent{position:to,button:MouseButton::Left,modifiers,click_count:1}),cx);
 }
-fn type_text(window:&mut Window,cx:&mut App,text:&str) {
+pub(super) fn type_text(window:&mut Window,cx:&mut App,text:&str) {
     for character in text.chars() {
         let mut key=gpui::Keystroke::parse(if character==' ' {"space"} else {"a"}).unwrap();
         key.key=character.to_string();key.key_char=Some(character.to_string());
         press(window,cx,key);
     }
 }
-fn press(window:&mut Window,cx:&mut App,key:gpui::Keystroke) {
+pub(super) fn press(window:&mut Window,cx:&mut App,key:gpui::Keystroke) {
     window.dispatch_keystroke(key.clone(),cx);
     // The page counts a key held until its release as operator input.
     window.dispatch_event(PlatformInput::KeyUp(gpui::KeyUpEvent{keystroke:key}),cx);
