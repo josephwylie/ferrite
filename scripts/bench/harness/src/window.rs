@@ -7,8 +7,8 @@ use ferrite_core::protocol::Peer;
 use ferrite_core::provider::Provider;
 use ferrite_core::{MachineKey, SessionEvent, ThreadId};
 use gpui::{
-    AnyWindowHandle, AppContext as _, HeadlessAppContext, KeyUpEvent, Keystroke, Modifiers,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, Styled as _,
+    AnyWindowHandle, AppContext as _, Bounds, HeadlessAppContext, KeyUpEvent, Keystroke, Modifiers,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Styled as _,
 };
 
 use crate::fixture::{Feeds, Scripted};
@@ -246,20 +246,21 @@ impl Window {
         released.elapsed()
     }
 
-    pub fn height(&mut self, selector: &str) -> Option<gpui::Pixels> {
+    pub fn press(&mut self, key: &str) {
+        let key = Keystroke::parse(key).expect("a key");
+        self.key_down(&key);
+        self.key_up(&key);
+    }
+
+    /// Where the last frame drew `selector`.
+    pub fn bounds(&mut self, selector: &str) -> Option<Bounds<Pixels>> {
         self.cx
             .update_window(self.window, |_, window, _| window.debug_bounds(selector))
             .expect("the off-screen window stands")
-            .map(|bounds| bounds.size.height)
     }
 
     pub fn click(&mut self, selector: &str) -> bool {
-        let Some(bounds) = self
-            .cx
-            .update_window(self.window, |_, window, _| window.debug_bounds(selector))
-            .ok()
-            .flatten()
-        else {
+        let Some(bounds) = self.bounds(selector) else {
             return false;
         };
         let at = bounds.center();

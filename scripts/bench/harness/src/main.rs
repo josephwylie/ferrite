@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use scenarios::{Before, Transcript};
+use scenarios::{Agent, Before, Composer, Transcript};
 
 #[derive(Default)]
 pub struct Sample {
@@ -95,12 +95,32 @@ const METRICS: &[Metric] = &[
             Case {
                 name: "long",
                 what: "under one finished reply of 3,000 lines of Markdown",
-                run: || scenarios::typing(fixture::long_reply()),
+                run: || scenarios::typing(fixture::long_reply(), None),
             },
             Case {
                 name: "short",
                 what: "under one finished reply of 30 lines",
-                run: || scenarios::typing(fixture::short_reply()),
+                run: || scenarios::typing(fixture::short_reply(), None),
+            },
+            Case {
+                name: "beside",
+                what: "as long, beside an open side chat that is idle",
+                run: || scenarios::typing_beside(Agent::Idle, Composer::Thread),
+            },
+            Case {
+                name: "inside",
+                what: "as beside, typed in the side chat",
+                run: || scenarios::typing_beside(Agent::Idle, Composer::SideChat),
+            },
+            Case {
+                name: "beside-live",
+                what: "as beside, the side chat's agent streaming",
+                run: || scenarios::typing_beside(Agent::Streaming, Composer::Thread),
+            },
+            Case {
+                name: "inside-live",
+                what: "as inside, the side chat's agent streaming",
+                run: || scenarios::typing_beside(Agent::Streaming, Composer::SideChat),
             },
         ],
     },

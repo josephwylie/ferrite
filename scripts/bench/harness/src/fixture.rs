@@ -14,10 +14,10 @@ use ferrite_core::activity::{
 };
 use ferrite_core::progress::{Phase, ProgressEvent};
 use ferrite_core::{
-    DecisionAnswer, Hunk, SessionEvent, ThreadId, ToolResult, TurnOutcome, UsageDetails, UsageScope,
+    ControlKind, DecisionAnswer, Hunk, SessionEvent, ThreadId, ToolResult, TurnOutcome, UsageDetails, UsageScope,
 };
 use ferrite_engine::engine::{Engine, SpawnRequest, Spawner};
-use ferrite_engine::providers::Session;
+use ferrite_engine::providers::{ForkAck, ForkRequest, Forked, Session};
 use ferrite_engine::store::Store;
 
 pub fn root() -> PathBuf {
@@ -150,6 +150,17 @@ impl Session for Fed {
         Ok(())
     }
 
+    /// Claude's does: a Thread whose agent cannot has no side chat.
+    fn supports_control(&self, kind: ControlKind) -> bool {
+        kind == ControlKind::Rewind
+    }
+
+    fn fork(&mut self, _request: ForkRequest) -> io::Result<ForkAck> {
+        let (answer, ack) = ferrite_core::doorbell::sync_channel(1);
+        let _ = answer.send(Ok(Forked::Fresh));
+        Ok(ack)
+    }
+
     fn interrupt(&mut self) -> io::Result<()> {
         Ok(())
     }
@@ -157,6 +168,16 @@ impl Session for Fed {
     fn respond_to_decision(&mut self, _id: &str, _answer: DecisionAnswer) -> io::Result<()> {
         Ok(())
     }
+}
+
+/// An answer that never ends, a few letters an event. Each paragraph is a
+/// message of its own, so no event costs more for the ones before it.
+pub fn endless_answer() -> impl Iterator<Item = SessionEvent> {
+    (0..).flat_map(|n| {
+        let words = deltas(&answer_paragraph(n), 8).into_iter();
+        let words = words.map(move |text| main_content(&format!("msg-endless-{n}"), ExecutionEvent::TextDelta { text }));
+        words.chain([SessionEvent::ContentBoundary])
+    })
 }
 
 pub fn checkout_files() -> Vec<String> {
@@ -527,7 +548,7 @@ fn reply_section(n: usize) -> String {
 const SECTION_LINES: usize = 30;
 
 /// One finished reply of `lines` lines, `marker(0)` its last word.
-fn reply_turn(lines: usize) -> Vec<SessionEvent> {
+pub fn reply_turn(lines: usize) -> Vec<SessionEvent> {
     let mut text: String = (0..lines / SECTION_LINES).map(reply_section).collect();
     text.truncate(text.trim_end().len());
     text.push_str(&format!(" {}\n\n", marker(0)));
@@ -748,14 +769,14 @@ pub fn history(log_bytes: u64) -> PathBuf {
 
 /// One parked Thread that holds one finished reply of 3,000 lines.
 pub fn long_reply() -> PathBuf {
-    kept("reply-3000", |dir| {
+    kept("forkable-reply-3000", |dir| {
         build_store(dir, |_, _| reply_turn(3_000), &[Planned { log_bytes: 0, parked: true }]);
     })
 }
 
 /// `long_reply`, its reply 30 lines long.
 pub fn short_reply() -> PathBuf {
-    kept("reply-30", |dir| {
+    kept("forkable-reply-30", |dir| {
         build_store(dir, |_, _| reply_turn(30), &[Planned { log_bytes: 0, parked: true }]);
     })
 }
