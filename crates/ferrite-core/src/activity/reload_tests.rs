@@ -246,3 +246,26 @@ fn a_status_alone_introduces_no_subagent() {
     assert_eq!(known(&thread), [1, 1]);
     assert_eq!(thread.rows(&Subject::Subagent(a)), []);
 }
+
+/// Joined names stand as the one heard from last does, whichever of the two
+/// the join keeps: a prompt into its running turn is a steer.
+#[test]
+fn a_prompt_after_a_join_steers_the_turn_that_runs() {
+    let [a, b] = ["a", "b"].map(agent);
+    for (from, to) in [(&a, &b), (&b, &a)] {
+        let mut thread = Lived::new();
+        thread.activity(introduced(&a));
+        thread.activity(introduced(&b));
+        thread.says(&a, prompt("build it"));
+        // The other name's end is not the end of this turn.
+        thread.stands(&b, AgentStatus::Idle);
+        thread.says(&a, ExecutionEvent::TextDelta { text: "on it".into() });
+        thread.joins(from, to);
+        thread.says(to, prompt("quickly"));
+        assert_eq!(
+            thread.prompts(&Subject::Subagent(a.clone())),
+            asked(&[("build it", false), ("quickly", true)]),
+            "{from:?} is {to:?}"
+        );
+    }
+}

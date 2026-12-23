@@ -1214,7 +1214,7 @@ struct AgentState {
     info: AgentInfo,
     state: SubjectState,
     discovered: u64,
-    last_live: u64,
+    last_heard: u64,
     /// Whether this agent sorted as working when the order was last settled.
     sorted_working: bool,
     ran: Option<AgentRan>,
@@ -1963,7 +1963,7 @@ impl Activity {
                             self.agents
                                 .get_mut(key)
                                 .expect("decision owner exists")
-                                .last_live = self.sequence;
+                                .last_heard = self.sequence;
                         }
                         if let Some(state) = self.state_mut(&owner) {
                             state.fresh = true;
@@ -2051,7 +2051,7 @@ impl Activity {
             }
             ActivityEvent::Alias { from, to } => update = self.alias(from, to),
         }
-        if live && !update.rejected {
+        if !update.rejected && self.is_now(live) {
             let key = match &event {
                 ActivityEvent::Content { key, .. } | ActivityEvent::Status { key, .. } => Some(key),
                 ActivityEvent::Decision {
@@ -2063,10 +2063,12 @@ impl Activity {
             if let Some(key) = key {
                 let key = self.resolve(key);
                 if let Some(agent) = self.agents.get_mut(&key) {
-                    agent.last_live = self.sequence;
+                    agent.last_heard = self.sequence;
                 }
             }
-            update.accepted.push(event);
+            if live {
+                update.accepted.push(event);
+            }
         }
         update
     }
@@ -2218,7 +2220,7 @@ impl Activity {
                 info: AgentInfo::new(key),
                 state,
                 discovered: self.sequence,
-                last_live: 0,
+                last_heard: 0,
                 sorted_working: false,
                 ran: None,
             },
@@ -2420,7 +2422,7 @@ impl Activity {
         if let Some(mut source) = self.agents.remove(&from) {
             if let Some(target) = self.agents.get_mut(&to) {
                 target.discovered = target.discovered.min(source.discovered);
-                let source_is_newer = source.last_live > target.last_live;
+                let source_is_newer = source.last_heard > target.last_heard;
                 let (newer, older) = if source_is_newer {
                     (&source.state, &target.state)
                 } else {
@@ -2442,7 +2444,7 @@ impl Activity {
                 } else {
                     target.ran.or(source.ran)
                 };
-                target.last_live = target.last_live.max(source.last_live);
+                target.last_heard = target.last_heard.max(source.last_heard);
                 target.state.retained |= source.state.retained;
                 target.state.rehydrated |= source.state.rehydrated;
                 target.state.truncated |= source.state.truncated;
