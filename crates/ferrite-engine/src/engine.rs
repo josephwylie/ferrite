@@ -1130,6 +1130,12 @@ impl Thread {
             .and_then(SessionLifecycle::session_mut)
     }
 
+    /// Whether a rewind waits on its agent: a prompt sent before the answer
+    /// would be cut away with the rest, so it waits for it too.
+    fn cutting(&self) -> bool {
+        self.rewinding.as_ref().is_some_and(rewind::Rewinding::cuts)
+    }
+
     /// Hold `text` until the Session can take it, under the client id it
     /// will be handed over with: the window's (`id`), else a new one.
     fn hold(&mut self, text: String, id: Option<&str>) {
@@ -2845,7 +2851,7 @@ impl Engine {
             return Admission::Refused(refusal);
         }
         let state = self.threads.get_mut(&thread).expect("checked");
-        if state.ready_session().is_none() || !state.native_queue.awaiting().is_empty() {
+        if state.cutting() || state.ready_session().is_none() || !state.native_queue.awaiting().is_empty() {
             state.hold(text, id);
             return Admission::Held;
         }
@@ -3621,7 +3627,7 @@ impl Engine {
             }
         }
         let state = self.threads.get_mut(&thread).expect("checked");
-        if state.ready_session().is_none() {
+        if state.cutting() || state.ready_session().is_none() {
             return WakeTaken::NotYet;
         }
         match deliver(state, Said::Server(wake.clone()), self.suggestions_enabled) {
@@ -4141,11 +4147,12 @@ impl Engine {
             return false;
         }
         let state = self.threads.get_mut(&thread).expect("checked");
-        let ready = state
-            .session
-            .as_mut()
-            .and_then(SessionLifecycle::session_mut)
-            .is_some();
+        let ready = !state.cutting()
+            && state
+                .session
+                .as_mut()
+                .and_then(SessionLifecycle::session_mut)
+                .is_some();
         let id = id.map_or_else(|| client_id(state.generation), str::to_string);
         if follow_up == FollowUp::Queue && (state.turn_ahead() || !state.native_queue.awaiting().is_empty()) {
             state.invalidate_suggestion();
@@ -4246,7 +4253,7 @@ impl Engine {
         let mut released = false;
         loop {
             let state = self.threads.get_mut(&thread).expect("checked by caller");
-            if state.ready_session().is_none() {
+            if state.cutting() || state.ready_session().is_none() {
                 return released;
             }
             let Some(held) = state.native_queue.awaiting().front().cloned() else {
