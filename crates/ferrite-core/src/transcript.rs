@@ -2449,7 +2449,10 @@ impl Transcript {
                     {
                         let detail = crate::progress::one_line(&detail, 512);
                         if crate::progress::decision_wait(phase, &detail) {
-                            return Update::default();
+                            return Update {
+                                dirty,
+                                ..Update::default()
+                            };
                         }
                         let text = if detail.is_empty() {
                             phase.label().to_string()
@@ -3654,24 +3657,21 @@ impl Transcript {
         })
     }
 
-    /// A compaction's report lands on this turn's running compaction, or
-    /// on the one that settled with nothing reported (Claude says it is
-    /// done before it gives the counts); with neither, on a row of its own.
+    /// A compaction's report lands on the last one of this turn while that
+    /// runs, or has settled with nothing reported (Claude says it is done
+    /// before it gives the counts); else on a row of its own.
     fn compacted(&mut self, report: Compacted) -> BlockId {
         let turn = self
             .blocks
             .iter()
             .rposition(|block| matches!(block.body, Body::Prompt(_)))
             .map_or(0, |at| at + 1);
-        let open = self.blocks[turn..].iter_mut().rev().find_map(|block| match &mut block.body {
-            Body::Compaction(compaction)
-                if compaction.running || compaction.report == Compacted::default() =>
-            {
-                Some((block.id, compaction))
-            }
+        let last = self.blocks[turn..].iter_mut().rev().find_map(|block| match &mut block.body {
+            Body::Compaction(compaction) => Some((block.id, compaction)),
             _ => None,
         });
-        if let Some((id, compaction)) = open {
+        let open = |it: &Compaction| it.running || it.report == Compacted::default();
+        if let Some((id, compaction)) = last.filter(|(_, last)| open(last)) {
             compaction.running = false;
             compaction.report = report;
             return id;

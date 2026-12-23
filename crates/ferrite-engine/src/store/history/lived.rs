@@ -342,7 +342,8 @@ impl Lives {
             Step::Running => {
                 self.clock.advance(Duration::from_secs(1));
                 let mut now = self.whole.view().now(clock::instant()).into_iter();
-                let running = |input: &ActivityInput| matches!(input, ActivityInput::Running { .. });
+                let running =
+                    |input: &ActivityInput| matches!(input, ActivityInput::Running { .. });
                 now.try_for_each(|input| match running(&input) {
                     true => self.hear(input),
                     false => Ok(()),

@@ -149,29 +149,3 @@ fn a_thread_opened_from_pages_lives_as_one_replayed_whole() {
 fn a_thread_opened_from_pages_lives_as_one_replayed_whole_across_many_seeds() {
     every_seed_lives(0..500);
 }
-
-#[test]
-#[ignore = "one seed of the soak"]
-fn one_seed() {
-    let seed: u64 = std::env::var("SEED").unwrap().parse().unwrap();
-    let to: u64 = std::env::var("TO").map_or(seed + 1, |to| to.parse().unwrap());
-    every_seed_lives(seed..to);
-}
-
-#[test]
-#[ignore = "one seed of the open soak"]
-fn one_log() {
-    let seed: u64 = std::env::var("SEED").unwrap().parse().unwrap();
-    let store = Store::open(scratch("made-up")).unwrap();
-    let id = World::write(&store, seed, 4 + seed as usize % 24);
-    let log = std::fs::read_to_string(store.log_path(id)).unwrap();
-    let lines = log
-        .split_inclusive('\n')
-        .map(|line| Step::Line(line.into()));
-    let steps: Vec<_> = lines.chain([Step::Open]).collect();
-    let what = outcome(&steps).err().expect("differs").what;
-    let steps = shrink(steps, &what);
-    let detail = outcome(&steps).err().unwrap().detail;
-    let steps: Vec<_> = steps.iter().map(Step::to_string).collect();
-    panic!("{what}\n{}\n{detail}", steps.join("\n"));
-}

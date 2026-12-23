@@ -120,6 +120,8 @@ impl Transcript {
         // A visual may yet be replaced by the next to come, and by the one
         // after it that has not shown so far.
         let mut replaceable = true;
+        // The one that a report yet to come lands on.
+        let mut last_compaction = true;
         for (at, block) in self.blocks.iter().enumerate().rev() {
             let call = match &block.body {
                 Body::Tool(tool)
@@ -146,11 +148,13 @@ impl Transcript {
                     replaceable = visual.status != visual::Status::Shown;
                     Some(&visual.id)
                 }
-                Body::Compaction(compaction)
-                    if compaction.running
-                        || compaction.report == Compacted::default()
-                            && turn.is_none_or(|turn| turn < at) =>
-                {
+                Body::Compaction(compaction) => {
+                    let last = std::mem::take(&mut last_compaction);
+                    let unreported = compaction.report == Compacted::default();
+                    let reports = last && unreported && turn.is_none_or(|turn| turn < at);
+                    if !compaction.running && !reports {
+                        continue;
+                    }
                     None
                 }
                 _ => continue,

@@ -95,7 +95,10 @@ fn standing(subject: SubjectView) -> Vec<(&'static str, String)> {
         ),
         ("turn_diff", format!("{:?}", transcript.turn_diff())),
         ("clock", format!("{:?}", transcript.clock())),
-        ("turn_started", format!("{:?}", transcript.turn_started().map(clock))),
+        (
+            "turn_started",
+            format!("{:?}", transcript.turn_started().map(clock)),
+        ),
         ("progress", format!("{:?}", transcript.progress())),
     ]
 }

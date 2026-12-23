@@ -2,6 +2,7 @@
 //! what once went wrong.
 
 use ferrite_core::activity::{ActivityEvent, AgentKey, AgentStatus, ExecutionEvent};
+use ferrite_core::progress::{Phase, ProgressEvent};
 use ferrite_core::provider::Provider;
 use ferrite_core::thread_log::LogRecord;
 use ferrite_core::transcript::Input;
@@ -263,10 +264,7 @@ fn a_prompt_after_a_question_was_withdrawn_joins_the_turn_that_runs() {
     Story::new()
         .then([Step::Open, Step::Connect])
         .prompt("ask")
-        .then([
-            Step::Ask(0, DecisionDelivery::Blocking),
-            Step::Answer(None),
-        ])
+        .then([Step::Ask(0, DecisionDelivery::Blocking), Step::Answer(None)])
         .prompt("more")
         .lives();
 }
@@ -299,5 +297,25 @@ fn a_call_still_being_written_stays_in_sight_as_its_page_grows_long() {
         .then([Step::Open, Step::Connect, Step::Hear(draft)])
         .turns(20)
         .then([Step::Look])
+        .lives();
+}
+
+#[test]
+fn a_turn_that_compacts_twice_settles_the_second_from_a_page_not_loaded() {
+    let phase = |phase| ExecutionEvent::Progress {
+        event: ProgressEvent::Phase {
+            phase,
+            detail: String::new(),
+        },
+    };
+    Story::new()
+        .prompt("ask")
+        .main(None, phase(Phase::Compacting))
+        .main(None, phase(Phase::Working))
+        .main(None, started("between"))
+        .main(None, phase(Phase::Compacting))
+        .main(None, started("after"))
+        .then([Step::Open, Step::Load(0), Step::Load(0)])
+        .main(None, phase(Phase::Working))
         .lives();
 }

@@ -461,8 +461,14 @@ impl Activity {
             .collect();
         let mut carried = vec![
             ("told", format!("{:?}", state.told)),
-            ("seen", format!("{:?}", state.seen.iter().collect::<Vec<_>>())),
-            ("retracted", format!("{:?}", state.retracted.iter().collect::<Vec<_>>())),
+            (
+                "seen",
+                format!("{:?}", state.seen.iter().collect::<Vec<_>>()),
+            ),
+            (
+                "retracted",
+                format!("{:?}", state.retracted.iter().collect::<Vec<_>>()),
+            ),
             ("running clocks", format!("{running:?}")),
         ];
         carried.extend(state.transcript.carried(&calls, started));
