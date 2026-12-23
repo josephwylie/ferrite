@@ -313,6 +313,8 @@ pub struct Faults {
     pub fail_commit: std::sync::atomic::AtomicBool,
     /// And then fail taking it back off the log.
     pub fail_rollback: std::sync::atomic::AtomicBool,
+    /// Write half of what a log is handed, and refuse the rest.
+    pub tear_flush: std::sync::atomic::AtomicBool,
     /// Slow every sync the worker runs by this much.
     pub sync_delay: std::sync::Mutex<std::time::Duration>,
     /// Fail every sync the worker runs.

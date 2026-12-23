@@ -1201,6 +1201,27 @@ pub(super) fn flush_records(
     Ok(())
 }
 
+/// A file that takes half of the first write, and nothing after it.
+#[cfg(any(test, feature = "test-support"))]
+struct Torn<'a> {
+    file: &'a mut File,
+    wrote: bool,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Write for Torn<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if std::mem::replace(&mut self.wrote, true) {
+            return Err(io::Error::other("injected failure half-way through a write"));
+        }
+        self.file.write(&bytes[..bytes.len().div_ceil(2)])
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 impl Disk {
     fn note_subagents(&mut self, count: usize) {
         if let Some(summary) = self.summary.as_mut() {
@@ -1252,7 +1273,7 @@ impl Disk {
         if self.buffer.is_empty() {
             return Ok(());
         }
-        if self.synced == self.len && self.mark_due() {
+        if self.vouches() && self.mark_due() {
             // Everything before is synced already: a mark may vouch for it
             // here, ahead of what this flush adds.
             self.mark()?;
@@ -1266,6 +1287,11 @@ impl Disk {
         let (tracker, summary, inherited) = (&mut self.tracker, &mut self.summary, &mut self.inherited);
         #[cfg(any(test, feature = "test-support"))]
         let _writing = ferrite_core::disk::slow::log(&self.file);
+        #[cfg(any(test, feature = "test-support"))]
+        if self.shared.faults.tear_flush.load(Ordering::Relaxed) {
+            let mut torn = Torn { file: &mut self.file, wrote: false };
+            return flush_records(&mut torn, &mut self.buffer, &mut self.pending_flush, &mut |_, _| {});
+        }
         flush_records(
             &mut self.file,
             &mut self.buffer,
@@ -1305,9 +1331,8 @@ impl Disk {
     }
 
     /// The syncs' next step: what to sync, how far, or nothing for now.
-    fn next_sync(&mut self) -> io::Result<Option<(Arc<File>, u64, SyncLevel)>> {
-        // A mark vouches for every line before it, so it follows their sync.
-        if self.synced == self.len && (self.mark_due() || self.ending() && !self.marked()) {
+    pub(super) fn next_sync(&mut self) -> io::Result<Option<(Arc<File>, u64, SyncLevel)>> {
+        if self.vouches() && (self.mark_due() || self.ending() && !self.marked()) {
             self.mark()?;
         }
         // An ended log has one full sync, after its mark: barrier first.
@@ -1327,8 +1352,8 @@ impl Disk {
     fn due(&self) -> bool {
         self.unmark.is_some()
             || self.synced < self.len
-            || self.mark_due()
-            || self.ending() && !(self.marked() && self.full_synced >= self.len)
+            || self.vouches() && self.mark_due()
+            || self.ending() && !self.torn() && !(self.marked() && self.full_synced >= self.len)
             || self.full_synced < self.len && self.fully_synced.elapsed() >= self.full_sync_interval
     }
 
@@ -1358,6 +1383,18 @@ impl Disk {
 
     fn marked(&self) -> bool {
         self.since_mark() == 0
+    }
+
+    /// Whether a mark may go at the end of the log now: it vouches for every
+    /// line before it, so each is whole and synced.
+    fn vouches(&self) -> bool {
+        self.synced == self.len && !self.torn()
+    }
+
+    /// Whether the log may end in half a record, which only the rest of it
+    /// may follow.
+    fn torn(&self) -> bool {
+        self.pending_flush.is_some()
     }
 
     /// Whether a mark is due: the bytes since the last one.
