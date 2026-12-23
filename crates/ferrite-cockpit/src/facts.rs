@@ -717,20 +717,18 @@ mod tests {
         let (titled, mut writer) = store
             .create(Provider::Codex, Some(project), binding.clone())
             .unwrap();
-        writer.record_prompt("Tidy the release notes").unwrap();
+        writer.record_prompt("Tidy the release notes");
         // A real prompt is dated: that is the time a parked row reads.
+        writer.record_prompt_observation(&ferrite_core::clock::now().to_rfc3339(), None);
         writer
-            .record_prompt_observation(&ferrite_core::clock::now().to_rfc3339(), None)
+            .amend(|facts| facts.title = Some("Release notes".into()))
             .unwrap();
-        store
-            .set_title(titled, "Release notes".into(), Some(&mut writer))
-            .unwrap();
-        writer.flush().unwrap();
+        writer.write_now().unwrap();
         writer.park();
         let (untitled, mut writer) = store.create(Provider::Claude, None, binding).unwrap();
-        writer.record_prompt("Fix the flaky\nsecond line").unwrap();
-        writer.record_prompt("And again").unwrap();
-        writer.flush().unwrap();
+        writer.record_prompt("Fix the flaky\nsecond line");
+        writer.record_prompt("And again");
+        writer.write_now().unwrap();
         writer.park();
         let cockpit = Cockpit::new(store, Box::new(crate::demo::Spawn::new(false)));
         let (titled, untitled) = (cockpit.key(titled), cockpit.key(untitled));

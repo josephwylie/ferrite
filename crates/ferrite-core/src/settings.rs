@@ -472,17 +472,22 @@ impl Settings {
     /// without saving over the file (the window says so), so a damaged file
     /// is around to be looked at or repaired by hand.
     pub fn load(dir: &Path) -> io::Result<Settings> {
-        let bytes = match fs::read(dir.join(Self::FILE)) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Settings::default()),
-            Err(error) => return Err(error),
-        };
-        let mut settings: Settings = serde_json::from_slice(&bytes)
+        crate::disk::pump::waits();
+        match fs::read(dir.join(Self::FILE)) {
+            Ok(bytes) => Self::parse(&bytes),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Settings::default()),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// The settings a file holds.
+    pub fn parse(bytes: &[u8]) -> io::Result<Settings> {
+        let mut settings: Settings = serde_json::from_slice(bytes)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
         settings.reading_size = ReadingSize::nearest(settings.reading_size.px());
         // A file from before the zoom names one of three sizes; it keeps
         // reading at the size it chose.
-        if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+        if let Ok(value) = serde_json::from_slice::<serde_json::Value>(bytes) {
             if value.get("reading_size").is_none() {
                 if let Some(old) = value.get("solo_reading_size").and_then(|v| v.as_str()) {
                     // The pixel size each name meant when it was saved (the
@@ -503,10 +508,11 @@ impl Settings {
     /// new one (`disk::replace_file`); a symlinked file keeps its link.
     pub fn save(&self, dir: &Path) -> io::Result<()> {
         fs::create_dir_all(dir)?;
-        crate::disk::replace_file(
-            &dir.join(Self::FILE),
-            &serde_json::to_vec_pretty(self).map_err(io::Error::other)?,
-        )
+        crate::disk::replace_file(&dir.join(Self::FILE), &self.to_bytes()?)
+    }
+
+    pub fn to_bytes(&self) -> io::Result<Vec<u8>> {
+        serde_json::to_vec_pretty(self).map_err(io::Error::other)
     }
 
     pub fn server_defaults(&self) -> ServerDefaults {

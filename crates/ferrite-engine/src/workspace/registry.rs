@@ -14,20 +14,21 @@
 //! nothing — the menu just starts empty and regrows as Threads bind roots.
 
 use std::collections::BTreeSet;
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use ferrite_core::git_read::GitError;
 use ferrite_core::project::{Project, ProjectId, Projects, WorktreeEntry};
 
+use crate::store::{Change, Document, Documents, Receipt, Store};
+
 /// The registered projects and their worktrees, persisted in one file under
 /// the store directory (beside the Thread logs, never inside a repo). It
 /// reads as the `Projects` it holds; only its verbs change them.
-#[derive(Clone)]
 pub struct Registry {
-    dir: PathBuf,
-    registered: Projects,
+    documents: Documents,
+    path: PathBuf,
+    kept: Document<Projects>,
 }
 
 const FILE_NAME: &str = "registry.json";
@@ -36,36 +37,36 @@ impl std::ops::Deref for Registry {
     type Target = Projects;
 
     fn deref(&self) -> &Projects {
-        &self.registered
+        &self.kept
     }
 }
 
 impl Registry {
-    /// Bind a registry to `dir`, loading the registry file if one is there.
-    /// A missing file starts empty. Every other read or decode failure is
-    /// returned: silently treating protected, damaged, or newer data as an
-    /// empty registry would let the next mutation overwrite it.
-    pub fn open(dir: &Path) -> io::Result<Registry> {
-        let registered = match fs::read(dir.join(FILE_NAME)) {
-            Ok(bytes) => Projects::parse(&bytes)?,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Projects::empty(),
-            Err(error) => return Err(error),
+    /// The registry of `store`, as its file says. A missing file starts
+    /// empty. Every other read or decode failure is returned: silently
+    /// treating protected, damaged, or newer data as an empty registry would
+    /// let the next mutation overwrite it.
+    pub fn open(store: &Store) -> io::Result<Registry> {
+        let path = store.dir().join(FILE_NAME);
+        let registered = match store.documents().read(&path)? {
+            Some(bytes) => Projects::parse(&bytes)?,
+            None => Projects::empty(),
         };
         Ok(Registry {
-            dir: dir.to_path_buf(),
-            registered,
+            documents: store.documents().clone(),
+            path,
+            kept: Document::new(registered),
         })
     }
 
     /// Register a project root, idempotently: the path is canonicalized, and
     /// a root already registered answers its existing id — two spellings of
-    /// one directory can never become two projects. Durable before this
-    /// returns.
+    /// one directory can never become two projects.
     pub fn register(&mut self, root: &Path) -> io::Result<ProjectId> {
         self.register_directories(&[root.to_path_buf()])
     }
 
-    /// Register one Project from an ordered set of roots in one durable
+    /// Register one Project from an ordered set of roots in one
     /// mutation. The first root is primary. If any selected root already
     /// belongs to one Project, the remaining roots attach to that Project;
     /// selections spanning two Projects are refused.
@@ -84,7 +85,6 @@ impl Registry {
             ));
         };
         let owners: BTreeSet<_> = self
-            .registered
             .projects
             .iter()
             .filter(|project| {
@@ -105,50 +105,49 @@ impl Registry {
             return Ok(project);
         }
 
-        let mut next = self.clone();
-        let id = ProjectId(next.registered.next_project);
-        next.registered.next_project += 1;
-        next.registered.projects.push(Project {
+        let mut next = Projects::clone(&self.kept);
+        let id = ProjectId(next.next_project);
+        next.next_project += 1;
+        next.projects.push(Project {
             id,
             title: leaf(&primary),
             root: primary,
             additional_roots: resolved.into_iter().skip(1).collect(),
             minted: 0,
         });
-        next.persist()?;
-        *self = next;
+        self.promise(next)?;
         Ok(id)
     }
 
     /// Imported history may name a checkout that no longer exists on this
-    /// machine. Preserve and register that durable CWD instead of rejecting
-    /// otherwise readable history; interactive registration remains strict.
-    pub(crate) fn register_recorded(&mut self, root: &Path) -> io::Result<ProjectId> {
-        let root = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    /// machine. Register that durable `root`, canonical where it exists,
+    /// instead of rejecting otherwise readable history; interactive
+    /// registration remains strict.
+    pub(crate) fn register_recorded(&mut self, root: PathBuf) -> io::Result<ProjectId> {
         self.register_resolved(root)
     }
 
     fn register_resolved(&mut self, root: PathBuf) -> io::Result<ProjectId> {
         if let Some(existing) = self
-            .registered
             .projects
             .iter()
             .find(|project| project.directories().any(|directory| directory == root))
         {
-            return Ok(existing.id);
+            let existing = existing.id;
+            self.unchanged()?;
+            return Ok(existing);
         }
-        let mut next = self.clone();
-        let id = ProjectId(next.registered.next_project);
-        next.registered.next_project += 1;
-        next.registered.projects.push(Project {
+        let mut next = Projects::clone(&self.kept);
+        let id = ProjectId(next.next_project);
+        next.next_project += 1;
+        next.projects.push(Project {
             id,
             title: leaf(&root),
             root,
             additional_roots: Vec::new(),
             minted: 0,
         });
-        next.persist()?;
-        *self = next;
+        self.promise(next)?;
         Ok(id)
     }
 
@@ -160,11 +159,10 @@ impl Registry {
             .iter()
             .map(|root| canonical_root(root))
             .collect::<io::Result<Vec<_>>>()?;
-        let mut next = self.clone();
+        let mut next = Projects::clone(&self.kept);
         let mut added = false;
         for root in roots {
             if let Some(owner) = next
-                .registered
                 .projects
                 .iter()
                 .find(|project| project.directories().any(|directory| directory == root))
@@ -177,16 +175,14 @@ impl Registry {
                     format!("{} already belongs to another project", root.display()),
                 ));
             }
-            let project = next.project_mut(id)?;
+            let project = project_mut(&mut next, id)?;
             project.additional_roots.push(root);
             added = true;
         }
         if !added {
-            return Ok(());
+            return self.unchanged();
         }
-        next.persist()?;
-        *self = next;
-        Ok(())
+        self.promise(next)
     }
 
     /// Replace a Project directory by its displayed index (`0` is primary).
@@ -206,9 +202,9 @@ impl Registry {
                 io::Error::new(io::ErrorKind::NotFound, "project directory is missing")
             })?;
         if current == root {
-            return Ok(());
+            return self.unchanged();
         }
-        if self.registered.projects.iter().any(|project| {
+        if self.projects().iter().any(|project| {
             project
                 .directories()
                 .any(|directory| directory == root.as_path())
@@ -218,16 +214,14 @@ impl Registry {
                 format!("{} already belongs to a project", root.display()),
             ));
         }
-        let mut next = self.clone();
-        let project = next.project_mut(id)?;
+        let mut next = Projects::clone(&self.kept);
+        let project = project_mut(&mut next, id)?;
         if index == 0 {
             project.root = root;
         } else {
             project.additional_roots[index - 1] = root;
         }
-        next.persist()?;
-        *self = next;
-        Ok(())
+        self.promise(next)
     }
 
     /// Remove an additional directory. The primary root cannot be removed;
@@ -239,8 +233,8 @@ impl Registry {
                 "replace the primary directory instead of removing it",
             ));
         }
-        let mut next = self.clone();
-        let project = next.project_mut(id)?;
+        let mut next = Projects::clone(&self.kept);
+        let project = project_mut(&mut next, id)?;
         if index > project.additional_roots.len() {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
@@ -248,22 +242,12 @@ impl Registry {
             ));
         }
         project.additional_roots.remove(index - 1);
-        next.persist()?;
-        *self = next;
-        Ok(())
-    }
-
-    fn project_mut(&mut self, id: ProjectId) -> io::Result<&mut Project> {
-        self.registered.projects
-            .iter_mut()
-            .find(|project| project.id == id)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "project is not registered"))
+        self.promise(next)
     }
 
     /// Forget a registered Project. Its worktree entries go with it — the
     /// trees and branches on disk are git's business, this only trims the
-    /// menu. Persisted before the in-memory swap; an error leaves both
-    /// untouched. The id counter never moves backwards, so a later
+    /// menu. The id counter never moves backwards, so a later
     /// `register` of the same root mints a new id: no Thread header still
     /// carrying the old one can be mistaken for the new project. An unknown
     /// id is `io::ErrorKind::NotFound`.
@@ -274,19 +258,17 @@ impl Registry {
                 "project is not registered",
             ));
         }
-        let mut next = self.clone();
-        next.registered.projects.retain(|project| project.id != id);
-        next.registered.worktrees.remove(&id);
-        next.persist()?;
-        *self = next;
-        Ok(())
+        let mut next = Projects::clone(&self.kept);
+        next.projects.retain(|project| project.id != id);
+        next.worktrees.remove(&id);
+        self.promise(next)
     }
 
     /// Retitle a Project: what its selector row says. The title is
-    /// trimmed, and a blank one is `io::ErrorKind::InvalidInput`. Persisted
-    /// before the in-memory swap. Only the row changes — the central
-    /// worktree layout is keyed by the root, not the title, so a rename
-    /// never moves where the project's next worktree lands.
+    /// trimmed, and a blank one is `io::ErrorKind::InvalidInput`. Only the
+    /// row changes — the central worktree layout is keyed by the root, not
+    /// the title, so a rename never moves where the project's next worktree
+    /// lands.
     pub fn rename_project(&mut self, id: ProjectId, title: &str) -> io::Result<()> {
         let title = title.trim();
         if title.is_empty() {
@@ -295,20 +277,17 @@ impl Registry {
                 "project title is blank",
             ));
         }
-        let mut next = self.clone();
+        let mut next = Projects::clone(&self.kept);
         let project = next
-            .registered
             .projects
             .iter_mut()
             .find(|project| project.id == id)
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "project is not registered"))?;
         if project.title == title {
-            return Ok(());
+            return self.unchanged();
         }
         project.title = title.to_string();
-        next.persist()?;
-        *self = next;
-        Ok(())
+        self.promise(next)
     }
 
     /// Deal the next worktree branch for a project: `ferrite/wt-N` off the
@@ -321,9 +300,8 @@ impl Registry {
     /// operation. Callers cannot split counter minting, placement, and menu
     /// registration into a half-transaction.
     pub fn reserve_worktree(&mut self, project: ProjectId) -> io::Result<WorktreeEntry> {
-        let mut next = self.clone();
+        let mut next = Projects::clone(&self.kept);
         let registered = next
-            .registered
             .projects
             .iter_mut()
             .find(|entry| entry.id == project)
@@ -331,35 +309,32 @@ impl Registry {
         registered.minted += 1;
         let branch = format!("ferrite/wt-{}", registered.minted);
         let repo = registered.root.clone();
-        let path = next.place(project, &branch);
+        let path = self.place(project, &branch);
         let entry = WorktreeEntry {
             project,
             repo,
             branch,
             path,
         };
-        next.registered.worktrees
+        next.worktrees
             .entry(project)
             .or_default()
             .push(entry.clone());
-        next.persist()?;
-        *self = next;
+        self.promise(next)?;
         Ok(entry)
     }
 
-    /// Deal and durably reserve a branch name for the shared checkout.
+    /// Deal and reserve a branch name for the shared checkout.
     pub fn reserve_branch(&mut self, project: ProjectId) -> io::Result<String> {
-        let mut next = self.clone();
+        let mut next = Projects::clone(&self.kept);
         let registered = next
-            .registered
             .projects
             .iter_mut()
             .find(|entry| entry.id == project)
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "project is not registered"))?;
         registered.minted += 1;
         let branch = format!("ferrite/branch-{}", registered.minted);
-        next.persist()?;
-        *self = next;
+        self.promise(next)?;
         Ok(branch)
     }
 
@@ -378,8 +353,7 @@ impl Registry {
             .join(branch.replace('/', "-"))
     }
 
-    /// Record a worktree of `project`, idempotently by path. Durable before
-    /// this returns — the minted counter rides the same write.
+    /// Record a worktree of `project`, idempotently by path.
     pub fn register_worktree(
         &mut self,
         project: ProjectId,
@@ -387,15 +361,14 @@ impl Registry {
         path: &Path,
     ) -> io::Result<()> {
         if self
-            .registered
             .worktrees
             .get(&project)
             .is_some_and(|entries| entries.iter().any(|entry| entry.path == path))
         {
-            return Ok(());
+            return self.unchanged();
         }
-        let mut next = self.clone();
-        next.registered.worktrees
+        let mut next = Projects::clone(&self.kept);
+        next.worktrees
             .entry(project)
             .or_default()
             .push(WorktreeEntry {
@@ -407,37 +380,60 @@ impl Registry {
                 branch: branch.to_string(),
                 path: path.to_path_buf(),
             });
-        next.persist()?;
-        *self = next;
-        Ok(())
+        self.promise(next)
     }
 
     /// Forget the worktree at `path`, whoever's project it was. The tree
     /// and its branch are git's business — this only trims the menu.
     pub fn remove_worktree(&mut self, path: &Path) -> io::Result<()> {
-        let mut next = self.clone();
+        let mut next = Projects::clone(&self.kept);
         let mut removed = false;
-        for entries in next.registered.worktrees.values_mut() {
+        for entries in next.worktrees.values_mut() {
             let before = entries.len();
             entries.retain(|entry| entry.path != path);
             removed |= entries.len() != before;
         }
         if removed {
-            next.persist()?;
-            *self = next;
+            self.promise(next)?;
         }
         Ok(())
     }
 
-    /// Written beside and renamed over, so a crash mid-write leaves the old
-    /// file whole — the store's own rewrite discipline.
-    fn persist(&self) -> io::Result<()> {
-        fs::create_dir_all(&self.dir)?;
-        ferrite_core::disk::replace_file(
-            &self.dir.join(FILE_NAME),
-            &self.registered.to_bytes()?,
-        )
+    /// Change the registry to `next` and hand it over to be saved. Whoever
+    /// answers the act waits for the save (`Documents::owing`).
+    fn promise(&mut self, next: Projects) -> io::Result<()> {
+        let whole = Change::Whole(next.to_bytes()?);
+        self.kept
+            .change(next, |after| self.documents.promise(self.path.clone(), whole, after))
     }
+
+    /// An act that found its change already made waits for that one's save.
+    fn unchanged(&self) -> io::Result<()> {
+        if let Some(unsaved) = self.kept.unsaved() {
+            self.documents.owe(unsaved.clone());
+        }
+        Ok(())
+    }
+
+    /// What must be on disk before anything that relies on the Projects as
+    /// they are now.
+    pub(crate) fn unsaved(&self) -> Vec<Receipt> {
+        self.kept.unsaved().cloned().into_iter().collect()
+    }
+
+    /// Take what the disk said of the changes since: one it refused is
+    /// withdrawn.
+    pub(crate) fn settle(&mut self) {
+        self.kept.settle();
+    }
+}
+
+fn project_mut(projects: &mut Projects, id: ProjectId) -> io::Result<&mut Project> {
+    projects
+        .projects
+        .iter_mut()
+        .find(|project| project.id == id)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "project is not registered"))
 }
 
 /// The adoption conflict check (#29): before a Thread spawns into an
@@ -482,6 +478,11 @@ fn leaf(root: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+
+    fn registry_in(dir: &Path) -> io::Result<Registry> {
+        Registry::open(&Store::open(dir)?)
+    }
 
     /// A fresh scratch directory for one test's registry and repos.
     fn scratch(name: &str) -> PathBuf {
@@ -519,7 +520,7 @@ mod tests {
         let dir = scratch("dedup");
         let repo = dir.join("repo");
         fs::create_dir_all(&repo).unwrap();
-        let mut registry = Registry::open(&dir.join("store")).unwrap();
+        let mut registry = registry_in(&dir.join("store")).unwrap();
 
         let first = registry.register(&repo).unwrap();
         let second = registry.register(&repo.join(".")).unwrap();
@@ -540,14 +541,14 @@ mod tests {
         let repo = dir.join("repo");
         fs::create_dir_all(&repo).unwrap();
         let store = dir.join("store");
-        let mut registry = Registry::open(&store).unwrap();
+        let mut registry = registry_in(&store).unwrap();
         let project = registry.register(&repo).unwrap();
         let reserved = registry.reserve_worktree(project).unwrap();
         let branch = reserved.branch;
         let path = reserved.path;
         drop(registry);
 
-        let mut reopened = Registry::open(&store).unwrap();
+        let mut reopened = registry_in(&store).unwrap();
 
         assert_eq!(reopened.projects().len(), 1);
         assert_eq!(reopened.project(project).unwrap().title, "repo");
@@ -572,8 +573,9 @@ mod tests {
             "ferrite/wt-2"
         );
         // And a registry file lost by hand is an empty menu, not a failure.
+        Store::open(&store).unwrap().settle_all();
         fs::remove_file(store.join(FILE_NAME)).unwrap();
-        assert!(Registry::open(&store).unwrap().projects().is_empty());
+        assert!(registry_in(&store).unwrap().projects().is_empty());
     }
 
     /// A new worktree goes inside its project, under `.worktrees/`, one
@@ -587,7 +589,7 @@ mod tests {
         fs::create_dir_all(&one).unwrap();
         fs::create_dir_all(&two).unwrap();
         let store = dir.join("store");
-        let mut registry = Registry::open(&store).unwrap();
+        let mut registry = registry_in(&store).unwrap();
         let first = registry.register(&one).unwrap();
         let second = registry.register(&two).unwrap();
 
@@ -610,7 +612,7 @@ mod tests {
         let dir = scratch("mint");
         let repo = dir.join("repo");
         fs::create_dir_all(&repo).unwrap();
-        let mut registry = Registry::open(&dir.join("store")).unwrap();
+        let mut registry = registry_in(&dir.join("store")).unwrap();
         let project = registry.register(&repo).unwrap();
 
         let first = registry.reserve_worktree(project).unwrap();
@@ -634,7 +636,7 @@ mod tests {
         let two = dir.join("two");
         fs::create_dir_all(&one).unwrap();
         fs::create_dir_all(&two).unwrap();
-        let mut registry = Registry::open(&dir.join("store")).unwrap();
+        let mut registry = registry_in(&dir.join("store")).unwrap();
         let first = registry.register(&one).unwrap();
         let second = registry.register(&two).unwrap();
         registry.reserve_worktree(first).unwrap();
@@ -654,7 +656,7 @@ mod tests {
         fs::create_dir_all(&one).unwrap();
         fs::create_dir_all(&two).unwrap();
         let store = dir.join("store");
-        let mut registry = Registry::open(&store).unwrap();
+        let mut registry = registry_in(&store).unwrap();
         let first = registry.register(&one).unwrap();
         let second = registry.register(&two).unwrap();
         let removed_tree = registry.reserve_worktree(first).unwrap();
@@ -673,7 +675,7 @@ mod tests {
             Some(kept_tree.branch.as_str())
         );
 
-        let reopened = Registry::open(&store).unwrap();
+        let reopened = registry_in(&store).unwrap();
         assert_eq!(reopened.project(first), None);
         assert!(reopened.worktrees(first).is_empty());
         assert_eq!(reopened.projects().len(), 1);
@@ -700,7 +702,7 @@ mod tests {
         let repo = dir.join("repo");
         fs::create_dir_all(&repo).unwrap();
         let store = dir.join("store");
-        let mut registry = Registry::open(&store).unwrap();
+        let mut registry = registry_in(&store).unwrap();
         let first = registry.register(&repo).unwrap();
 
         registry.remove_project(first).unwrap();
@@ -715,7 +717,7 @@ mod tests {
 
         // The counter persisted past the removal: a reopen deals on, too.
         registry.remove_project(second).unwrap();
-        let mut reopened = Registry::open(&store).unwrap();
+        let mut reopened = registry_in(&store).unwrap();
         assert!(reopened.projects().is_empty());
         let third = reopened.register(&repo).unwrap();
         assert!(third > second, "{third:?} must follow {second:?}");
@@ -727,31 +729,6 @@ mod tests {
         );
     }
 
-    /// A failed removal leaves memory and file as they were.
-    #[test]
-    fn a_failed_removal_leaves_the_project_registered() {
-        let dir = scratch("remove-rollback");
-        let repo = dir.join("repo");
-        fs::create_dir_all(&repo).unwrap();
-        let store = dir.join("store");
-        let mut registry = Registry::open(&store).unwrap();
-        let project = registry.register(&repo).unwrap();
-        let tree = registry.reserve_worktree(project).unwrap();
-
-        let parked = dir.join("parked-store");
-        fs::rename(&store, &parked).unwrap();
-        fs::write(&store, "not a directory").unwrap();
-        assert!(registry.remove_project(project).is_err());
-        assert_eq!(registry.projects().len(), 1, "memory rolled back");
-        assert_eq!(registry.worktrees(project), [tree.clone()]);
-
-        fs::remove_file(&store).unwrap();
-        fs::rename(&parked, &store).unwrap();
-        let reopened = Registry::open(&store).unwrap();
-        assert_eq!(reopened.projects().len(), 1, "file untouched");
-        assert_eq!(reopened.worktrees(project), [tree]);
-    }
-
     /// A rename trims and persists; a blank title is refused and changes
     /// nothing; placement keys on the root, so the retitled
     /// project's next worktree lands where it always would have.
@@ -761,7 +738,7 @@ mod tests {
         let repo = dir.join("repo");
         fs::create_dir_all(&repo).unwrap();
         let store = dir.join("store");
-        let mut registry = Registry::open(&store).unwrap();
+        let mut registry = registry_in(&store).unwrap();
         let project = registry.register(&repo).unwrap();
         let placed_before = registry.place(project, "ferrite/wt-1");
 
@@ -769,7 +746,7 @@ mod tests {
 
         assert_eq!(registry.project(project).unwrap().title, "Cockpit");
         assert_eq!(
-            Registry::open(&store)
+            registry_in(&store)
                 .unwrap()
                 .project(project)
                 .unwrap()
@@ -787,7 +764,7 @@ mod tests {
         }
         assert_eq!(registry.project(project).unwrap().title, "Cockpit");
         assert_eq!(
-            Registry::open(&store)
+            registry_in(&store)
                 .unwrap()
                 .project(project)
                 .unwrap()
@@ -804,27 +781,33 @@ mod tests {
         );
     }
 
+    /// The disk refuses a change: whoever made it, or anything from it, is
+    /// told, and it is withdrawn from memory and never reaches the file.
     #[test]
-    fn a_failed_persist_rolls_memory_back_and_retry_is_real() {
-        let dir = scratch("persist-rollback");
-        let first = dir.join("first");
-        let second = dir.join("second");
-        fs::create_dir_all(&first).unwrap();
-        fs::create_dir_all(&second).unwrap();
-        let store = dir.join("store");
+    fn a_change_the_disk_refuses_is_reported_and_withdrawn() {
+        let dir = scratch("refused");
+        let [first, second, third] = ["first", "second", "third"].map(|name| dir.join(name));
+        for root in [&first, &second, &third] {
+            fs::create_dir_all(root).unwrap();
+        }
+        let store = Store::open(dir.join("store")).unwrap();
         let mut registry = Registry::open(&store).unwrap();
-        registry.register(&first).unwrap();
+        let register = |registry: &mut Registry, roots: &[&PathBuf]| {
+            let documents = registry.documents.clone();
+            let act = documents.owing(|| roots.iter().try_for_each(|root| registry.register(root).map(drop)));
+            act.wait(io::Error::other)
+        };
+        register(&mut registry, &[&first]).unwrap();
 
-        let parked = dir.join("parked-store");
-        fs::rename(&store, &parked).unwrap();
-        fs::write(&store, "not a directory").unwrap();
-        assert!(registry.register(&second).is_err());
-        assert_eq!(registry.projects().len(), 1, "memory rolled back");
+        let jam = store.dir().join("registry.json.tmp");
+        fs::create_dir(&jam).unwrap();
+        assert!(register(&mut registry, &[&second, &third]).is_err());
+        registry.settle();
+        assert_eq!(registry.projects().len(), 1);
 
-        fs::remove_file(&store).unwrap();
-        fs::rename(&parked, &store).unwrap();
-        registry.register(&second).unwrap();
-        assert_eq!(registry.projects().len(), 2);
+        fs::remove_dir(&jam).unwrap();
+        assert_eq!(Registry::open(&store).unwrap().projects().len(), 1);
+        register(&mut registry, &[&second]).unwrap();
         assert_eq!(Registry::open(&store).unwrap().projects().len(), 2);
     }
 
@@ -837,12 +820,17 @@ mod tests {
             fs::create_dir_all(path).unwrap();
         }
         let store = dir.join("store");
-        let mut registry = Registry::open(&store).unwrap();
+        let mut registry = registry_in(&store).unwrap();
         let project = registry.register(&primary).unwrap();
         let file = store.join(FILE_NAME);
+        registry.documents.read(&file).unwrap();
         let past = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
         fs::File::options().write(true).open(&file).unwrap().set_modified(past).unwrap();
-        let saved = || fs::metadata(&file).unwrap().modified().unwrap();
+        let documents = registry.documents.clone();
+        let saved = || {
+            documents.read(&file).unwrap();
+            fs::metadata(&file).unwrap().modified().unwrap()
+        };
 
         assert_eq!(registry.register(&primary).unwrap(), project);
         assert_eq!(saved(), past);
@@ -861,7 +849,7 @@ mod tests {
             fs::create_dir_all(path).unwrap();
         }
         let store = dir.join("store");
-        let mut registry = Registry::open(&store).unwrap();
+        let mut registry = registry_in(&store).unwrap();
         let project = registry.register(&primary).unwrap();
         let old_worktree = registry.reserve_worktree(project).unwrap();
 
@@ -872,7 +860,7 @@ mod tests {
             .replace_directory(project, 0, &replacement)
             .unwrap();
 
-        let reopened = Registry::open(&store).unwrap();
+        let reopened = registry_in(&store).unwrap();
         let roots: Vec<_> = reopened
             .project(project)
             .unwrap()
@@ -916,7 +904,7 @@ mod tests {
         )
         .unwrap();
 
-        let registry = Registry::open(&store).unwrap();
+        let registry = registry_in(&store).unwrap();
         let project = &registry.projects()[0];
         assert_eq!(project.root, PathBuf::from("/old/root"));
         assert!(project.additional_roots.is_empty());
@@ -931,7 +919,7 @@ mod tests {
         let future = br#"{"schema":99,"next_project":1,"projects":[],"worktrees":[]}"#;
         fs::write(&path, future).unwrap();
 
-        let error = Registry::open(&store).err().expect("future data refuses");
+        let error = registry_in(&store).err().expect("future data refuses");
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
         assert_eq!(fs::read(&path).unwrap(), future);
     }

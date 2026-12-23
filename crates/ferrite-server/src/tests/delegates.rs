@@ -995,3 +995,21 @@ fn a_self_hosted_start_is_refused_by_a_server_from_before_endpoints() {
     assert!(message.contains("before self-hosted models") && message.contains("update Ferrite on pc"), "{message}");
     assert!(world.peer.told.lock().unwrap().accounts.is_empty(), "nothing started there");
 }
+
+/// A Delegate the parent's machine could not write down is refused to the
+/// agent that asked for it, and its Thread there is stopped.
+#[test]
+fn a_delegate_that_could_not_be_saved_is_refused_and_stopped_there() {
+    let world = world("delegates-unsaved");
+    let store = Store::open(world.parent.dir.join("threads")).unwrap();
+    store.faults().fail_commit.store(true, Ordering::SeqCst);
+    let refused = world.as_agent(
+        "delegate.start",
+        serde_json::json!({ "machine": "pc", "task": "Fix it.", "checkout": world.peer.dir, "request": "k-1" }),
+    );
+    store.faults().fail_commit.store(false, Ordering::SeqCst);
+    assert_eq!(refused["error"]["code"], "failed", "{refused}");
+    until("the stop there", || world.link.methods().contains(&"thread.stop".to_string()));
+    let listed = world.operator("delegate.list", serde_json::json!({}));
+    assert_eq!(listed["result"]["delegates"], serde_json::json!([]), "{listed}");
+}

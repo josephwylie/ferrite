@@ -97,8 +97,8 @@ fn sent_annotation_reopens_through_the_thread_store() {
             },
         )
         .unwrap();
-    writer.record_prompt(&prompt).unwrap();
-    writer.flush_fully().unwrap();
+    writer.record_prompt(&prompt);
+    writer.write_fully().unwrap();
     writer.close();
     let replay = store.load(thread).unwrap().inputs();
     let restored = replay

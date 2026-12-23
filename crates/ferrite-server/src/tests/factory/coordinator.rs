@@ -5,6 +5,7 @@
 //! nothing when dismissed; a Task routed to it is told to it.
 
 use super::*;
+use ferrite_core::disk::slow;
 
 /// The Server's CLI, refused nothing: its answer's `result`.
 fn ok(harness: &Harness, method: &str, params: serde_json::Value) -> serde_json::Value {
@@ -28,6 +29,31 @@ fn told(caller: &mut Caller, thread: ThreadId, text: &str) -> String {
         assert!(Instant::now() < deadline, "never told {text:?}: {read}");
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+/// The disk refuses the Coordinator's Thread: whoever spoke to it, before it
+/// started or while it was being saved, hears why and is given no Thread.
+#[test]
+fn a_coordinator_the_disk_refuses_is_named_to_nobody() {
+    let (harness, project, _repo) = factory_project("coordinator-refused");
+    let taken = harness.dir.join("threads").join("1");
+    std::fs::write(&taken, "in the way").unwrap();
+    let mut callers = [call(&harness), call(&harness)];
+
+    slow::delay(Duration::from_millis(300));
+    for caller in &mut callers {
+        caller.ask("1", "coordinator.say", serde_json::json!({ "project": project, "text": "Hello" }));
+        // The Server has heard it before the next one speaks.
+        call(&harness).answer("2", "task.list", serde_json::json!({}));
+    }
+    let answers = callers.each_ref().map(Caller::next);
+    slow::delay(Duration::ZERO);
+    for answer in answers {
+        assert_eq!(answer["error"]["code"], "failed", "{answer}");
+    }
+
+    std::fs::remove_file(&taken).unwrap();
+    coordinator(&harness, &project);
 }
 
 /// The Coordinator started by the CLI's first word: its Thread and the

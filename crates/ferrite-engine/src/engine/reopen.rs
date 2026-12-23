@@ -1,15 +1,44 @@
 //! Reopening a parked Thread (ADR 0018, 0032). The read (its log read from
 //! the bounded base, its history replayed, its own files amended and
-//! marked open) touches nothing of the Engine's, so it runs on whichever
-//! thread its caller likes. A Server's launch reads its open Threads side
-//! by side, and its pump only takes each one in.
+//! marked open) touches nothing of the Engine's, so it runs on a thread of
+//! its own and the Engine only takes the Thread in. Until then the Thread
+//! is `opening`: whoever holds the Engine keeps what is asked of it, in
+//! order, for when it is open.
+
+use std::sync::mpsc::{Receiver, TryRecvError};
 
 use super::*;
-use crate::store::Revival;
+use crate::store::{LogAt, ResumePoint, Revival};
 
-/// A parked Thread to reopen (`Engine::reopen_later`), read on any thread.
+pub type Reading = Receiver<Result<Reopened, LoadError>>;
+
+/// A parked Thread being read (`Engine::revive`).
+pub(super) struct Opening {
+    read: Reading,
+    /// Whether its Session starts with it.
+    starts: bool,
+    /// It is a fork, written first: until it opens nobody lists it.
+    forked: bool,
+    /// Told once it is taken in, or could not be.
+    told: Settles,
+}
+
+impl Opening {
+    pub(super) fn over(&self) -> Receipt {
+        self.told.receipt()
+    }
+
+    pub(super) fn listed(&self) -> bool {
+        !self.forked
+    }
+}
+
+/// A parked Thread to reopen (`Engine::reopen_later`).
 pub struct Reopen {
     thread: ThreadId,
+    /// Its log's one writer: what is changed of the Thread meanwhile goes
+    /// through the same log.
+    writer: ThreadWriter,
     launch: Option<Launch>,
     store: Store,
     boot: Instant,
@@ -24,14 +53,6 @@ pub struct Reopened {
     revival: Revival,
     /// Its history replayed.
     start: Start,
-    /// When it was replayed: it is not let go again for a while.
-    read_at: Option<Instant>,
-    /// Where the read differs from the log: an agent's worktree gone while
-    /// parked goes back to main; a launch, or the saved arguments, name the
-    /// model, the effort and the conversation.
-    workspace: Option<WorkspaceBinding>,
-    model: Option<String>,
-    effort: Option<String>,
     resume: Option<String>,
     agent_args: Option<launch_args::LaunchArgs>,
     /// What its first Session starts with.
@@ -39,18 +60,23 @@ pub struct Reopened {
 }
 
 impl Reopen {
+    pub fn begin(self) -> Reading {
+        read_apart(move || self.read())
+    }
+
     /// Read the Thread's log from its bounded base and replay it with
     /// nothing running, amend what reopening changes, and mark it open.
     pub fn read(self) -> Result<Reopened, LoadError> {
         let Self {
             thread,
+            writer,
             launch,
             store,
             boot,
             registry,
         } = self;
         // Bounded: what Activity retains, not the whole log (ADR 0009).
-        let mut revival = store.revive(thread)?;
+        let mut revival = store.revive_on(thread, writer)?;
         let snapshot = revival.snapshot();
         let provider = snapshot.provider();
         // The board may still remember the Provider from before a handover.
@@ -61,9 +87,7 @@ impl Reopen {
                 .launch_provider
                 .is_none_or(|target| target == provider)
         });
-        let mut workspace = snapshot.workspace();
-        let model = snapshot.model();
-        let effort = snapshot.effort();
+        let workspace = snapshot.workspace();
         let resume = match &launch {
             Some(launch) => launch.resume.clone(),
             None => snapshot.resume_target().map(str::to_string),
@@ -81,8 +105,8 @@ impl Reopen {
                 let main = WorkspaceBinding::Main {
                     checkout: repo.clone(),
                 };
-                store.set_workspace(thread, &main, Some(revival.writer()))?;
-                workspace = Some(main);
+                let bound = PersistedBinding::from_live(&main);
+                revival.writer().amend(|facts| facts.workspace = Some(bound))?;
             }
         }
         let saved = launch_args::path(store.dir(), thread);
@@ -104,21 +128,19 @@ impl Reopen {
         let agent_args = first_args.clone().and_then(launch_args::LaunchArgs::later);
         let retuned = named.names_any();
         if launch.is_some() || retuned {
-            launch_args::save(&saved, agent_args.as_ref())?;
+            launch_args::change(agent_args.as_ref())
+                .and_then(|change| store.documents().unasked().promise(saved, change, Vec::new()))?
+                .wait()
+                .map_err(io::Error::other)?;
         }
-        let model = named.model.or(model);
-        let effort = named.effort.or(effort);
         if retuned {
-            store.set_tuning(
-                thread,
-                model.clone(),
-                effort.clone(),
-                Some(revival.writer()),
-            )?;
+            revival.writer().amend(|facts| {
+                facts.model = named.model.or(facts.model.take());
+                facts.effort = named.effort.or(facts.effort.take());
+            })?;
         }
 
-        let dir = store.dir().join(thread.to_string());
-        let mut start = Start::new(boot, store.activity_limits(), &dir);
+        let mut start = Start::read(boot, &store, thread);
         if let Some(error) = unreadable_args {
             start.say(format!(
                 "the launch arguments saved for this Thread could not be read ({error}); \
@@ -141,7 +163,7 @@ impl Reopen {
             crate::providers::prompts_read(provider, resume.as_deref(), ids)
         });
         for text in unheard {
-            revival.writer().record_prompt(&text)?;
+            revival.writer().record_prompt(&text);
             start.activity.apply(ActivityInput::Replay(Input::Prompt(text)));
         }
         start.activity.apply(ActivityInput::Connect {
@@ -152,10 +174,6 @@ impl Reopen {
             thread,
             revival,
             start,
-            read_at: Some(read_at),
-            workspace,
-            model,
-            effort,
             resume,
             agent_args,
             first_args,
@@ -163,13 +181,105 @@ impl Reopen {
     }
 }
 
+fn read_apart(read: impl FnOnce() -> Result<Reopened, LoadError> + Send + 'static) -> Reading {
+    let (told, reopened) = ferrite_core::doorbell::channel();
+    std::thread::spawn(move || {
+        ferrite_core::spawn::serve_the_operator();
+        let _ = told.send(read());
+    });
+    reopened
+}
+
+fn stopped() -> LoadError {
+    LoadError::Io(io::Error::other("its read stopped"))
+}
+
 impl Engine {
-    /// Reopen `thread` with no window to watch it, as a Server's launch
-    /// does, but read on this thread.
-    pub fn revive_unwatched(&mut self, thread: ThreadId) -> Result<(), LoadError> {
-        let reopened = self.reopen_later(thread)?.read()?;
-        self.take_unwatched(reopened);
+    /// Reopen a parked Thread: its history is replayed from the log into a
+    /// fresh Transcript, with nothing running in it (ADR 0032). Its Session
+    /// starts when the Thread is used, told where to resume. Whoever asked
+    /// is owed that it is open.
+    ///
+    /// With `launch` (`thread.revive`, ADR 0031) its arguments replace the
+    /// saved ones, and its Session carries on `launch.resume`'s
+    /// conversation, or starts a new one under the Thread's history when
+    /// there is none. The Thread keeps its id, as a Herdr pane does when its
+    /// agent is started again. Its Session starts now; one that cannot parks
+    /// the Thread again.
+    pub fn revive(&mut self, thread: ThreadId, launch: Option<Launch>) -> Result<(), LoadError> {
+        let starts = launch.is_some();
+        let read = self.reopen_with(thread, launch)?.begin();
+        let (told, opened) = Settles::pending();
+        let opening = Opening { read, starts, forked: false, told };
+        self.openings.insert(thread, opening);
+        self.store.documents().owe(opened);
         Ok(())
+    }
+
+    pub(super) fn settle_openings(&mut self) {
+        for (thread, opening) in std::mem::take(&mut self.openings) {
+            match opening.read.try_recv() {
+                Ok(read) => self.open_read(opening, read),
+                Err(TryRecvError::Empty) => {
+                    self.openings.insert(thread, opening);
+                }
+                Err(TryRecvError::Disconnected) => self.open_read(opening, Err(stopped())),
+            }
+        }
+    }
+
+    pub(super) fn await_openings(&mut self) {
+        ferrite_core::disk::pump::waits();
+        for (_, opening) in std::mem::take(&mut self.openings) {
+            let read = opening.read.recv().unwrap_or_else(|_| Err(stopped()));
+            self.open_read(opening, read);
+        }
+    }
+
+    fn open_read(&mut self, opening: Opening, read: Result<Reopened, LoadError>) {
+        let opened = read.map_err(|error| error.to_string()).and_then(|reopened| {
+            let thread = reopened.thread;
+            let first_args = self.take_in(reopened).map_err(|error| error.to_string())?;
+            if !opening.starts {
+                return Ok(());
+            }
+            self.start_session(thread, first_args.as_ref()).or_else(|error| {
+                self.park(thread).map_err(|error| error.to_string())?;
+                Err(error.to_string())
+            })
+        });
+        if opening.forked && opened.is_err() {
+            // It may be on disk all the same: from here on it is parked.
+            self.parked_listing.moved();
+        }
+        opening.told.settle(opened);
+    }
+
+    /// Write `source`'s conversation before `prompt` as a new Thread
+    /// (`Store::write_fork`) and read that one to open, on a thread of its
+    /// own. It is `opening` from here on, though the disk may not have it
+    /// yet: the fork, and the receipt of its opening.
+    pub(super) fn fork_apart(
+        &mut self,
+        source: LogAt,
+        prompt: Option<String>,
+        native: Option<ResumePoint>,
+        said: impl FnOnce(&Store, ThreadId) + Send + 'static,
+    ) -> io::Result<(ThreadId, Receipt)> {
+        let minted = self.store.mint()?;
+        let thread = minted.0;
+        let store = self.store.clone();
+        let boot = self.boot;
+        let registry = (*self.registry).clone();
+        let read = read_apart(move || {
+            store.write_fork(minted, source, prompt.as_deref(), native.as_ref())?;
+            said(&store, thread);
+            let writer = store.take(thread)?;
+            Reopen { thread, writer, launch: None, store, boot, registry }.read()
+        });
+        let (told, opened) = Settles::pending();
+        self.openings.insert(thread, Opening { read, starts: false, forked: true, told });
+        Ok((thread, opened))
     }
 
     /// A parked Thread's reopening, to read on another thread
@@ -182,32 +292,22 @@ impl Engine {
     /// of its history yet, so none of it goes out (`publish`), and it is
     /// let go to its digest as soon as that is published: a launch holds
     /// only the Threads it is reading.
-    pub fn take_unwatched(&mut self, mut reopened: Reopened) {
+    pub fn take_unwatched(&mut self, mut reopened: Reopened) -> Result<(), LoadError> {
         reopened.start.activity.settle();
-        reopened.read_at = None;
-        self.take_in(reopened);
-    }
-
-    /// Open a parked Thread with nothing running in it, answering the
-    /// arguments its first Session starts with.
-    pub(super) fn reopen(
-        &mut self,
-        thread: ThreadId,
-        launch: Option<Launch>,
-    ) -> Result<Option<launch_args::LaunchArgs>, LoadError> {
-        let reopened = self.reopen_with(thread, launch)?.read()?;
-        Ok(self.take_in(reopened))
+        let thread = reopened.thread;
+        self.take_in(reopened)?;
+        self.threads.get_mut(&thread).expect("taken in").read_back_at = None;
+        Ok(())
     }
 
     fn reopen_with(&self, thread: ThreadId, launch: Option<Launch>) -> Result<Reopen, LoadError> {
-        // Reopened while open, a Thread would be replaced whole: its live
-        // Session killed mid-turn, the records its log had not taken yet
-        // lost, and a second CLI started on the conversation.
-        if self.threads.contains_key(&thread) {
-            return Err(LoadError::Io(io::Error::other("the Thread is open")));
+        self.refuse_open(thread)?;
+        if self.waits_for(thread).is_some() {
+            return Err(LoadError::Io(io::Error::other("the Thread is opening, or its worktree is going")));
         }
         Ok(Reopen {
             thread,
+            writer: self.store.take(thread)?,
             launch,
             store: self.store.clone(),
             boot: self.boot,
@@ -215,45 +315,35 @@ impl Engine {
         })
     }
 
-    /// Open the Thread `reopened` read, as its log and the read say it.
-    fn take_in(
+    /// Reopened while open, a Thread would be replaced whole: its live
+    /// Session killed mid-turn, the records its log had not taken yet lost,
+    /// and a second CLI started on the conversation.
+    fn refuse_open(&self, thread: ThreadId) -> Result<(), LoadError> {
+        match self.threads.contains_key(&thread) {
+            true => Err(LoadError::Io(io::Error::other("the Thread is open"))),
+            false => Ok(()),
+        }
+    }
+
+    /// Open the Thread `reopened` read, as its log and the read say it,
+    /// answering the arguments its first Session starts with. Refused when
+    /// it opened meanwhile.
+    pub(super) fn take_in(
         &mut self,
         Reopened {
             thread,
             mut revival,
             start,
-            read_at,
-            workspace,
-            model,
-            effort,
             resume,
             agent_args,
             first_args,
         }: Reopened,
-    ) -> Option<launch_args::LaunchArgs> {
+    ) -> Result<Option<launch_args::LaunchArgs>, LoadError> {
+        self.refuse_open(thread)?;
         let writer = revival.take_writer();
         let snapshot = revival.snapshot();
-        let mut state = Thread::fresh(
-            start,
-            None,
-            writer,
-            snapshot.provider(),
-            model,
-            effort,
-            resume,
-            workspace,
-            snapshot.session_project_root(),
-        );
-        state.title = snapshot.title().map(str::to_string);
-        state.snooze = snapshot.snooze();
-        state.owner = snapshot.owner().cloned();
-        state.delegated_from = snapshot.delegated_from().cloned();
-        state.cap = snapshot.cap();
-        state.pin = snapshot.pin().cloned();
+        let mut state = Thread::fresh(start, None, writer, resume);
         state.follow(&self.active_accounts);
-        state.pr_watch = snapshot.pr_watch().clone();
-        state.delegates = snapshot.delegates().clone();
-        state.project = snapshot.project_id();
         state.agent_args = agent_args;
         // A switch whose carry never went out (parked before the next
         // prompt) still owes it: the new Provider has heard nothing yet.
@@ -263,7 +353,8 @@ impl Engine {
         state.prompt_history = PromptHistory::new(snapshot.prompt_texts());
         state.resume_at = snapshot.resume_at();
         state.first_prompt_sent = revival.prompted();
-        state.read_back_at = read_at;
+        // It is not let go again for a while.
+        state.read_back_at = Some(ferrite_core::clock::instant());
 
         let owes_delivery = state.native_queue.holds_unsent();
         self.threads.insert(thread, state);
@@ -272,6 +363,6 @@ impl Engine {
         if owes_delivery {
             self.start_or_say(thread, "the queued prompts could not be sent");
         }
-        first_args
+        Ok(first_args)
     }
 }

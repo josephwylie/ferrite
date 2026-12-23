@@ -533,7 +533,8 @@ pub fn server_start(kept: PathBuf) -> Sample {
     let mut each = Vec::new();
     for thread in &reopen {
         let one = Instant::now();
-        if engine.revive_unwatched(*thread).is_err() {
+        let read = engine.reopen_later(*thread).and_then(ferrite_engine::engine::Reopen::read);
+        if read.map(|read| engine.take_unwatched(read)).is_err() {
             sample.errors += 1;
         }
         drop(engine.take_messages());

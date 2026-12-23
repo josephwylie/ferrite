@@ -1066,6 +1066,7 @@ fn a_machines_threads_sit_in_the_one_list_and_name_it_on_hover(cx: &mut TestAppC
     });
     cx.simulate_mouse_move(gpui::point(px(900.), px(500.)), None, gpui::Modifiers::none());
     tick(cx);
+    let card = debug_bounds(cx, format!("nav-thread-{}", on(on_box, theirs))).expect("box's row");
     cx.simulate_mouse_move(card.center(), None, gpui::Modifiers::none());
     tick(cx);
     let said = hover_card(cx);

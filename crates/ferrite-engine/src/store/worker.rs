@@ -1,18 +1,20 @@
-//! The store's worker (ADR 0009): every sync of every log runs here, on a
-//! handle of its own and outside the writer's lock, so no keystroke waits
-//! for one. Records are written where they are accepted — into the page
-//! cache, which every reader sees at once — and synced here: behind a
-//! barrier as soon as they are written, through the drive's cache at least
-//! every 30 s. The marks that vouch for what precedes them are appended
-//! here, only once that is synced; and a parked Thread is finished here:
-//! its open marker removed, a final mark, a full sync.
+//! The store's worker (ADR 0009): it looks after every open log's syncs.
+//! Records are written into the page cache, which every reader sees at once,
+//! and synced behind a barrier as soon as they are, through the drive's
+//! cache at least every 30 s. The marks that vouch for what precedes them
+//! are appended only once that is synced; and a parked Thread is finished:
+//! its open marker removed, a final mark, a full sync. Each log syncs on a
+//! thread of its own (`Log::sync`), so a slow drive under one delays no
+//! other; the worker says when, and tries again what failed.
 
-use super::{Shared, SyncLevel, WriterState, OPEN_MARKER, OPEN_STATE_MARKER};
+use super::log::Log;
+use super::Shared;
+use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How often the worker looks without being asked: for full syncs that
-/// have come due and syncs that failed and are retried.
+/// have come due, and what failed and is tried again.
 const SWEEP: Duration = Duration::from_millis(500);
 
 pub(super) struct Worker {
@@ -24,10 +26,12 @@ pub(super) struct Worker {
 
 #[derive(Default)]
 pub(super) struct Queue {
-    live: Vec<Weak<Mutex<WriterState>>>,
-    /// Writers their owners let go of — parked Threads, dropped writers —
-    /// held until everything they wrote is synced.
-    pub(super) held: Vec<Arc<Mutex<WriterState>>>,
+    /// Every log there is. A Thread has one at a time: whoever opens or
+    /// changes one that is still followed is given that one.
+    live: Vec<Weak<Log>>,
+    /// Logs their owners let go of (parked Threads, dropped writers), held
+    /// until all they were handed is synced.
+    pub(super) held: Vec<Arc<Log>>,
     dirty: bool,
 }
 
@@ -36,25 +40,22 @@ pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Queue {
-    /// The live writers still alive.
-    #[cfg(any(test, feature = "test-support"))]
-    pub(super) fn live_writers(&self) -> Vec<Arc<Mutex<WriterState>>> {
+    pub(super) fn logs(&self) -> Vec<Arc<Log>> {
         self.live.iter().filter_map(Weak::upgrade).collect()
     }
 
-    /// Every writer, live or held.
-    pub(super) fn writers(&self) -> Vec<Arc<Mutex<WriterState>>> {
+    fn log(&self, path: &Path) -> Option<Arc<Log>> {
         self.live
             .iter()
             .filter_map(Weak::upgrade)
-            .chain(self.held.iter().cloned())
-            .collect()
+            .find(|log| log.path() == path && log.closed().is_none())
     }
 }
 
 impl Worker {
-    /// Wait for the worker's next pass, or `timeout`. Holds no writer.
+    /// Wait for the worker's next pass, or `timeout`. Holds no log.
     pub(super) fn wait_pass(&self, timeout: Duration) {
+        ferrite_core::disk::pump::waits();
         let queue = self.queue();
         let _ = self
             .passed
@@ -62,27 +63,43 @@ impl Worker {
             .unwrap_or_else(PoisonError::into_inner);
     }
 
-    /// Let go of every writer held for the log at `path`, closing its
-    /// handle: Windows removes no directory a handle is open in.
-    pub(super) fn forget(&self, path: &std::path::Path) {
-        let gone: Vec<*const Mutex<WriterState>> = self
-            .held()
-            .iter()
-            .filter(|writer| lock(writer).path == path)
-            .map(Arc::as_ptr)
-            .collect();
-        self.queue()
-            .held
-            .retain(|writer| !gone.contains(&Arc::as_ptr(writer)));
+    /// Write what waits for the log at `path`, then close it for good: its
+    /// Thread is going.
+    pub(super) fn forget(&self, path: &Path) {
+        let logs: Vec<_> = self.queue().logs();
+        for log in logs.iter().filter(|log| log.path() == path) {
+            let _ = log.write();
+            log.close("its Thread was deleted");
+            // A sync under way holds the file too.
+            while log.syncing() {
+                self.wait_pass(Duration::from_millis(20));
+            }
+        }
+        self.queue().held.retain(|log| log.path() != path);
     }
 
-    /// The writers it holds, collected without holding any of them.
-    pub(super) fn held(&self) -> Vec<Arc<Mutex<WriterState>>> {
+    /// The logs it holds, collected without locking any of them.
+    pub(super) fn held(&self) -> Vec<Arc<Log>> {
         self.queue().held.clone()
     }
 
+    pub(super) fn log(&self, path: &Path) -> Option<Arc<Log>> {
+        self.queue().log(path)
+    }
+
+    /// The log followed at `path`, or the one `make` gives, followed from
+    /// here on.
+    pub(super) fn log_or(&self, path: &Path, make: impl FnOnce() -> Arc<Log>) -> Arc<Log> {
+        let mut queue = self.queue();
+        queue.log(path).unwrap_or_else(|| {
+            let log = make();
+            queue.live.push(Arc::downgrade(&log));
+            log
+        })
+    }
+
     /// Start the worker for one store. It lives while the store or any of
-    /// its writers does.
+    /// its logs does.
     pub(super) fn start(shared: Weak<Shared>) -> Arc<Self> {
         let worker = Arc::new(Self {
             queue: Mutex::new(Queue::default()),
@@ -101,15 +118,12 @@ impl Worker {
         lock(&self.queue)
     }
 
-    /// Follow a live writer: sync what it writes.
-    pub(super) fn follow(&self, writer: &Arc<Mutex<WriterState>>) {
-        self.queue().live.push(Arc::downgrade(writer));
-    }
-
-    /// Hold a writer its owner let go of until it is finished.
-    pub(super) fn hold(&self, writer: Arc<Mutex<WriterState>>) {
+    /// Hold a log its owner let go of until it is finished.
+    pub(super) fn hold(&self, log: &Arc<Log>) {
         let mut queue = self.queue();
-        queue.held.push(writer);
+        if !queue.held.iter().any(|held| Arc::ptr_eq(held, log)) {
+            queue.held.push(log.clone());
+        }
         queue.dirty = true;
         self.wake.notify_all();
     }
@@ -121,8 +135,9 @@ impl Worker {
     }
 
     fn run(&self, shared: Weak<Shared>) {
+        let mut swept = Instant::now();
         loop {
-            let writers: Vec<_> = {
+            let logs: Vec<_> = {
                 let mut queue = self.queue();
                 if !queue.dirty {
                     queue = self
@@ -132,147 +147,28 @@ impl Worker {
                         .0;
                 }
                 queue.dirty = false;
-                queue.live.retain(|writer| writer.strong_count() > 0);
+                queue.live.retain(|log| log.strong_count() > 0);
                 if shared.strong_count() == 0 && queue.live.is_empty() && queue.held.is_empty() {
                     return;
                 }
-                queue
-                    .live
-                    .iter()
-                    .filter_map(Weak::upgrade)
-                    .chain(queue.held.iter().cloned())
-                    .collect()
+                queue.logs()
             };
-            let mut again = false;
-            for writer in &writers {
-                again |= step(writer);
+            let sweep = swept.elapsed() >= SWEEP;
+            if sweep {
+                swept = Instant::now();
             }
-            // Never a writer's lock while holding the queue's: a writer's
-            // owner takes the queue's (to poke) while holding its own.
-            let finished: Vec<*const Mutex<WriterState>> = writers
-                .iter()
-                .filter(|writer| lock(writer).finished())
-                .map(Arc::as_ptr)
-                .collect();
-            drop(writers);
-            let mut queue = self.queue();
-            queue
-                .held
-                .retain(|writer| !finished.contains(&Arc::as_ptr(writer)));
-            queue.dirty |= again;
-            drop(queue);
-            self.passed.notify_all();
-        }
-    }
-}
-
-/// One step of one writer's syncing; whether it has more to do at once.
-fn step(writer: &Mutex<WriterState>) -> bool {
-    let (file, len, level, shared) = {
-        let mut state = lock(writer);
-        if let Some((marker, state_marker)) = state.unmark.take() {
-            // Parked: the operator's choice is durable first, and the next
-            // launch reopens nothing it should not.
-            if std::fs::File::create(&state_marker).is_err() {
-                state.unmark = Some((marker, state_marker));
-                return false;
-            }
-            let _ = std::fs::remove_file(&marker);
-        }
-        // A mark vouches for every line before it, so it follows their sync.
-        if state.synced == state.len && (state.mark_due() || state.parking && !state.park_marked) {
-            match state.mark() {
-                Ok(()) => state.park_marked |= state.parking,
-                Err(error) => {
-                    state.failure = Some(error.to_string());
-                    return false;
+            for log in &logs {
+                if sweep {
+                    log.sweep();
                 }
+                log.sync();
             }
-        }
-        // A park ends with one full sync, after its mark: barrier first.
-        let full_due = state.full_synced < state.len
-            && (state.parking && state.park_marked
-                || state.fully_synced.elapsed() >= state.full_sync_interval);
-        let level = if full_due {
-            SyncLevel::Full
-        } else if state.synced < state.len {
-            SyncLevel::Barrier
-        } else {
-            return false;
-        };
-        (state.synced_through.clone(), state.len, level, state.shared.clone())
-    };
-    let synced = shared.sync_in_worker(&file, level);
-    let mut state = lock(writer);
-    match synced {
-        Ok(()) => {
-            state.synced = state.synced.max(len);
-            if level == SyncLevel::Full {
-                state.full_synced = state.full_synced.max(len);
-                state.fully_synced = std::time::Instant::now();
-            }
-            state.failure = None;
-            #[cfg(any(test, feature = "test-support"))]
-            state.shared.journal("synced", len);
-            true
-        }
-        Err(error) => {
-            state.failure = Some(error.to_string());
-            false
-        }
-    }
-}
-
-impl WriterState {
-    /// Whether the worker is done with a writer its owner let go of.
-    pub(super) fn finished(&self) -> bool {
-        self.unmark.is_none()
-            && self.synced >= self.len
-            && (!self.parking || self.park_marked && self.full_synced >= self.len)
-    }
-
-    /// Hand this writer to the worker to finish: mark the log and sync it
-    /// through the drive's cache — and, for a parked Thread, remove its
-    /// open marker first.
-    pub(super) fn park(&mut self, parked: bool) {
-        if parked {
-            if let Some(thread) = self.path.parent() {
-                let store = thread.parent().unwrap_or(thread);
-                self.unmark = Some((thread.join(OPEN_MARKER), store.join(OPEN_STATE_MARKER)));
-            }
-        }
-        self.parking = true;
-        self.park_marked = self.since_mark() == 0;
-    }
-
-    /// What this writer holds and cannot write, kept beside the log for the
-    /// next revive to report (`Store::quit`).
-    pub(super) fn keep_pending(&mut self) {
-        let mut bytes = self
-            .pending_flush
-            .as_ref()
-            .map(|append| append.bytes[append.written..].to_vec())
-            .unwrap_or_default();
-        let frozen = self
-            .pending_flush
-            .as_ref()
-            .map_or(0, |append| append.records);
-        for record in &self.buffer[frozen..] {
-            if let Ok(line) = super::line(record) {
-                bytes.extend_from_slice(line.as_bytes());
-            }
-        }
-        if bytes.is_empty() {
-            return;
-        }
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let kept = self
-            .path
-            .with_file_name(format!("log.pending-{}-{n}.jsonl", std::process::id()));
-        if std::fs::write(&kept, bytes).is_ok() {
-            self.pending_flush = None;
-            self.buffer.clear();
+            drop(logs);
+            // Asked while the queue is held, so a log changed meanwhile is
+            // held again after this (`Log::end_again`). It waits for no
+            // log's file: whoever writes one takes the queue to poke.
+            self.queue().held.retain(|log| !log.finished());
+            self.passed.notify_all();
         }
     }
 }

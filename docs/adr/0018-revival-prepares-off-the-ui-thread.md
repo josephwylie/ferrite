@@ -70,13 +70,12 @@ the pump adopts it when ready or shows "could not start" in the Pane.
   until the start settles. A start that fails rolls the Thread back and
   forgets a reservation whose tree never stood (`forget_unmade`), and the
   refusal reaches the window as the first send's result.
-- A Thread opened outright (`thread.start`, a Factory Worker) still makes
-  its checkout before `open_choice` answers, on the loop: those callers
-  reply with the outcome, and a Thread left behind by a failed first start
-  would be rebound to the main checkout by the next worktree listing (an
-  unregistered worktree missing from git's list goes back to main) or hold
-  its Factory Task in Working. Moving them off the loop needs a reply that
-  waits for the start, as a first send's does.
+- A Thread opened outright (`thread.start`, a Factory Worker) makes its
+  checkout the same way (amended 2026-12-23). Whoever asked is answered
+  once the Thread's log is saved and its checkout stands (`Receipt`, ADR
+  0009). If git or the disk refuses, nothing of the Thread is left, the
+  asker hears why, and a Factory Task whose Worker it was stops with that
+  reason.
 
 ## Amendment (2026-12-02): a Server's launch reads its Threads side by side
 
@@ -108,5 +107,10 @@ Thread and 439 ms with twenty.
 - A launch's replay goes out to nobody. No window has attached and no ring
   holds the Thread, so its journal is settled before it is taken in. The
   pump no longer encodes every replayed input only to drop it.
-- Every other reopening (`revive`, `thread.revive`) reads and takes in on
-  the pump, in the order it always did.
+- Every other reopening (`revive`, `thread.revive`, a fork's new Thread)
+  reads the same way, on a thread of its own (amended 2026-12-23). Until it
+  is taken in the Thread is `opening`, and what is asked of it (a prompt, a
+  rename, a watch, an API request, the Factory's own act) waits in the one
+  list of acts that wait for a save, so it runs in the order it was asked.
+  Nothing asked of another Thread waits. The launch keeps its own rule
+  above: it still reads every open Thread before it answers anyone.

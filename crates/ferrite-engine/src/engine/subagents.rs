@@ -475,9 +475,7 @@ impl Engine {
                 now,
             );
         }
-        if let Err(err) = thread.writer.flush() {
-            thread.report_store_error(err);
-        }
+        thread.writer.flush();
         thread.state_changed = true;
         self.threads.mark_changed(parent);
         self.published.entry(parent).or_default().digest_owed = true;
@@ -990,9 +988,7 @@ pub(super) fn handle_managed_event(
                 now,
                 update,
             );
-            if let Err(err) = thread.writer.flush() {
-                thread.report_store_error(err);
-            }
+            thread.writer.flush();
         }
         SessionEvent::Activity(nested) => {
             let mapped = match nested {
@@ -1090,9 +1086,7 @@ pub(super) fn handle_managed_event(
                 now,
                 update,
             );
-            if let Err(err) = thread.writer.flush() {
-                thread.report_store_error(err);
-            }
+            thread.writer.flush();
         }
         SessionEvent::Closed { reason } => {
             let still_active = thread
@@ -1158,9 +1152,7 @@ fn fail_managed(
         now,
         update,
     );
-    if let Err(err) = thread.writer.flush() {
-        thread.report_store_error(err);
-    }
+    thread.writer.flush();
 }
 
 fn stop_one_managed(thread: &mut Thread, parent: ThreadId, sub_id: &str, why: GivenBack) -> ManagedSubagentInfo {
@@ -1214,9 +1206,7 @@ fn stop_one_managed(thread: &mut Thread, parent: ThreadId, sub_id: &str, why: Gi
             },
             now,
         );
-        if let Err(err) = thread.writer.flush() {
-            thread.report_store_error(err);
-        }
+        thread.writer.flush();
         thread.state_changed = true;
     }
     thread.managed_subagents[sub_id].info(parent)
@@ -1238,12 +1228,7 @@ fn record_activity(
             thread.buffer_history(accepted, applied.completed_tool_duration);
         }
         let session_event = SessionEvent::Activity(accepted.clone());
-        if let Err(err) = thread
-            .writer
-            .record_event(&session_event, applied.completed_tool_duration)
-        {
-            thread.report_store_error(err);
-        }
+        thread.writer.record_event(&session_event, applied.completed_tool_duration);
     }
     if let Some(update) = update {
         update.absorb(applied, true);

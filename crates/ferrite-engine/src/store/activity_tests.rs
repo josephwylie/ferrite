@@ -4,7 +4,7 @@ use ferrite_core::activity::{
     TranscriptCoverage,
 };
 use ferrite_core::{Decision, ToolResult, TurnOutcome};
-use std::cell::Cell;
+use super::log::flush_records;
 use std::time::Duration;
 
 fn store() -> (Store, ThreadId, ThreadWriter) {
@@ -40,9 +40,7 @@ fn content(agent: &str, id: Option<&str>, event: ExecutionEvent) -> ActivityEven
 }
 
 fn record(writer: &mut ThreadWriter, event: &ActivityEvent) {
-    writer
-        .record_event(&SessionEvent::Activity(event.clone()), None)
-        .unwrap();
+    writer.record_event(&SessionEvent::Activity(event.clone()), None);
 }
 
 fn replay_events(snapshot: &ThreadSnapshot) -> Vec<ActivityEvent> {
@@ -182,7 +180,7 @@ fn attributed_facts_round_trip_with_native_identity_and_complete_payloads() {
     for event in &expected {
         record(&mut writer, event);
     }
-    writer.flush().unwrap();
+    writer.write_now().unwrap();
     let snapshot = store.load(thread).unwrap();
     assert_eq!(replay_events(&snapshot), expected);
     let bytes = fs::read_to_string(store.log_path(thread)).unwrap();
@@ -198,18 +196,16 @@ fn attributed_facts_round_trip_with_native_identity_and_complete_payloads() {
 #[test]
 fn chronology_and_tool_durations_remain_scoped_across_main_and_children() {
     let (store, thread, mut writer) = store();
-    writer.record_prompt("operator prompt").unwrap();
-    writer
-        .record_event(
-            &SessionEvent::ToolCompleted {
-                id: "same-tool".into(),
-                output: "main".into(),
-                is_error: false,
-                result: ToolResult::Opaque,
-            },
-            Some(Duration::from_millis(11)),
-        )
-        .unwrap();
+    writer.record_prompt("operator prompt");
+    writer.record_event(
+        &SessionEvent::ToolCompleted {
+            id: "same-tool".into(),
+            output: "main".into(),
+            is_error: false,
+            result: ToolResult::Opaque,
+        },
+        Some(Duration::from_millis(11)),
+    );
     for (agent, ms) in [("alpha", 22), ("beta", 33)] {
         let event = content(
             agent,
@@ -221,14 +217,12 @@ fn chronology_and_tool_durations_remain_scoped_across_main_and_children() {
                 result: ToolResult::Opaque,
             },
         );
-        writer
-            .record_event(
-                &SessionEvent::Activity(event),
-                Some(Duration::from_millis(ms)),
-            )
-            .unwrap();
+        writer.record_event(
+            &SessionEvent::Activity(event),
+            Some(Duration::from_millis(ms)),
+        );
     }
-    writer.flush().unwrap();
+    writer.write_now().unwrap();
     let snapshot = store.load(thread).unwrap();
     let inputs = snapshot.activity_inputs();
     assert!(
@@ -303,7 +297,7 @@ fn pending_decisions_and_cancellations_never_enter_the_log_or_replay() {
             state: AgentStatus::Working,
         },
     );
-    writer.flush().unwrap();
+    writer.write_now().unwrap();
     assert!(!fs::read_to_string(store.log_path(thread))
         .unwrap()
         .contains("live-only-request-secret"));
@@ -319,15 +313,14 @@ fn pending_decisions_and_cancellations_never_enter_the_log_or_replay() {
 #[test]
 fn child_completion_flushes_after_main_idle_without_cross_actor_coalescing() {
     let (store, thread, mut writer) = store();
-    writer
-        .record_event(
-            &SessionEvent::TurnEnded {
-                outcome: TurnOutcome::Completed,
-                cost_usd: None,
-            },
-            None,
-        )
-        .unwrap();
+    writer.record_event(
+        &SessionEvent::TurnEnded {
+            outcome: TurnOutcome::Completed,
+            cost_usd: None,
+        },
+        None,
+    );
+    writer.write_now().unwrap();
     let idle_size = fs::metadata(store.log_path(thread)).unwrap().len();
     let facts = [
         content(
@@ -362,22 +355,20 @@ fn child_completion_flushes_after_main_idle_without_cross_actor_coalescing() {
     );
     let snapshot = store.load(thread).unwrap();
     assert_eq!(&replay_events(&snapshot)[..3], &facts);
-    assert!(writer.state().buffer.is_empty());
+    assert!(writer.disk(|disk| disk.buffer.is_empty()));
 }
 
 #[test]
 fn handover_excludes_child_prompts_and_text_and_reconciles_main_item_snapshots() {
     let (store, thread, mut writer) = store();
-    writer
-        .record_event(
-            &SessionEvent::Init {
-                session_id: "main-root".into(),
-                model: "model".into(),
-            },
-            None,
-        )
-        .unwrap();
-    writer.record_prompt("operator prompt").unwrap();
+    writer.record_event(
+        &SessionEvent::Init {
+            session_id: "main-root".into(),
+            model: "model".into(),
+        },
+        None,
+    );
+    writer.record_prompt("operator prompt");
     for execution in [
         ExecutionEvent::TextDelta { text: "par".into() },
         ExecutionEvent::TextDelta {
@@ -421,14 +412,12 @@ fn handover_excludes_child_prompts_and_text_and_reconciles_main_item_snapshots()
             },
         ),
     );
-    writer.flush().unwrap();
+    writer.write_now().unwrap();
     assert_eq!(
         store.load(thread).unwrap().resume_target(),
         Some("main-root")
     );
-    writer
-        .record_handover(Provider::Claude, Provider::Codex, None)
-        .unwrap();
+    writer.record_handover(Provider::Claude, Provider::Codex, None);
     record(
         &mut writer,
         &content(
@@ -491,7 +480,7 @@ fn schema_eight_upgrade_retains_main_history_before_new_attributed_facts() {
         },
     );
     record(&mut writer, &event);
-    writer.flush().unwrap();
+    writer.write_now().unwrap();
     let after = store.load(thread).unwrap();
     assert_eq!(after.inputs(), before.inputs());
     assert_eq!(after.resume_target(), Some("old-main"));
@@ -506,7 +495,6 @@ fn schema_eight_upgrade_retains_main_history_before_new_attributed_facts() {
 struct FaultySink {
     bytes: Vec<u8>,
     fail_after: Option<usize>,
-    fail_sync: Cell<bool>,
 }
 impl Write for FaultySink {
     fn write(&mut self, input: &[u8]) -> io::Result<usize> {
@@ -526,15 +514,6 @@ impl Write for FaultySink {
         Ok(())
     }
 }
-impl DurableWrite for FaultySink {
-    fn sync(&self, _: SyncLevel) -> io::Result<()> {
-        if self.fail_sync.get() {
-            Err(io::Error::other("injected sync failure"))
-        } else {
-            Ok(())
-        }
-    }
-}
 
 #[test]
 fn partial_write_retry_preserves_buffer_and_never_duplicates_the_written_prefix() {
@@ -551,7 +530,6 @@ fn partial_write_retry_preserves_buffer_and_never_duplicates_the_written_prefix(
         &mut sink,
         &mut buffer,
         &mut pending,
-        Some(SyncLevel::Barrier),
         &mut |_, _| {}
     )
     .is_err());
@@ -566,7 +544,6 @@ fn partial_write_retry_preserves_buffer_and_never_duplicates_the_written_prefix(
         &mut sink,
         &mut buffer,
         &mut pending,
-        Some(SyncLevel::Barrier),
         &mut |_, _| {},
     )
     .unwrap();
@@ -576,71 +553,35 @@ fn partial_write_retry_preserves_buffer_and_never_duplicates_the_written_prefix(
 }
 
 #[test]
-fn sync_failure_retries_sync_without_reappending_already_written_records() {
-    let mut sink = FaultySink {
-        fail_sync: Cell::new(true),
-        ..Default::default()
-    };
-    let mut buffer = vec![Record::Text {
-        text: "first".into(),
-    }];
-    let expected = line(&buffer[0]).unwrap();
-    let mut pending = None;
-    assert!(flush_records(
-        &mut sink,
-        &mut buffer,
-        &mut pending,
-        Some(SyncLevel::Barrier),
-        &mut |_, _| {}
-    )
-    .is_err());
-    assert_eq!(buffer.len(), 1);
-    assert_eq!(sink.bytes, expected.as_bytes());
-    sink.fail_sync.set(false);
-    flush_records(
-        &mut sink,
-        &mut buffer,
-        &mut pending,
-        Some(SyncLevel::Barrier),
-        &mut |_, _| {},
-    )
-    .unwrap();
-    assert_eq!(sink.bytes, expected.as_bytes());
-    assert!(buffer.is_empty());
-}
-
-#[test]
 fn failed_writer_keeps_encoded_records_immutable_when_new_text_arrives() {
     let (store, thread, mut writer) = store();
-    writer
-        .record_event(
-            &SessionEvent::TextDelta {
-                text: "first".into(),
-            },
-            None,
-        )
-        .unwrap();
-    writer.state().file = File::open(store.log_path(thread)).unwrap(); // Read-only descriptor fails append.
-    assert!(writer.flush().is_err());
-    assert!(writer.state().buffered_since.is_some());
-    writer
-        .record_event(
-            &SessionEvent::TextDelta {
-                text: "second".into(),
-            },
-            None,
-        )
-        .unwrap();
+    writer.record_event(
+        &SessionEvent::TextDelta {
+            text: "first".into(),
+        },
+        None,
+    );
+    writer.break_writes();
+    assert!(writer.write_now().is_err());
+    assert!(writer.failure().is_some());
+    writer.record_event(
+        &SessionEvent::TextDelta {
+            text: "second".into(),
+        },
+        None,
+    );
+    assert!(writer.write_now().is_err());
     assert_eq!(
-        writer.state().buffer.len(),
+        writer.disk(|disk| disk.buffer.len()),
         2,
         "frozen prefix must not coalesce with new text"
     );
-    writer.state().file = OpenOptions::new()
+    let log = OpenOptions::new()
         .append(true)
         .open(store.log_path(thread))
         .unwrap();
-    writer.flush().unwrap();
+    writer.disk(|disk| disk.file = log);
+    writer.write_now().unwrap();
     assert_eq!(
         store.load(thread).unwrap().inputs(),
         vec![
@@ -689,12 +630,9 @@ fn child_cache_checkpoint_excludes_later_appends_and_unrelated_actors() {
             },
         ),
     );
-    writer.record_prompt("Main only").unwrap();
-    let checkpoint = writer.checkpoint().unwrap();
-    assert!(
-        writer.state().buffer.is_empty(),
-        "checkpoint is durable before worker starts"
-    );
+    writer.record_prompt("Main only");
+    let alpha = store.log_at(thread, &mut writer);
+    let absent = store.log_at(thread, &mut writer);
     record(
         &mut writer,
         &content(
@@ -705,11 +643,11 @@ fn child_cache_checkpoint_excludes_later_appends_and_unrelated_actors() {
             },
         ),
     );
-    writer.flush().unwrap();
+    writer.write_now().unwrap();
     assert_eq!(
         history_content(
             store
-                .agent_inputs_at(thread, &key("alpha"), checkpoint)
+                .agent_inputs_at(alpha, &key("alpha"))
                 .unwrap()
         ),
         vec![(
@@ -725,11 +663,17 @@ fn child_cache_checkpoint_excludes_later_appends_and_unrelated_actors() {
         2
     );
     assert!(store
-        .agent_inputs_at(thread, &key("absent"), checkpoint)
+        .agent_inputs_at(absent, &key("absent"))
         .unwrap()
         .is_empty());
     assert!(matches!(
-        store.agent_inputs_at(thread, &key("alpha"), u64::MAX),
+        activity::read_agent_inputs(
+            File::open(store.log_path(thread)).unwrap(),
+            thread,
+            &key("alpha"),
+            u64::MAX,
+            Default::default(),
+        ),
         Err(LoadError::Corrupt { .. })
     ));
 }
@@ -767,25 +711,23 @@ fn child_cache_reload_resolves_aliases_and_restores_only_target_timings() {
         },
     );
     for (agent, ms) in [("canonical", 31), ("other", 57)] {
-        writer
-            .record_event(
-                &SessionEvent::Activity(content(
-                    agent,
-                    Some("call"),
-                    ExecutionEvent::ToolCompleted {
-                        id: "same-call".into(),
-                        output: "done".into(),
-                        is_error: false,
-                        result: ToolResult::Opaque,
-                    },
-                )),
-                Some(Duration::from_millis(ms)),
-            )
-            .unwrap();
+        writer.record_event(
+            &SessionEvent::Activity(content(
+                agent,
+                Some("call"),
+                ExecutionEvent::ToolCompleted {
+                    id: "same-call".into(),
+                    output: "done".into(),
+                    is_error: false,
+                    result: ToolResult::Opaque,
+                },
+            )),
+            Some(Duration::from_millis(ms)),
+        );
     }
-    let checkpoint = writer.checkpoint().unwrap();
+    let checkpoint = store.log_at(thread, &mut writer);
     let inputs = store
-        .agent_inputs_at(thread, &key("provisional"), checkpoint)
+        .agent_inputs_at(checkpoint, &key("provisional"))
         .unwrap();
     assert!(
         matches!(&inputs[0], ActivityInput::Retain(Subject::Subagent(observed)) if observed == &key("canonical"))
@@ -820,7 +762,7 @@ fn bounded_cache_reload_marks_omitted_local_history_partial() {
             ),
         );
     }
-    writer.flush().unwrap();
+    writer.write_now().unwrap();
     let snapshot = store.load(thread).unwrap();
     let inputs = activity::agent_inputs(
         &snapshot.records,
@@ -871,7 +813,7 @@ fn child_cache_reload_keeps_oversized_records_on_disk_and_allows_reattachment() 
             },
         ),
     );
-    writer.flush().unwrap();
+    writer.write_now().unwrap();
     let snapshot = store.load(thread).unwrap();
     let inputs = activity::agent_inputs(
         &snapshot.records,
@@ -925,7 +867,7 @@ fn durable_replay_cannot_make_working_history_or_approvals_current() {
             },
         ),
     );
-    writer.flush().unwrap();
+    writer.write_now().unwrap();
     let mut activity = ferrite_core::activity::Activity::default();
     for input in store.load(thread).unwrap().activity_inputs() {
         let update = activity.apply(input);
@@ -945,21 +887,19 @@ fn durable_replay_cannot_make_working_history_or_approvals_current() {
 fn replay_timings_use_latest_completion_after_alias_resolution() {
     let (store, thread, mut writer) = store();
     for (agent, ms) in [("z-provisional", 31), ("a-canonical", 57)] {
-        writer
-            .record_event(
-                &SessionEvent::Activity(content(
-                    agent,
-                    Some("call"),
-                    ExecutionEvent::ToolCompleted {
-                        id: "reused-call".into(),
-                        output: "done".into(),
-                        is_error: false,
-                        result: ToolResult::Opaque,
-                    },
-                )),
-                Some(Duration::from_millis(ms)),
-            )
-            .unwrap();
+        writer.record_event(
+            &SessionEvent::Activity(content(
+                agent,
+                Some("call"),
+                ExecutionEvent::ToolCompleted {
+                    id: "reused-call".into(),
+                    output: "done".into(),
+                    is_error: false,
+                    result: ToolResult::Opaque,
+                },
+            )),
+            Some(Duration::from_millis(ms)),
+        );
     }
     record(
         &mut writer,
@@ -968,7 +908,7 @@ fn replay_timings_use_latest_completion_after_alias_resolution() {
             to: key("a-canonical"),
         },
     );
-    writer.flush().unwrap();
+    writer.write_now().unwrap();
     let restorations: Vec<_> = store
         .load(thread)
         .unwrap()
@@ -1002,7 +942,7 @@ fn cache_restores_historical_failure_rows_without_replacing_matching_live_status
             },
         );
     }
-    writer.flush().unwrap();
+    writer.write_now().unwrap();
     let mut activity = ferrite_core::activity::Activity::new(ferrite_core::activity::ActivityLimits {
         max_children: 0,
         ..Default::default()
@@ -1056,8 +996,10 @@ fn streaming_child_reader_recovers_torn_tail_and_refuses_future_header() {
             },
         ),
     );
-    let checkpoint = writer.checkpoint().unwrap();
+    let checkpoint = store.log_at(thread, &mut writer);
+    writer.write_now().unwrap();
     drop(writer);
+    store.settle_all();
     let mut file = OpenOptions::new()
         .append(true)
         .open(store.log_path(thread))
@@ -1070,7 +1012,7 @@ fn streaming_child_reader_recovers_torn_tail_and_refuses_future_header() {
         history_content(store.agent_inputs(thread, &key("child")).unwrap()),
         history_content(
             store
-                .agent_inputs_at(thread, &key("child"), checkpoint)
+                .agent_inputs_at(checkpoint, &key("child"))
                 .unwrap()
         )
     );
@@ -1085,12 +1027,13 @@ fn streaming_child_reader_recovers_torn_tail_and_refuses_future_header() {
             },
         ),
     );
-    writer.flush().unwrap();
+    writer.write_now().unwrap();
     assert_eq!(
         history_content(store.agent_inputs(thread, &key("child")).unwrap()).len(),
         2
     );
     drop(writer);
+    store.settle_all();
     fs::write(
         store.log_path(thread),
         "{\"schema\":999,\"provider\":\"claude\"}\n",
@@ -1129,7 +1072,7 @@ fn streaming_reader_filters_large_unrelated_history_and_late_aliases_in_two_pass
             ),
         );
         if index % 8 == 0 {
-            writer.flush().unwrap();
+            writer.write_now().unwrap();
         }
     }
     record(
@@ -1149,7 +1092,8 @@ fn streaming_reader_filters_large_unrelated_history_and_late_aliases_in_two_pass
             },
         ),
     );
-    let checkpoint = writer.checkpoint().unwrap();
+    writer.write_now().unwrap();
+    let checkpoint = fs::metadata(store.log_path(thread)).unwrap().len();
     let inputs = activity::read_agent_inputs(
         File::open(store.log_path(thread)).unwrap(),
         thread,
@@ -1173,6 +1117,7 @@ fn streaming_reader_filters_large_unrelated_history_and_late_aliases_in_two_pass
 fn schema_eight_child_scan_remains_empty_then_reads_appended_schema_nine() {
     let (store, thread, writer) = store();
     drop(writer);
+    store.settle_all();
     fs::write(
         store.log_path(thread),
         concat!(
@@ -1197,11 +1142,11 @@ fn schema_eight_child_scan_remains_empty_then_reads_appended_schema_nine() {
             },
         ),
     );
-    let checkpoint = writer.checkpoint().unwrap();
+    let checkpoint = store.log_at(thread, &mut writer);
     assert_eq!(
         history_content(
             store
-                .agent_inputs_at(thread, &key("child"), checkpoint)
+                .agent_inputs_at(checkpoint, &key("child"))
                 .unwrap()
         )
         .len(),

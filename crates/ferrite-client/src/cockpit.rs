@@ -121,12 +121,16 @@ enum Follow {
 struct Follows {
     done: std::sync::mpsc::Sender<(Follow, bool)>,
     to_do: std::sync::mpsc::Receiver<(Follow, bool)>,
+    /// The Threads this window deletes, each with whether that is answered.
+    /// Kept until the pump after its answer, so whoever asked has heard it
+    /// by the time the Thread is missing.
+    deleting: BTreeMap<ThreadKey, bool>,
 }
 
 impl Default for Follows {
     fn default() -> Self {
         let (done, to_do) = std::sync::mpsc::channel();
-        Self { done, to_do }
+        Self { done, to_do, deleting: BTreeMap::new() }
     }
 }
 
@@ -859,6 +863,11 @@ impl Cockpit {
     }
 
     fn follow(&mut self, follow: Follow, done: bool) {
+        if let Follow::Deleted(thread) = follow {
+            if let Some(answered) = self.follows.deleting.get_mut(&thread) {
+                *answered = true;
+            }
+        }
         match follow {
             // A Thread still open is another window's to show.
             Follow::Parked(thread) => {
@@ -953,6 +962,7 @@ impl Cockpit {
     /// One frame: each Engine's pump, then what changed for each Pane of
     /// this window, as its mirrors saw it.
     pub fn pump(&mut self) -> Vec<PaneUpdate> {
+        self.follows.deleting.retain(|_, answered| !*answered);
         for machine in self.machines.values_mut() {
             // Fold highlighter answers from the previous frame first, as
             // the Engine does for its own.
@@ -1447,6 +1457,7 @@ impl Cockpit {
     /// Delete a Thread for good: an `Err` answer says why not. The window
     /// never waits for it.
     pub fn delete(&mut self, thread: ThreadKey) -> Ask<()> {
+        self.follows.deleting.insert(thread, false);
         self.ask_on_then(thread, |thread| Op::Delete { thread }, done, Follow::Deleted(thread))
     }
 
@@ -1931,11 +1942,14 @@ impl Cockpit {
     }
 
     /// Every Thread the Servers have, open or parked, owned ones included:
-    /// a Thread in none of them is gone.
+    /// a Thread in none of them is gone. One this window deletes is known
+    /// until that is answered, though its Server lists it no more: what goes
+    /// with it goes on the answer.
     pub fn known_threads(&self) -> std::collections::HashSet<ThreadKey> {
         self.machines
             .values()
             .flat_map(|machine| machine.known().map(|thread| machine.key(thread)))
+            .chain(self.follows.deleting.keys().copied())
             .collect()
     }
 
