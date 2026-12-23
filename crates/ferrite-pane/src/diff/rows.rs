@@ -207,8 +207,9 @@ impl DiffView {
     }
 
     /// `row`'s code cut at its indent, with its colours, its changed words
-    /// and the find's occurrences on it.
-    fn code(&self, at: usize, file: &DiffFile, row: &Row, kind: DiffKind) -> (usize, String, Vec<Run>) {
+    /// and the find's occurrences on it, inked for the selection's ground
+    /// when `picked`.
+    fn code(&self, at: usize, file: &DiffFile, row: &Row, kind: DiffKind, picked: bool) -> (usize, String, Vec<Run>) {
         let text = row.text();
         let ink = file
             .ink(row)
@@ -216,6 +217,7 @@ impl DiffView {
             .filter(|(range, _)| text.is_char_boundary(range.start) && text.is_char_boundary(range.end))
             .map(|(range, class)| (range.clone(), crate::rich::syntax_style(*class)))
             .collect();
+        let ink = if picked { find::over_highlight(ink, 0..text.len()) } else { ink };
         let hue = if kind == DiffKind::Removed { DANGER } else { OK };
         let words: Vec<(Range<usize>, Paint)> =
             row.emphasis().iter().map(|chars| (bytes(&text, *chars), mix(hue, DIFF_WORD_ALPHA))).collect();
@@ -316,7 +318,7 @@ impl DiffView {
         } else {
             // The line's own indent stands as padding, so a wrapped line's
             // rest hangs under its code rather than the gutter.
-            let (indent, code, runs) = self.code(at, file, row, kind);
+            let (indent, code, runs) = self.code(at, file, row, kind, picked);
             div()
                 .pl(px(indent as f32 * cell))
                 .child(StyledText::new(SharedString::from(code)).with_highlights(runs))
