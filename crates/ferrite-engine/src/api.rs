@@ -1104,7 +1104,7 @@ fn settle(engine: &Engine, waiting: &mut Waiting, now: Instant) -> Option<Result
     };
     let seen = Seen {
         attention,
-        starting: view.starting(),
+        starting: view.session_starting(),
         ended: engine.ended_turn(waiting.thread).is_some(),
     };
     Some(match waiting.wait.observe(seen, now)? {

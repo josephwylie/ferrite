@@ -1142,11 +1142,11 @@ impl Thread {
     /// start it was asked for. A wake shows only once a prompt waits on it.
     fn starting(&self) -> bool {
         self.replacement.is_some()
-            || self
-                .session
-                .as_ref()
-                .is_some_and(SessionLifecycle::is_starting)
-                && (!self.woken || !self.native_queue.awaiting().is_empty())
+            || self.session_starting() && (!self.woken || !self.native_queue.awaiting().is_empty())
+    }
+
+    fn session_starting(&self) -> bool {
+        self.session.as_ref().is_some_and(SessionLifecycle::is_starting)
     }
 
     /// What its start waits on before its CLI can start (ADR 0057), while
@@ -6152,6 +6152,11 @@ impl<'a> ThreadView<'a> {
     /// state, and a wake shows only once a prompt waits on it (ADR 0032).
     pub fn starting(&self) -> bool {
         self.state.starting()
+    }
+
+    /// Its Session starts, shown or not: a prompt sent now waits for it.
+    pub fn session_starting(&self) -> bool {
+        self.state.replacement.is_some() || self.state.session_starting()
     }
 
     /// Is a turn running, or a start that shows? A prompt written now has
