@@ -36,9 +36,8 @@ use log::Log;
 pub use log::{CompletionFacts, ThreadWriter};
 mod owing;
 mod receipt;
-pub(crate) use receipt::Settles;
 pub use owing::Owing;
-pub use receipt::{apart, poll_all, wait_all, Receipt, Saved};
+pub use receipt::{apart, poll_all, wait_all, Receipt, Saved, Settles};
 mod worker;
 #[cfg(any(test, feature = "test-support"))]
 pub use worker::lock as worker_lock;

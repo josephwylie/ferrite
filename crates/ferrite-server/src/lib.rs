@@ -968,7 +968,7 @@ impl Server {
         // What is asked of a Thread being read waits its turn behind that.
         let turn = match &message {
             ClientMessage::Watch { thread, .. } => self.engine.ready(*thread),
-            ClientMessage::Unwatch { thread } => self.engine.reading(*thread),
+            ClientMessage::Unwatch { thread } => self.engine.waits_for(*thread),
             ClientMessage::Command(command) => self.engine.ready_for(&command.op),
             _ => None,
         };

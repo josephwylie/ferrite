@@ -15,18 +15,29 @@ pub(super) struct Reading {
 }
 
 impl Engine {
-    /// What is over once `thread`, being read to open or to be held again,
-    /// is read, or could not be.
-    pub fn reading(&self, thread: ThreadId) -> Option<Receipt> {
+    /// What `thread` waits for, whatever is asked of it: it is being read,
+    /// to open or to be held again, or it is shut (`shut`).
+    pub fn waits_for(&self, thread: ThreadId) -> Option<Receipt> {
         let opening = self.openings.get(&thread).map(reopen::Opening::over);
-        opening.or_else(|| self.readings.get(&thread).map(|reading| reading.told.receipt()))
+        opening
+            .or_else(|| self.readings.get(&thread).map(|reading| reading.told.receipt()))
+            .or_else(|| self.shut.get(&thread).filter(|open| open.poll().is_none()).cloned())
     }
 
-    /// `reading`, begun here for a let-go Thread: what must be over before
+    /// Keep these parked Threads from opening until what is given back is
+    /// settled or dropped: what they work in is being changed.
+    pub fn shut(&mut self, threads: impl IntoIterator<Item = ThreadId>) -> Settles {
+        let (open, over) = Settles::pending();
+        self.shut.retain(|_, open| open.poll().is_none());
+        self.shut.extend(threads.into_iter().map(|thread| (thread, over.clone())));
+        open
+    }
+
+    /// `waits_for`, its reading back begun here for a let-go Thread: what must be over before
     /// `thread` is acted on or watched.
     pub fn ready(&mut self, thread: ThreadId) -> Option<Receipt> {
-        if let Some(reading) = self.reading(thread) {
-            return Some(reading);
+        if let Some(turn) = self.waits_for(thread) {
+            return Some(turn);
         }
         let read = self.read_back_later(thread)?.begin();
         let (told, over) = Settles::pending();

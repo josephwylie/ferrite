@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use super::super::Server;
 use ferrite_engine::api::schema::{ProjectOpenParams, WorktreeCreateParams};
 use ferrite_engine::api::{self, ApiError, Code};
-use ferrite_engine::store::Owing;
+use ferrite_engine::store::{Owing, Receipt};
 use ferrite_core::project::ProjectId;
 use ferrite_core::protocol::{Done, Op, ProjectAction};
 use ferrite_core::settings::Settings;
@@ -208,6 +208,15 @@ impl Server {
             Ok((checkout.repo, bound().map_err(failed)?))
         };
         self.apart(look, move |server, looked| {
+            // One opened since would be left open in a tree that is gone.
+            let opening: Vec<Receipt> = looked
+                .iter()
+                .flat_map(|(_, bound)| bound)
+                .filter_map(|(thread, ..)| server.engine.waits_for(*thread))
+                .collect();
+            if !opening.is_empty() {
+                return server.once_saved(opening, move |server, _| server.remove_worktree(path, then));
+            }
             let parked = looked.and_then(|(repo, bound)| {
                 for (thread, ..) in &bound {
                     if server.engine.thread(*thread).is_some() {
@@ -220,18 +229,20 @@ impl Server {
                 Ok(parked) => parked,
                 Err(error) => return then(server, Owing::refused(error)),
             };
+            let threads: Vec<ThreadId> = bound.iter().map(|(thread, ..)| *thread).collect();
+            let gone = server.engine.shut(threads.iter().copied());
             let tree = path.clone();
             let remove = move || workspace::remove_worktree(&repo, &tree).map_err(failed);
             server.apart(remove, move |server, removed| {
                 let retired = server.owing(|server| {
                     removed?;
-                    let threads: Vec<ThreadId> = bound.iter().map(|(thread, ..)| *thread).collect();
                     for (thread, repo, path) in bound {
                         server.engine.retire_worktree(thread, repo, &path).map_err(failed)?;
                     }
                     server.engine.forget_worktree(&path).map_err(failed)?;
                     Ok(json!({ "removed": path, "parked": threads }))
                 });
+                gone.settle(Ok(()));
                 then(server, retired);
             });
         });

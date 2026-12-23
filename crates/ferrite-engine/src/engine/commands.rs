@@ -54,7 +54,7 @@ impl Engine {
     pub fn ready_for(&mut self, op: &Op) -> Option<Receipt> {
         let thread = op.thread()?;
         match is_routine(op) {
-            true => self.reading(thread),
+            true => self.waits_for(thread),
             false => self.ready(thread),
         }
     }

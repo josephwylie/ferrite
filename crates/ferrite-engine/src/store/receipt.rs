@@ -41,7 +41,7 @@ impl Receipt {
 /// The end of a receipt that says how the act went, and the only way to
 /// make one. Dropped before it did (a panic, or an act nobody ran), it
 /// settles the receipt as refused, so nobody waits for ever.
-pub(crate) struct Settles(Receipt);
+pub struct Settles(Receipt);
 
 impl Settles {
     pub(crate) fn pending() -> (Self, Receipt) {
@@ -53,7 +53,7 @@ impl Settles {
         self.0.clone()
     }
 
-    pub(crate) fn settle(self, saved: Saved) {
+    pub fn settle(self, saved: Saved) {
         self.end(saved);
     }
 

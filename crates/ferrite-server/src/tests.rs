@@ -4469,6 +4469,32 @@ fn repo_in(dir: &Path) -> PathBuf {
     repo
 }
 
+/// A Thread opened again while its worktree is being removed opens once
+/// that is over, in the repository's main checkout.
+#[test]
+fn a_thread_opened_while_its_worktree_goes_opens_on_main() {
+    let harness = start("reopened-while-removed");
+    let repo = repo_in(&harness.dir);
+    let mut window = attach(&harness.address);
+    let mut caller = call(&harness);
+    let start = serde_json::json!({ "cwd": repo, "worktree": true, "branch": "going" });
+    let started = caller.answer("1", "thread.start", start);
+    let info = &started["result"]["thread"];
+    let thread: ThreadId = serde_json::from_value(info["thread"].clone()).unwrap();
+    let tree = PathBuf::from(info["worktree"].as_str().expect("a worktree"));
+    window.until(|window| window.mirrors.view(thread).is_some());
+
+    caller.ask("2", "worktree.remove", serde_json::json!({ "path": tree }));
+    window.until(|window| window.mirrors.view(thread).is_none());
+    window.command(7, Op::Revive { thread });
+    let removed = caller.next();
+    assert_eq!(removed["result"]["parked"], serde_json::json!([thread]), "{removed}");
+    window.until(|window| window.mirrors.view(thread).is_some());
+    let open = caller.answer("3", "thread.get", serde_json::json!({ "thread": thread }));
+    assert!(open["result"]["thread"]["worktree"].is_null(), "{open}");
+    assert!(!tree.exists());
+}
+
 /// Herdr's worktree rules: a Thread starts in a new worktree on the branch
 /// it names, or opens one that stands; its worktree is removed only when
 /// clean, never forced, and its branch stays.

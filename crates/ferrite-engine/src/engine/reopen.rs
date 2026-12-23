@@ -292,8 +292,8 @@ impl Engine {
         if self.threads.contains_key(&thread) {
             return Err(LoadError::Io(io::Error::other("the Thread is open")));
         }
-        if self.openings.contains_key(&thread) {
-            return Err(LoadError::Io(io::Error::other("the Thread is opening")));
+        if self.waits_for(thread).is_some() {
+            return Err(LoadError::Io(io::Error::other("the Thread is opening, or its worktree is going")));
         }
         Ok(Reopen {
             thread,

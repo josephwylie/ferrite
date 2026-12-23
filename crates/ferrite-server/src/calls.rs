@@ -44,7 +44,7 @@ impl Server {
                     Method::AgentPrompt(_) | Method::AgentInterrupt(_) | Method::DecisionAnswer(_) => {
                         self.engine.ready(thread)
                     }
-                    _ => self.engine.reading(thread),
+                    _ => self.engine.waits_for(thread),
                 });
                 match turn {
                     // It waits its turn behind the Thread's reading.
