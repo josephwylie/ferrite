@@ -1,7 +1,8 @@
 //! What a slow or refusing disk does to a Thread, as its Engine shows it.
 
 use std::fs;
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc};
 
 use super::*;
 use crate::providers::{Cut, ForkAck, ForkRequest, Forked, RewindAck, RewindRequest, Rewound};
@@ -248,7 +249,7 @@ fn a_parked_threads_delegates_are_known_while_its_park_is_saved() {
     slow::delay(Duration::ZERO);
 }
 
-/// Windows may not delete a file that is open: the read ends first.
+/// Windows may not delete a file that is open: what reads it is done first.
 #[test]
 fn a_thread_deleted_while_its_log_is_read_leaves_nothing() {
     let store = Store::open(scratch("deleted-reading")).unwrap();
@@ -256,13 +257,17 @@ fn a_thread_deleted_while_its_log_is_read_leaves_nothing() {
     said.send(SessionEvent::TextDelta { text: "to be read".into() }).unwrap();
     until_shown(&mut engine, thread, "to be read");
     let (reading, begun) = mpsc::channel();
+    let read = Arc::new(AtomicBool::new(false));
+    let done = read.clone();
     let _answer = engine.threads[&thread].desk.ask(move |pages| {
         pages.reopening().unwrap();
         reading.send(()).unwrap();
         std::thread::sleep(Duration::from_millis(300));
+        done.store(true, Ordering::SeqCst);
     });
     begun.recv_timeout(PATIENCE).unwrap();
 
     engine.saved(io::Error::other, |engine| engine.delete(thread).map_err(io::Error::other)).unwrap();
     assert!(!store.dir().join(thread.to_string()).exists());
+    assert!(read.load(Ordering::SeqCst));
 }

@@ -10,6 +10,7 @@ use ferrite_core::activity::{
 };
 use ferrite_core::thread_log::heard::Heard;
 use ferrite_core::thread_log::page::Place;
+use ferrite_core::TurnOutcome;
 use ferrite_core::progress::{
     BackgroundTask, Phase, PlanStep, PlanTask, ProgressEvent, StepStatus, TaskStatus,
 };
@@ -445,6 +446,53 @@ fn windows_told_from_a_base_show_what_full_replays_show(seeds: u64) {
         bounded * 6 >= seeds as usize * 5,
         "only {bounded} of {seeds} windows were told less than half the log"
     );
+}
+
+/// A Subagent that was let go of, and a turn that ended in the background, are
+/// no rows: the window is told of them however long ago they were.
+#[test]
+fn a_window_told_from_a_base_knows_what_ended_long_before_it() {
+    let store = Store::open(scratch("revive-ended")).unwrap().scaled(16 * 1024, limits());
+    let checkout = "/fixture/repo".into();
+    let main = WorkspaceBinding::Main { checkout };
+    let (id, mut writer) = store.create(Provider::Claude, None, main).unwrap();
+    let key = AgentKey::new(Provider::Claude, "root", "child");
+    let child = AgentInfo {
+        parent: Some(Subject::Main),
+        ..AgentInfo::new(key.clone())
+    };
+    let ended = ActivityEvent::BackgroundTurnEnded {
+        outcome: TurnOutcome::Interrupted,
+        cost_usd: None,
+    };
+    for turn in 0..60 {
+        writer.record_prompt(&format!("turn {turn}"));
+        let completed = SessionEvent::TurnEnded { outcome: TurnOutcome::Completed, cost_usd: None };
+        writer.record_event(&completed, None);
+    }
+    for event in [ActivityEvent::Discovered(child), ActivityEvent::Detached { key }, ended] {
+        writer.record_event(&SessionEvent::Activity(event), None);
+    }
+    // The base: a turn that runs on.
+    writer.record_prompt("go on");
+    for _ in 0..20 {
+        let text = "word ".repeat(200);
+        writer.record_event(&SessionEvent::TextDelta { text }, None);
+    }
+    writer.write_fully().unwrap();
+    drop(writer);
+
+    let full = store.load(id).unwrap().activity_inputs();
+    let told = told(&store, id);
+    assert!(told.len() < full.len() / 2, "it is told from a base on");
+    let ends = |inputs| {
+        let activity = replayed(inputs);
+        let view = activity.view();
+        (view.children().len(), view.main().last_outcome().cloned())
+    };
+    let knows = ends(told);
+    assert_eq!(knows, (0, Some(TurnOutcome::Interrupted)));
+    assert_eq!(knows, ends(full));
 }
 
 /// A log that ends inside a turn — the Server crashed, was killed, or
