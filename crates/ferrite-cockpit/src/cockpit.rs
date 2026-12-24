@@ -1180,7 +1180,7 @@ impl CockpitView {
                     .and_then(|open| open.activity().subject(&selected))
                     .map(|subject| subject.revision())
                     .unwrap_or(0);
-                self.panes[index].update(cx, |pane, cx| pane.select_subject(selected.clone(), generation, cx));
+                self.panes[index].select_subject(selected.clone(), generation, cx);
                 let content_changed = update
                     .subjects
                     .iter()
