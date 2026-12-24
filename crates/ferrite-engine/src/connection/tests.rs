@@ -404,7 +404,7 @@ fn a_connection_let_go_closes_its_stream() {
     let dir = scratch("dropped");
     let path = address(&dir);
     let listener = listen(&path).unwrap();
-    let mut client = connect(&path).unwrap();
+    let mut client = ferrite_core::link::connect(&path).unwrap();
     let (heard, hear) = mpsc::channel();
     Connection::serve(1, listener.accept().unwrap(), heard, LAGGED_BYTES).unwrap();
     let Ok(Heard::Joined(1, connection)) = hear.recv() else {
