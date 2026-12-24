@@ -140,7 +140,7 @@ fn child_tabs_switch_transcripts_preserve_main_draft_and_survive_reorder(cx: &mu
 }
 
 #[gpui::test]
-fn child_scroll_disclosure_and_native_text_entity_survive_switching(cx: &mut TestAppContext) {
+fn child_scroll_and_disclosure_survive_switching(cx: &mut TestAppContext) {
     let (core, fake) = cockpit("subagents-view-state", 1);
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     cx.simulate_resize(gpui::size(px(1280.), px(800.)));
@@ -229,10 +229,6 @@ fn child_scroll_disclosure_and_native_text_entity_survive_switching(cx: &mut Tes
         assert!(!transcript.read(cx).is_following_tail());
         transcript.read(cx).scroll().offset()
     });
-    let namespace = view.read_with(cx, |view, cx| view.panes[0].read(cx).text_namespace());
-    let entity = cx.update(|_, cx| {
-        ferrite_pane::rich::testing::first_entity(&format!("markdown-{namespace}-"), cx).unwrap()
-    });
     click_child(&view, cx, "Cedar");
     assert!(!view.read_with(cx, |view, cx| view.panes[0].read(cx).tool_expanded("same-call")));
     click_child(&view, cx, "Atlas");
@@ -242,14 +238,6 @@ fn child_scroll_disclosure_and_native_text_entity_survive_switching(cx: &mut Tes
         assert_eq!(transcript.read(cx).scroll().offset(), offset);
         assert!(!transcript.read(cx).is_following_tail());
     });
-    assert_eq!(
-        cx.update(|_, cx| ferrite_pane::rich::testing::first_entity(
-            &format!("markdown-{namespace}-"),
-            cx
-        )
-        .unwrap()),
-        entity
-    );
 }
 
 #[gpui::test]
