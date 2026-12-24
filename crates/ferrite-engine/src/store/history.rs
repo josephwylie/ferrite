@@ -148,6 +148,12 @@ impl LogPages {
     /// Let go of all that was read: it is read again once it is asked for.
     pub fn let_go(&mut self) {
         self.forget();
+        self.rest();
+    }
+
+    /// Close its file until it is asked something: a process may hold only so
+    /// many open, and has more Threads than that. What was read is kept.
+    pub fn rest(&mut self) {
         self.index.log.close();
     }
 

@@ -1178,7 +1178,6 @@ impl Store {
             }
             log.open(
                 self,
-                file,
                 Tail {
                     facts: facts.clone(),
                     len: header.len() as u64,
@@ -1187,7 +1186,8 @@ impl Store {
                     mark_len: 0,
                     summary: Some(Summary::default()),
                 },
-            )
+            );
+            Ok(())
         };
         make()
             .inspect(|()| self.holds(id, true))
@@ -1248,7 +1248,7 @@ impl Store {
         let dir = self.dir.join(id.to_string());
         fs::create_dir(&dir)?;
         self.replace(id, log.as_bytes())
-            .map(|_| self.holds(id, true))
+            .map(|()| self.holds(id, true))
             .inspect_err(|_| {
                 let _ = fs::remove_dir_all(&dir);
             })
@@ -1942,7 +1942,8 @@ impl Store {
         Ok(())
     }
 
-    fn open_log(&self, id: ThreadId) -> Result<(File, Tail), LoadError> {
+    /// See that Thread `id`'s log can be appended to, and how it ends.
+    fn open_log(&self, id: ThreadId) -> Result<Tail, LoadError> {
         use std::io::BufRead;
         self.sweep_temps(id);
         let mut first = Vec::new();
@@ -1968,7 +1969,7 @@ impl Store {
     /// newest mark that parses — which vouches for every line before it —
     /// to the end. Every line in that stretch must parse; the first that
     /// does not, and everything after it, is repaired away (`repair`).
-    fn reopen(&self, id: ThreadId, first: &[u8]) -> Result<(File, Tail), LoadError> {
+    fn reopen(&self, id: ThreadId, first: &[u8]) -> Result<Tail, LoadError> {
         pump::waits();
         let header_end = first.len() as u64;
         let header: Header = serde_json::from_slice(first).map_err(|_| LoadError::Corrupt {
@@ -2012,23 +2013,19 @@ impl Store {
             readable = (end + 1).min(tail.len());
         }
         self.repair_tail(id, from, &tail, readable)?;
-        let file = OpenOptions::new().append(true).open(self.log_path(id))?;
-        let meta = file.metadata()?;
+        let meta = OpenOptions::new().append(true).open(self.log_path(id))?.metadata()?;
         let (last_mark, mark_len) = match mark {
             Some((at, mark_len, _, _)) => (Some(at), mark_len as usize),
             None => (None, 0),
         };
-        Ok((
-            file,
-            Tail {
-                facts,
-                len: meta.len(),
-                written: meta.modified()?,
-                last_mark,
-                mark_len,
-                summary,
-            },
-        ))
+        Ok(Tail {
+            facts,
+            len: meta.len(),
+            written: meta.modified()?,
+            last_mark,
+            mark_len,
+            summary,
+        })
     }
 
     /// Upgrade an older log to the current schema before anything is
@@ -2040,7 +2037,7 @@ impl Store {
         id: ThreadId,
         bytes: &[u8],
         parsed: Parsed,
-    ) -> Result<(File, Tail), LoadError> {
+    ) -> Result<Tail, LoadError> {
         pump::waits();
         let facts = parsed.snapshot.facts();
         let mut summary = Summary::default();
@@ -2061,22 +2058,18 @@ impl Store {
         let marked = line(&mark(&summary))?;
         let moved = queued.is_ok();
         let extra = queued.into_iter().flatten().chain([mark(&summary)]).collect();
-        let (file, _) = self.rewrite_from(id, bytes, parsed, |_| {}, extra)?;
+        let (len, _) = self.rewrite_from(id, bytes, parsed, |_| {}, extra)?;
         if moved {
             let _ = fs::remove_file(queue_file::path(&log));
         }
-        let len = file.metadata()?.len();
-        Ok((
-            file,
-            Tail {
-                facts,
-                len,
-                written: SystemTime::now(),
-                last_mark: Some(len - marked.len() as u64),
-                mark_len: marked.len(),
-                summary: Some(summary),
-            },
-        ))
+        Ok(Tail {
+            facts,
+            len,
+            written: SystemTime::now(),
+            last_mark: Some(len - marked.len() as u64),
+            mark_len: marked.len(),
+            summary: Some(summary),
+        })
     }
 
     /// Remove temp files a crash left beside one Thread's log. Only this
@@ -2208,7 +2201,7 @@ impl Store {
     /// byte for byte — never decoded and encoded again, so nothing an old
     /// writer wrote is normalised away — then `extra`. Anything unreadable
     /// past the records is kept beside the log first (`keep_damage`).
-    /// Answers an append handle on the new log, and what it now holds.
+    /// Answers how long the new log is, and what it now holds.
     /// Only an upgrade rewrites a log; every other change appends.
     fn rewrite_from(
         &self,
@@ -2217,7 +2210,7 @@ impl Store {
         parsed: Parsed,
         amend: impl FnOnce(&mut ThreadSnapshot),
         extra: Vec<Record>,
-    ) -> Result<(File, ThreadSnapshot), LoadError> {
+    ) -> Result<(u64, ThreadSnapshot), LoadError> {
         let Parsed {
             mut snapshot,
             readable,
@@ -2244,18 +2237,16 @@ impl Store {
         if readable < bytes.len() {
             self.keep_damage(id, readable as u64, &bytes[readable..])?;
         }
-        let file = self.replace(id, &contents)?;
+        self.replace(id, &contents)?;
         snapshot.schema = SCHEMA_VERSION;
-        Ok((file, snapshot))
+        Ok((contents.len() as u64, snapshot))
     }
 
     /// Put `contents` in place of a Thread's log so that a crash at any
     /// moment leaves one whole log or the other: written beside under a
     /// name of its own, synced through the drive's cache, renamed over, and
-    /// the rename itself made durable. Answers an append handle taken on
-    /// the new file before the rename, so every failure here happens while
-    /// the original log (and every handle on it) is still the real one.
-    fn replace(&self, id: ThreadId, contents: &[u8]) -> io::Result<File> {
+    /// the rename itself made durable.
+    fn replace(&self, id: ThreadId, contents: &[u8]) -> io::Result<()> {
         pump::waits();
         let path = self.log_path(id);
         let tmp = temp_beside(&path);
@@ -2266,20 +2257,18 @@ impl Store {
             file.write_all(&contents[..contents.len() / 2])?;
             return Err(io::Error::other("injected failure while writing"));
         }
-        let handle = (|| -> io::Result<File> {
+        (|| -> io::Result<()> {
             file.write_all(contents)?;
             #[cfg(any(test, feature = "test-support"))]
             if self.injected(ReplaceStep::Sync) {
                 return Err(io::Error::other("injected failure while syncing"));
             }
             self.shared.sync(&file, SyncLevel::Full)?;
-            let handle = OpenOptions::new().append(true).open(&tmp)?;
             #[cfg(any(test, feature = "test-support"))]
             if self.injected(ReplaceStep::Rename) {
                 return Err(io::Error::other("injected failure while renaming"));
             }
-            rename_over(&tmp, &path)?;
-            Ok(handle)
+            rename_over(&tmp, &path)
         })()
         .inspect_err(|_: &io::Error| {
             let _ = fs::remove_file(&tmp);
@@ -2290,8 +2279,7 @@ impl Store {
                 "injected failure making the rename durable",
             ));
         }
-        sync_dir(self.dir.join(id.to_string()).as_path())?;
-        Ok(handle)
+        sync_dir(self.dir.join(id.to_string()).as_path())
     }
 
     #[cfg(any(test, feature = "test-support"))]

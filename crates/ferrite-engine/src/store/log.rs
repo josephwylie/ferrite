@@ -83,11 +83,13 @@ enum Known {
 
 /// One Thread's log file.
 pub(super) struct Disk {
-    pub(super) file: File,
-    /// The same log, opened a second time for the syncs. On Windows a write
-    /// waits for a running sync through its own handle or a clone of it;
-    /// NTFS runs one through another handle beside it.
-    synced_through: Arc<File>,
+    /// To append to: open from a write, or a sync, until a sync covers all
+    /// there is (`rest`). A process may hold only so many files open, and has
+    /// more Threads than that.
+    file: Option<File>,
+    /// A test has it opened for reading, so that every write fails.
+    #[cfg(any(test, feature = "test-support"))]
+    stuck: bool,
     /// How much of the lines that wait first a write that failed left in the
     /// log: the next goes on after it.
     landed: usize,
@@ -410,13 +412,18 @@ impl ThreadWriter {
         read(lock(&self.log.disk).as_mut().expect("the log is open"))
     }
 
-    /// Make every later write fail, for a test: the descriptor becomes one
-    /// opened for reading.
+    /// Make every later write fail, for a test.
     #[cfg(any(test, feature = "test-support"))]
     pub fn break_writes(&self) {
+        self.stick(true);
+    }
+
+    /// Have its disk take no more, or take all again.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn stick(&self, stuck: bool) {
         let mut disk = lock(&self.log.disk);
         let disk = disk.as_mut().expect("the log is open");
-        disk.file = File::open(&disk.path).expect("the log opens for reading");
+        (disk.file, disk.stuck) = (None, stuck);
     }
 }
 
@@ -523,7 +530,7 @@ impl Log {
     pub(super) fn open_once<E: From<io::Error> + ToString>(
         self: &Arc<Self>,
         store: &Store,
-        open: impl FnOnce() -> Result<(File, Tail), E>,
+        open: impl FnOnce() -> Result<Tail, E>,
     ) -> Result<(), E> {
         let mut disk = self.disk();
         if let Some(why) = self.closed() {
@@ -532,7 +539,7 @@ impl Log {
         if disk.as_ref().is_some_and(|disk| disk.broken.is_none()) {
             return Ok(());
         }
-        let opened = open().and_then(|(file, tail)| Ok(self.place(&mut disk, store, file, tail)?));
+        let opened = open().map(|tail| self.place(&mut disk, store, tail));
         drop(disk);
         match opened {
             Ok(()) => self.wake(),
@@ -544,13 +551,11 @@ impl Log {
         Ok(())
     }
 
-    pub(super) fn open(&self, store: &Store, file: File, tail: Tail) -> io::Result<()> {
-        self.place(&mut self.disk(), store, file, tail)
+    pub(super) fn open(&self, store: &Store, tail: Tail) {
+        self.place(&mut self.disk(), store, tail);
     }
 
-    fn place(&self, disk: &mut Option<Disk>, store: &Store, file: File, tail: Tail) -> io::Result<()> {
-        pump::waits();
-        let synced_through = Arc::new(OpenOptions::new().write(true).open(&self.path)?);
+    fn place(&self, disk: &mut Option<Disk>, store: &Store, tail: Tail) {
         {
             let mut pending = lock(&self.pending);
             if pending.accepted == 0 {
@@ -562,8 +567,9 @@ impl Log {
             pending.opens = true;
         }
         *disk = Some(Disk {
-            file,
-            synced_through,
+            file: None,
+            #[cfg(any(test, feature = "test-support"))]
+            stuck: false,
             landed: 0,
             full_sync_interval: store.full_sync_interval,
             fully_synced: Instant::now(),
@@ -586,7 +592,6 @@ impl Log {
             #[cfg(any(test, feature = "test-support"))]
             shared: self.shared.clone(),
         });
-        Ok(())
     }
 
     /// The Thread's facts, as they were last changed, once they are read.
@@ -816,6 +821,10 @@ impl Log {
         // No commit may land later than whoever asked for it was told it did
         // not.
         let written = caught(|| self.write_entries(disk)).inspect_err(|error| self.refuse_commits(error));
+        // A write waits for a sync that runs unless it has the file already.
+        if !self.syncing() {
+            disk.rest();
+        }
         let mut pending = lock(&self.pending);
         heard(&mut pending.unwritable, &written);
         written
@@ -1025,12 +1034,16 @@ impl Log {
     }
 
     /// The syncs' next step: what to sync, how far, or nothing for now.
-    fn next_sync(&self, disk: &mut Disk) -> io::Result<Option<(Arc<File>, u64, SyncLevel)>> {
+    fn next_sync(&self, disk: &mut Disk) -> io::Result<Option<(File, u64, SyncLevel)>> {
         // A mark vouches for every line before it, so it follows their sync.
         if disk.wants_mark() {
             self.mark(disk)?;
         }
-        Ok(disk.next_sync())
+        let Some((len, level)) = disk.next_sync() else {
+            disk.rest();
+            return Ok(None);
+        };
+        Ok(Some((disk.sync_through()?, len, level)))
     }
 
     /// Parked: the operator's choice is durable first, and the next launch
@@ -1264,16 +1277,21 @@ pub(super) fn write_on(file: &mut impl Write, lines: &[u8], landed: &mut usize) 
     Ok(())
 }
 
-/// A file that takes half of the first write, and nothing after it.
+/// A file that takes half of the first write, and nothing after it, if it is
+/// to `tear`.
 #[cfg(any(test, feature = "test-support"))]
 struct Torn<'a> {
     file: &'a mut File,
+    tear: bool,
     wrote: bool,
 }
 
 #[cfg(any(test, feature = "test-support"))]
 impl Write for Torn<'_> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if !self.tear {
+            return self.file.write(bytes);
+        }
         if std::mem::replace(&mut self.wrote, true) {
             return Err(io::Error::other("injected failure half-way through a write"));
         }
@@ -1286,6 +1304,39 @@ impl Write for Torn<'_> {
 }
 
 impl Disk {
+    /// The log, opened to append to unless it is.
+    fn file(&mut self) -> io::Result<&mut File> {
+        if self.file.is_none() {
+            pump::waits();
+            let mut how = OpenOptions::new();
+            how.append(true);
+            #[cfg(any(test, feature = "test-support"))]
+            if self.stuck {
+                how = OpenOptions::new();
+                how.read(true);
+            }
+            self.file = Some(how.open(&self.path)?);
+        }
+        Ok(self.file.as_mut().expect("it was opened"))
+    }
+
+    /// Hold no file open once all that was written is synced.
+    fn rest(&mut self) {
+        if self.synced >= self.len {
+            self.file = None;
+        }
+    }
+
+    /// The log, opened a second time for one sync. On Windows a write waits for
+    /// a running sync through its own handle or a clone of it, and so does
+    /// opening the file; NTFS runs one through another handle beside it. So it
+    /// is open to write to as well, before the sync begins.
+    fn sync_through(&mut self) -> io::Result<File> {
+        pump::waits();
+        self.file()?;
+        OpenOptions::new().write(true).open(&self.path)
+    }
+
     fn note_subagents(&mut self, count: usize) {
         if let Some(summary) = self.summary.as_mut() {
             summary.subagents = Some(count as u64);
@@ -1320,13 +1371,17 @@ impl Disk {
     fn append(&mut self, lines: &[u8], quiet: bool) -> io::Result<()> {
         self.usable()?;
         self.keeping_modified(quiet, |log| {
+            let mut landed = log.landed;
             #[cfg(any(test, feature = "test-support"))]
-            let _writing = ferrite_core::disk::slow::log(&log.file);
+            let tear = log.shared.faults.tear_flush.load(Ordering::Relaxed);
+            let file = log.file()?;
             #[cfg(any(test, feature = "test-support"))]
-            if log.shared.faults.tear_flush.load(Ordering::Relaxed) {
-                return write_on(&mut Torn { file: &mut log.file, wrote: false }, lines, &mut log.landed);
-            }
-            write_on(&mut log.file, lines, &mut log.landed)
+            let _writing = ferrite_core::disk::slow::log(file);
+            #[cfg(any(test, feature = "test-support"))]
+            let file = &mut Torn { file, tear, wrote: false };
+            let written = write_on(file, lines, &mut landed);
+            log.landed = landed;
+            written
         })?;
         self.len += lines.len() as u64;
         Ok(())
@@ -1369,7 +1424,7 @@ impl Disk {
         self.synced == self.len && (self.mark_due() || self.ending() && !self.marked())
     }
 
-    pub(super) fn next_sync(&self) -> Option<(Arc<File>, u64, SyncLevel)> {
+    pub(super) fn next_sync(&self) -> Option<(u64, SyncLevel)> {
         // An ended log has one full sync, after its mark: barrier first.
         let full_due = self.full_synced < self.len
             && (self.ending() && self.marked()
@@ -1381,7 +1436,7 @@ impl Disk {
         } else {
             return None;
         };
-        Some((self.synced_through.clone(), self.len, level))
+        Some((self.len, level))
     }
 
     /// Whether a thread that syncs it has something to do. `clear`: no line
@@ -1459,7 +1514,8 @@ impl Disk {
     ) -> io::Result<R> {
         let result = write(self);
         if quiet {
-            let _ = self.file.set_modified(self.written);
+            let written = self.written;
+            let _ = self.file().and_then(|file| file.set_modified(written));
         } else if result.is_ok() {
             self.written = SystemTime::now();
         }
@@ -1480,11 +1536,14 @@ impl Disk {
         self.usable()?;
         let before = self.len;
         #[cfg(any(test, feature = "test-support"))]
-        let writing = ferrite_core::disk::slow::log(&self.file);
+        let fails = self.shared.faults.fail_commit.load(Ordering::Relaxed);
+        let file = self.file()?;
+        #[cfg(any(test, feature = "test-support"))]
+        let writing = ferrite_core::disk::slow::log(file);
         let written = (|| {
-            self.file.write_all(bytes)?;
+            file.write_all(bytes)?;
             #[cfg(any(test, feature = "test-support"))]
-            if self.shared.faults.fail_commit.load(Ordering::Relaxed) {
+            if fails {
                 return Err(io::Error::other("injected failure after the write"));
             }
             Ok(())

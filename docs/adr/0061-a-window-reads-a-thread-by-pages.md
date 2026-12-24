@@ -59,14 +59,13 @@ open at any moment (`store/history/window.rs`).
   the `LogPages`, takes one reading after another on a thread that lives
   while there are any, and answers off the pump. The log's own writing lane
   does not do it, because a first pass of a long log would hold back its
-  writes. A delete waits for the desk to close the file. A park does not:
-  the desk closes it once its last read is answered, so a history being sent
-  is sent whole.
+  writes. It has the file open only while it reads, for a process may hold
+  only so many (macOS 256, unless it asks for more). A delete waits for the
+  desk to close it. A park does not, so a history being sent is sent whole.
 - **What was read is let go once its Thread rests.** The desk lets go of the
-  index and the file a minute after the last question to a Thread at rest,
-  watched or not, and at once for one a Server's start took in. A Thread at
-  work asks again and again, so its index stays and reads on from where it
-  stopped.
+  index a minute after the last question to a Thread at rest, watched or not,
+  and at once for one a Server's start took in. A Thread at work asks again and
+  again, so its index stays and reads on from where it stopped.
 
 - **The link carries it as it is.** A window sends `watch` and is sent one
   `opening`, then every input after it with a `seq` one above the last
@@ -101,6 +100,8 @@ open at any moment (`store/history/window.rs`).
   to a Thread that rested, for each open Thread at a Server's start, and for
   each held one at a hand-off. Those are read side by side, one per core, so
   the longest log sets how long the windows wait: about a second for 220 MB.
+- On Windows opening a file waits for a sync of it that runs, so an answer may
+  wait for one of its own Thread's. No other window does.
 - A Server's own Transcript may start within a turn. What it draws from that
   (a suggestion after a very long answer) has the end of the turn and the
   prompt the index names.
