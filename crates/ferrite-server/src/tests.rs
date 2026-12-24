@@ -38,6 +38,7 @@ mod machine_restart;
 mod remote_handover;
 mod remote_operations;
 mod older_build;
+mod open_files;
 mod owned;
 mod restart;
 mod peers;

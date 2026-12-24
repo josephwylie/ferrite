@@ -214,6 +214,47 @@ pub fn renaming(_: &Path, _: &Path, rename: impl FnOnce() -> io::Result<()>) -> 
     rename()
 }
 
+/// The files under `dir` this process holds open now, each as often as it is
+/// open. An operating system allows a process only so many: macOS 256, unless
+/// it asks for more.
+pub fn open_files(dir: &Path) -> io::Result<Vec<PathBuf>> {
+    let dir = std::fs::canonicalize(dir)?;
+    Ok(all_open()?.into_iter().filter(|file| file.starts_with(&dir)).collect())
+}
+
+/// Handles are named by small multiples of four, and one not in use answers at
+/// once that it is not.
+#[cfg(windows)]
+fn all_open() -> io::Result<Vec<PathBuf>> {
+    use windows_sys::Win32::Storage::FileSystem::{GetFileType, FILE_TYPE_DISK};
+    // SAFETY: it only asks what a handle is.
+    let on_disk = |handle: &usize| unsafe { GetFileType(*handle as _) == FILE_TYPE_DISK };
+    Ok((4..1 << 18).step_by(4).filter(on_disk).filter_map(path).collect())
+}
+
+#[cfg(unix)]
+fn all_open() -> io::Result<Vec<PathBuf>> {
+    let open = std::fs::read_dir("/dev/fd")?;
+    Ok(open.flatten().filter_map(|fd| path_of(fd.file_name().to_str()?.parse().ok()?)).collect())
+}
+
+#[cfg(target_os = "macos")]
+fn path_of(fd: i32) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    let mut name = vec![0u8; libc::PATH_MAX as usize];
+    // SAFETY: the buffer is as long as the call asks; a refused one answers -1.
+    if unsafe { libc::fcntl(fd, libc::F_GETPATH, name.as_mut_ptr()) } == -1 {
+        return None;
+    }
+    name.truncate(name.iter().position(|byte| *byte == 0)?);
+    Some(std::ffi::OsString::from_vec(name).into())
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn path_of(fd: i32) -> Option<PathBuf> {
+    std::fs::read_link(format!("/proc/self/fd/{fd}")).ok()
+}
+
 /// Whether a sync is running.
 pub fn syncing() -> bool {
     !disk().syncing.is_empty()
