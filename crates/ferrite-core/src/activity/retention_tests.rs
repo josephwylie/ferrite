@@ -1054,3 +1054,31 @@ fn a_join_keeps_what_a_running_call_has_printed() {
         }
     }
 }
+
+/// What draws a Block knows it by its id, so a history made anew leaves the
+/// Blocks it still has their own, though older ones were trimmed.
+#[test]
+fn a_rebuild_leaves_the_blocks_their_names() {
+    let mut activity = Activity::new(ActivityLimits {
+        content_bytes_per_subject: 400,
+        ..ActivityLimits::default()
+    });
+    activity.apply(ActivityInput::Connect { generation: 1, at: Instant::now() });
+    let mut say = |id: &str, event| {
+        activity.apply(ActivityInput::Observe {
+            generation: 1,
+            event: ActivityEvent::MainContent { id: Some(id.into()), event },
+            at: Instant::now(),
+        });
+        let blocks = activity.main.transcript.blocks().iter();
+        blocks.map(|block| (block.id, block.markdown.clone())).collect::<Vec<_>>()
+    };
+    let mut before = Vec::new();
+    for turn in 0..20 {
+        before = say(&turn.to_string(), ExecutionEvent::Text { text: format!("{turn} {}\n\n", "w".repeat(40)) });
+    }
+    assert!(before.len() < 20, "older ones were trimmed");
+    say("aside", ExecutionEvent::Text { text: "aside\n\n".into() });
+    let after = say("aside", ExecutionEvent::Retract { ids: vec!["aside".into()] });
+    assert_eq!(after, before[before.len() - after.len()..]);
+}
