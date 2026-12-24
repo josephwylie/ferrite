@@ -558,9 +558,9 @@ impl CockpitView {
         let Some(open) = self.cockpit.read(cx).thread(thread) else {
             return;
         };
-        let Some(subject_view) = open.activity().subject(&subject) else {
+        if open.activity().subject(&subject).is_none() {
             return;
-        };
+        }
         let unread = open.history_unread().is_some();
         // What it drew stands until the rows it is to draw come. A passage has
         // its own.
