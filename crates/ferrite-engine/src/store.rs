@@ -652,32 +652,45 @@ impl LogFile {
     fn open(&self) -> io::Result<LogRead> {
         pump::waits();
         #[cfg(any(test, feature = "test-support"))]
-        ferrite_core::disk::slow::open_log();
+        ferrite_core::disk::slow::open_log(&self.path);
         Ok(LogRead {
             file: File::open(&self.path)?,
             #[cfg(any(test, feature = "test-support"))]
-            shared: self.shared.clone(),
+            opened: self.clone(),
         })
     }
 }
 
+/// On Windows a read of it and its close wait for a sync of the log that
+/// runs, as its opening does.
 struct LogRead {
     file: File,
     #[cfg(any(test, feature = "test-support"))]
-    shared: Option<std::sync::Arc<Shared>>,
+    opened: LogFile,
+}
+
+impl Drop for LogRead {
+    fn drop(&mut self) {
+        pump::waits();
+        #[cfg(any(test, feature = "test-support"))]
+        ferrite_core::disk::slow::close_log(&self.opened.path);
+    }
 }
 
 impl LogRead {
     fn len(&self) -> io::Result<u64> {
+        pump::waits();
         Ok(self.file.metadata()?.len())
     }
 }
 
 impl Read for &LogRead {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        #[cfg(any(test, feature = "test-support"))]
+        let _disk = ferrite_core::disk::slow::beside(&self.opened.path);
         let read = (&self.file).read(buf)?;
         #[cfg(any(test, feature = "test-support"))]
-        if let Some(shared) = &self.shared {
+        if let Some(shared) = &self.opened.shared {
             let counted = &shared.read_bytes;
             counted.fetch_add(read as u64, std::sync::atomic::Ordering::Relaxed);
         }
@@ -1541,7 +1554,7 @@ impl Store {
         pump::waits();
         let log = self.log_path(id);
         #[cfg(any(test, feature = "test-support"))]
-        let _disk = ferrite_core::disk::slow::open(&log);
+        let _disk = ferrite_core::disk::slow::beside(&log);
         fs::metadata(log).and_then(|meta| meta.modified()).ok()
     }
 

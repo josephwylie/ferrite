@@ -20,7 +20,7 @@ use super::lived::as_heard;
 use super::tests::read;
 use super::{Cuts, LogPages};
 use crate::store::compat_tests::scratch;
-use crate::store::{LogRead, Store, ThreadWriter};
+use crate::store::{LogFile, LogRead, Store, ThreadWriter};
 
 /// A Thread the Engine holds, its log, and a Reader of it.
 struct Thread {
@@ -490,8 +490,8 @@ fn a_log_that_could_not_be_read_is_read_anew() {
     thread.hear(told_anew("answer 3"));
     let question = thread.reader.ask().expect("the row is on no page here");
     let path = thread.store.log_path(thread.id);
-    let file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
-    let unreadable = Some(LogRead { file, shared: None });
+    let file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+    let unreadable = Some(LogRead { file, opened: LogFile::at(&path) });
     let log = std::mem::replace(&mut thread.history.index.log.file, unreadable);
     let end = thread.writer.end();
     assert!(thread.history.answer(&question, end).is_err());

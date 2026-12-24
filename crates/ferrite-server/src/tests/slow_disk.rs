@@ -175,6 +175,29 @@ fn a_keystroke_is_answered_while_a_slow_log_opens() {
     assert!(waited.worst < ANSWERED, "{waited:?}");
 }
 
+/// A window was given a Thread's history, and the log it was read from takes
+/// long to close, as behind a sync on Windows: another window types on, and
+/// what is asked of the log meanwhile is answered.
+#[test]
+fn a_keystroke_is_answered_while_a_log_that_was_read_closes() {
+    let waited = measure("disk-typing-closes", Duration::ZERO, |mut stage| {
+        stage.end_turn();
+        stage.go();
+        let store = stage.harness.dir.join("threads");
+        slow::closing(ANSWERED * 3 / 2);
+        for _ in 0..2 {
+            let histories = stage.window.histories;
+            stage.watch();
+            stage.window.until(|window| window.histories > histories);
+            let open = slow::open_files(&store).unwrap();
+            assert!(open.iter().any(|file| file.ends_with("log.jsonl")), "it still closes: {open:?}");
+        }
+        stage.rest();
+        slow::closing(Duration::ZERO);
+    });
+    assert!(waited.worst < ANSWERED, "{waited:?}");
+}
+
 /// A window opens the Thread while its words wait to be written: it reads
 /// each of them once, and those that follow.
 #[test]
