@@ -183,8 +183,21 @@ pub struct Find {
     query: Query,
     hits: Vec<Hit>,
     active: Option<usize>,
+    /// The text its host has not here.
+    pub rest: Rest,
     report: Rc<FindReport>,
     _edited: gpui::Subscription,
+}
+
+/// How a search stands of the text that is not where the bar is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Rest {
+    /// There is none, or it was searched.
+    #[default]
+    None,
+    Coming,
+    /// It could not be searched.
+    Unread,
 }
 
 impl Find {
@@ -205,6 +218,7 @@ impl Find {
             query: Query::default(),
             hits: Vec::new(),
             active: None,
+            rest: Rest::None,
             report: Rc::default(),
             _edited: subscription,
         }
@@ -262,16 +276,17 @@ impl Find {
         from: usize,
         cx: &App,
     ) -> bool {
-        let query = Query::new(self.field.read(cx).text());
+        let query = self.asked(cx);
+        let counts: Vec<_> = units.into_iter().map(|text| query.matches(text).len()).collect();
+        self.take(query, counts, from)
+    }
+
+    /// The same where the host counted how often each unit holds `query`.
+    pub fn take(&mut self, query: Query, counts: impl IntoIterator<Item = usize>, from: usize) -> bool {
         let changed = query != self.query;
         self.query = query;
-        self.hits = units
-            .into_iter()
-            .enumerate()
-            .flat_map(|(unit, text)| {
-                (0..self.query.matches(text).len()).map(move |ordinal| Hit { unit, ordinal })
-            })
-            .collect();
+        let hits = counts.into_iter().enumerate();
+        self.hits = hits.flat_map(|(unit, count)| (0..count).map(move |ordinal| Hit { unit, ordinal })).collect();
         self.active = if self.hits.is_empty() {
             None
         } else if changed || self.active.is_none() {
@@ -327,14 +342,21 @@ impl Find {
     }
 
     /// What the count reads: `3 of 17` (the prototype's `.find`), `no
-    /// matches`, or nothing before a query.
+    /// matches`, or nothing before a query. `3 of 17…` while the rest of the
+    /// text is searched, and `3 of 17 here` where it could not be.
     pub fn count(&self) -> Option<SharedString> {
         if self.query.needle.is_empty() {
             return None;
         }
+        let rest = match self.rest {
+            Rest::None => "",
+            Rest::Coming => "\u{2026}",
+            Rest::Unread => " here",
+        };
         Some(match self.active {
-            Some(at) => format!("{} of {}", at + 1, self.hits.len()).into(),
-            None => "no matches".into(),
+            Some(at) => format!("{} of {}{rest}", at + 1, self.hits.len()).into(),
+            None if self.rest == Rest::Coming => "searching\u{2026}".into(),
+            None => format!("no matches{rest}").into(),
         })
     }
 

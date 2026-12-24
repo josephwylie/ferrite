@@ -436,7 +436,7 @@ impl CockpitView {
         let rows = open.rows(&Subject::Main);
         let first = fork.began.as_ref()?.first(&rows)?;
         let asked = rows.iter().rev().find(|row| row.is_prompt())?.id();
-        let last = open.last(&Subject::Main).rows.last()?.id;
+        let last = open.transcript().blocks().last()?.id;
         (asked >= first && last > asked).then_some(asked..=last)
     }
 

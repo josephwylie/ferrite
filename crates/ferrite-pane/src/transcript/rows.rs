@@ -18,7 +18,7 @@ use super::project::Projected;
 use super::splice::RowDelta;
 use super::stretch::Live;
 use super::turns::Fold;
-use super::{ParentLink, TranscriptTail, Unread};
+use super::{More, ParentLink, TranscriptTail, Unread};
 use crate::file_links::Linked;
 use crate::pane::{AgentFaces, DisclosureId, TurnHeading, WorkingTail};
 
@@ -47,18 +47,20 @@ pub(crate) enum RowId {
     Unread(Rc<str>),
     /// What a package appends after the last row (the pending Decision).
     Tail,
-    /// Over the first row, when earlier history is not shown.
-    Boundary,
+    /// Over the first row, where the history goes on before it.
+    Above,
+    /// Under the last, where it goes on after it.
+    Below,
     /// The Thread on another machine that delegated this one, over the
     /// rows (and under the boundary, as T3's header holds it).
     Parent,
 }
 
 impl RowId {
-    /// The prompt a date line or a fold's row stands beside.
+    /// The prompt a fold's row stands under.
     pub(super) fn beside(&self) -> Option<BlockId> {
         match self {
-            Self::Divider(prompt) | Self::TurnFold(prompt) => Some(*prompt),
+            Self::TurnFold(prompt) => Some(*prompt),
             _ => None,
         }
     }
@@ -122,9 +124,12 @@ pub(crate) enum RowKind {
     /// A turn's next-steps box, while its steps are on offer
     /// (`ferrite_core::next_steps::offered`).
     NextSteps,
-    /// The line over the first row that says earlier history is not shown
-    /// (`RowShape::earlier`): a divider's neighbour, like a compaction.
-    Boundary,
+    /// The line over the first row that says more history is on its way
+    /// (`RowShape::above`), or could not be read: a divider's neighbour, like a
+    /// compaction.
+    Above,
+    /// The same under the last row (`RowShape::below`).
+    Below,
     /// A Delegate's `Delegate of …` divider (`RowShape::parent`), spaced as
     /// a date divider is.
     Parent,
@@ -134,7 +139,7 @@ impl RowKind {
     /// Whether the presentation adds the row after the transcript's newest,
     /// so it is not the content that follows what came before it.
     pub(super) fn trails(self) -> bool {
-        matches!(self, Self::Working | Self::LiveTail | Self::Unread | Self::Tail)
+        matches!(self, Self::Working | Self::LiveTail | Self::Unread | Self::Tail | Self::Below)
     }
 
     pub(super) fn of(block: &Block) -> Self {
@@ -205,8 +210,8 @@ pub(crate) struct RowShape {
     /// their turn's prompt came: the work keeps the spacing it had without
     /// one.
     pub held_open: HashSet<DisclosureId>,
-    /// The date lines and folds' rows that are not drawn yet, as they would
-    /// come between rows in view (`TranscriptView::draw_withheld`).
+    /// The folds' rows that are not drawn yet, as they would come between rows
+    /// in view (`TranscriptView::draw_withheld`).
     pub withheld: HashSet<RowId>,
     /// The messages on their way to the agent, oldest first: under the
     /// running turn that is to take them, over a line that says an agent is
@@ -215,9 +220,12 @@ pub(crate) struct RowShape {
     /// The row after the last (the pending Decision).
     pub tail: Option<TranscriptTail>,
     pub pending_call: Option<String>,
-    /// Earlier history exists that these blocks do not hold: a boundary
-    /// row heads the window.
-    pub earlier: Option<crate::transcript::Earlier>,
+    /// The history goes on before these blocks, or after them: a boundary row
+    /// says so at that end.
+    pub above: Option<More>,
+    pub below: Option<More>,
+    /// The stamp of the last prompt before them.
+    pub sent_above: Option<String>,
     /// A Thread on another machine delegated this one: its divider heads
     /// the rows (`TranscriptPresentation::parent`).
     pub parent: Option<ParentLink>,
@@ -434,12 +442,6 @@ impl TranscriptRows {
         self.projected.pages.iter().flat_map(|page| page.blocks.iter())
     }
 
-    /// The Blocks of every page but the newest.
-    pub(crate) fn older_blocks(&self) -> impl Iterator<Item = &Block> {
-        let older = self.projected.pages.split_last().map_or(&[][..], |(_, older)| older);
-        older.iter().flat_map(|page| page.blocks.iter())
-    }
-
     pub(crate) fn oldest(&self) -> Option<BlockId> {
         self.blocks().next().map(|block| block.id)
     }
@@ -604,8 +606,8 @@ pub(super) mod tests {
             .collect()
     }
 
-    /// Earlier history the window does not hold is said above its first
-    /// row, and only then.
+    /// History the window does not hold is said above its first row and under
+    /// its last, and only then.
     #[test]
     fn a_boundary_row_heads_a_window_that_starts_after_the_thread_did() {
         use RowKind::*;
@@ -613,11 +615,13 @@ pub(super) mod tests {
         prompt(&mut transcript, "go");
         text(&mut transcript, "Done.\n\n");
         let earlier = RowShape {
-            earlier: Some(crate::transcript::Earlier { copyable: true, unread: false, latest: true }),
+            above: Some(More::Coming),
             ..shape()
         };
-        assert_eq!(kinds(&transcript, &earlier)[..2], [Boundary, Prompt]);
+        assert_eq!(kinds(&transcript, &earlier)[..2], [Above, Prompt]);
         assert_eq!(kinds(&transcript, &shape())[0], Prompt);
+        let later = RowShape { below: Some(More::Coming), ..shape() };
+        assert_eq!(kinds(&transcript, &later).last(), Some(&Below));
     }
 
     /// A Delegate's divider heads its rows, under the boundary when there
@@ -637,10 +641,10 @@ pub(super) mod tests {
         };
         assert_eq!(kinds(&transcript, &delegated)[..2], [Parent, Prompt]);
         let both = RowShape {
-            earlier: Some(crate::transcript::Earlier { copyable: false, unread: false, latest: true }),
+            above: Some(More::Coming),
             ..delegated
         };
-        assert_eq!(kinds(&transcript, &both)[..3], [Boundary, Parent, Prompt]);
+        assert_eq!(kinds(&transcript, &both)[..3], [Above, Parent, Prompt]);
     }
 
     /// A `delegate_task` call folds with the calls that act until its

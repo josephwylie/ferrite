@@ -7,7 +7,7 @@ use ferrite_core::transcript::Body;
 use gpui::{div, prelude::*, px, AnyElement, App, Context, Entity, MouseButton, SharedString, Window};
 
 use super::actions::{actions_listener, answer_first, message_actions, message_time, MESSAGE_GROUP};
-use super::divider::{compaction_divider, date_divider, earlier_boundary, parent_divider};
+use super::divider::{boundary, compaction_divider, date_divider, parent_divider, Edge};
 use super::rows::{Held, RowKind, TranscriptRow};
 use super::{message_menu, turns, LineDisclosure, TranscriptEvent, TranscriptView, Unread};
 use crate::pane::{self, DisclosureId, DisclosureState};
@@ -228,8 +228,14 @@ impl TranscriptView {
                     .into_any_element(),
             };
         }
-        if row.kind() == RowKind::Boundary {
-            return earlier_boundary(self.input.presentation.earlier, view);
+        let presentation = &self.input.presentation;
+        let more = match row.kind() {
+            RowKind::Above => presentation.above.map(|more| (Edge::Above, more)),
+            RowKind::Below => presentation.below.map(|more| (Edge::Below, more)),
+            _ => None,
+        };
+        if let Some((edge, more)) = more {
+            return boundary(edge, more, view);
         }
         if let Some(fold) = row.fold() {
             return self.render_fold(fold, view, cx);

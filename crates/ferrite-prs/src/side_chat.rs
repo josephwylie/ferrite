@@ -45,36 +45,37 @@ use gpui::{
     SharedString, Window,
 };
 
-/// Where a side chat begins in its fork's history: past the last prompt of the
-/// Thread's, named by its stamp and how many before it share that stamp. It is
-/// read of all the history's prompts, held or not, and names no place in the
-/// log: a place moves when the log is upgraded.
+/// Where a side chat begins in its fork's history.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct Began {
-    sent_at: Option<String>,
-    same: usize,
+#[serde(untagged)]
+pub enum Began {
+    /// Past this row, the last of the Thread's; `None` where that had none.
+    After(Option<BlockId>),
+    /// Past the last prompt of the Thread's, by its stamp and how many before
+    /// it share that. A `panel.json` from before rows had names that last says
+    /// it so.
+    Stamped { sent_at: Option<String>, same: usize },
 }
 
 impl Began {
     /// A side chat that begins after all of `rows`.
     pub fn after(rows: &[Row]) -> Self {
-        let prompts = || rows.iter().filter(|row| row.is_prompt());
-        let sent_at = prompts().rev().find_map(|row| row.at());
-        Self {
-            same: prompts().filter(|row| row.at() == sent_at).count(),
-            sent_at: sent_at.map(str::to_owned),
-        }
+        Self::After(rows.last().map(Row::id))
     }
 
-    /// Its first row among `rows`, all of its fork's: the first thing it was
-    /// asked. `None` until it is asked something.
+    /// Its first row among `rows`, all of its fork's, held or not: the first
+    /// thing it was asked. `None` until it is asked something.
     pub fn first(&self, rows: &[Row]) -> Option<BlockId> {
         let mut prompts = rows.iter().filter(|row| row.is_prompt());
-        if let Some(last) = self.same.checked_sub(1) {
-            let stamp = self.sent_at.as_deref();
-            prompts.by_ref().filter(|row| row.at() == stamp).nth(last)?;
+        match self {
+            Self::After(last) => prompts.find(|row| Some(row.id()) > *last),
+            Self::Stamped { same: 0, .. } => prompts.next(),
+            Self::Stamped { sent_at, same } => {
+                prompts.by_ref().filter(|row| row.at() == sent_at.as_deref()).nth(same - 1)?;
+                prompts.next()
+            }
         }
-        prompts.next().map(Row::id)
+        .map(Row::id)
     }
 }
 

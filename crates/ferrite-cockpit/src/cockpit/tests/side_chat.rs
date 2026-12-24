@@ -694,7 +694,7 @@ fn a_long_reply_is_brought_back_whole(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("enter");
     tick(cx);
     let send = |event: SessionEvent| fake.streams.borrow()[1].send(event).unwrap();
-    let rows = ferrite_core::pane_update::DRAWN_ROWS + 40;
+    let rows = 2 * ferrite_core::activity::DRAWN + 40;
     for at in 0..rows {
         send(SessionEvent::TextDelta { text: format!("line {at}.\n\n") });
     }

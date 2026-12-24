@@ -3,6 +3,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::ops::RangeInclusive;
 use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
@@ -260,6 +261,48 @@ impl<'a> SubjectView<'a> {
     /// all that are here, oldest first.
     pub fn rows(self) -> Vec<Row<'a>> {
         self.state.rows()
+    }
+
+    /// Whether the rows here are all that were ever said.
+    pub fn is_whole(self) -> bool {
+        self.state.start.as_ref().is_none_or(|start| start.at == 0)
+    }
+
+    /// The first and the last row of the turn `row` is in, where that has ended
+    /// and is no more than `most` bytes of the log.
+    pub(super) fn turn_of(self, row: BlockId, most: u64) -> Option<RangeInclusive<BlockId>> {
+        let (gone, here) = (&self.state.gone.gists, self.state.transcript.blocks());
+        let [gone_to, here_to] =
+            [gone.partition_point(|it| it.row() <= row), here.partition_point(|it| it.id <= row)];
+        let above = here[..here_to].iter().rev().map(Row::Here).chain(gone[..gone_to].iter().rev().map(Row::Gone));
+        let mut below = gone[gone_to..].iter().map(Row::Gone).chain(here[here_to..].iter().map(Row::Here));
+        let near = |it: &Row| it.id().line().offset().abs_diff(row.line().offset()) <= most;
+
+        let last = above.clone().next().filter(|it| it.id() == row && it.ends_turn());
+        let end = last.or_else(|| below.find(|it| it.ends_turn() || !near(it))).filter(|it| it.ends_turn())?;
+        // Each prompt after the one that opened it is a steer.
+        let mut start: Option<Row> = None;
+        for it in above.take_while(|it| !it.ends_turn() || it.id() == row) {
+            if it.is_prompt() {
+                start = Some(it);
+            }
+            if !near(&start.unwrap_or(it)) {
+                return None;
+            }
+        }
+        let start = start?.id();
+        let long = end.id().line().offset() - start.line().offset();
+        (long <= most).then(|| start..=end.id())
+    }
+
+    /// The stamp of the last prompt before `row` that says when it was sent.
+    pub fn sent_before(self, row: BlockId) -> Option<&'a str> {
+        let SubjectState { gone, transcript, .. } = self.state;
+        let (gone, here) = (&gone.gists, transcript.blocks());
+        let gone = &gone[..gone.partition_point(|it| it.row() < row)];
+        let here = &here[..here.partition_point(|it| it.id < row)];
+        let mut above = here.iter().rev().map(Row::Here).chain(gone.iter().rev().map(Row::Gone));
+        above.find_map(|it| it.at().filter(|_| it.is_prompt()))
     }
 
     /// The background work of its whole history that runs no more, each by the

@@ -1,15 +1,16 @@
 //! Search across past Threads: what counts as said, in what order it is
 //! listed, and a log that moved between two searches.
 
+use std::ops::Range;
 use std::sync::{mpsc, Arc, Mutex};
 
-use ferrite_core::activity::{Activity, ActivityEvent, ActivityInput, AgentKey, ExecutionEvent, Subject};
+use ferrite_core::activity::{ActivityEvent, AgentKey, ExecutionEvent, Subject};
 use ferrite_core::checkout::WorkspaceChoice;
 use ferrite_core::prompt_queue::Admission;
-use ferrite_core::protocol::WireRecord;
-use ferrite_core::search::{Hit, Passage, Reply, Request, Who};
+use ferrite_core::search::{Hit, Who};
 use ferrite_core::thread_log::{Handed, LogRecord};
-use ferrite_core::transcript::Body;
+use ferrite_core::thread_log::page::Place;
+use ferrite_core::transcript::{BlockId, Body};
 use ferrite_core::DecisionAnswer;
 
 use super::compat_tests::{plant, scratch};
@@ -95,21 +96,30 @@ impl Searched {
     }
 
     fn ask(&self, query: &str) -> (Vec<Hit>, usize) {
-        match self.said.answer(&self.store, &Request::Find { query: query.into() }).unwrap() {
-            Reply::Found(found) => (found.hits, found.total),
-            reply => panic!("{reply:?}"),
-        }
+        let found = self.said.find(&self.store, query).unwrap();
+        (found.hits, found.total)
     }
 
     fn lines(&self, query: &str) -> Vec<String> {
         self.ask(query).0.into_iter().map(|hit| hit.line).collect()
     }
 
-    fn around(&self, hit: &Hit) -> Option<Passage> {
-        match self.said.answer(&self.store, &Request::Around { thread: hit.thread, at: hit.at }).unwrap() {
-            Reply::Around { passage } => passage,
-            reply => panic!("{reply:?}"),
-        }
+    fn drawn(&self, hit: &Hit) -> Vec<String> {
+        self.drawn_of(hit.thread, hit.lines.clone())
+    }
+
+    /// The prompts and the answers' paragraphs a transcript draws of `lines`.
+    fn drawn_of(&self, thread: ThreadId, lines: Range<Place>) -> Vec<String> {
+        let mut pages = self.store.pages(thread, std::sync::Weak::new());
+        let Range { start, end } = lines;
+        let names = BlockId::first(start)..=BlockId::first(end);
+        let page = pages.rows_of(&Subject::Main, &names, Place::LAST).unwrap();
+        let rows = page.map_or(Vec::new(), |page| page.rows_of(&names)).into_iter();
+        let said = rows.filter(|row| row.id.line() < end).filter_map(|row| match row.body {
+            Body::Prompt(text) => Some(text),
+            _ => row.markdown,
+        });
+        said.map(|text| text.trim().to_owned()).collect()
     }
 }
 
@@ -121,29 +131,6 @@ impl Drop for Searched {
 
 fn one(name: &str, inputs: &[Input]) -> Searched {
     Searched::new(name, &[(1, log(inputs))])
-}
-
-/// What a line replays as.
-fn replayed(record: &WireRecord) -> ActivityInput {
-    let WireRecord::Known(record) = record else { panic!("an unknown line") };
-    match record.input().expect("a line that shows") {
-        Input::Event(SessionEvent::Activity(event)) => ActivityInput::ReplayEvent(event),
-        input => ActivityInput::Replay(input),
-    }
-}
-
-/// The prompts and the answers' paragraphs a transcript draws of `records`.
-fn drawn(records: &[WireRecord]) -> Vec<String> {
-    let mut activity = Activity::default();
-    for record in records {
-        activity.apply(replayed(record));
-    }
-    let blocks = activity.view().subject(&Subject::Main).unwrap().transcript().blocks();
-    let said = blocks.iter().filter_map(|block| match &block.body {
-        Body::Prompt(text) => Some(text),
-        _ => block.markdown.as_ref(),
-    });
-    said.map(|text| text.trim().to_owned()).collect()
 }
 
 #[test]
@@ -303,9 +290,7 @@ fn what_is_said_is_what_a_transcript_draws() {
     let searched = one("said-fold", &inputs);
     let _ = searched.ask("anything");
     let kept = searched.said.messages(ThreadId::new(1));
-    let records: Vec<_> =
-        inputs.iter().map(|input| WireRecord::Known(Box::new(LogRecord::of(input, None).unwrap()))).collect();
-    assert_eq!(kept, drawn(&records));
+    assert_eq!(kept, searched.drawn_of(ThreadId::new(1), Place::FIRST..Place::LAST));
     assert_eq!(
         kept,
         ["first", "alpha beta", "gamma", "edited", "half an answer, whole", "told once"]
@@ -379,41 +364,22 @@ fn a_deleted_threads_words_go_with_it() {
     assert!(searched.lines("needle").is_empty());
 }
 
+/// However long a message is, and whatever stands round it: a hit has the
+/// lines of its own.
 #[test]
-fn a_passage_holds_the_message_and_its_neighbours_but_no_subagent() {
-    let mut inputs = vec![];
-    for turn in 0..200 {
-        inputs.push(prompt(&format!("question {turn} ")));
-        inputs.push(sent("2026-01-01T10:00:00Z", &format!("p{turn}")));
-        inputs.push(subagent("chatter"));
-        inputs.extend(tool(&format!("t{turn}")));
-        inputs.push(text(&format!("answer {turn} ")));
-    }
-    let searched = one("said-passage", &inputs);
-    let hit = &searched.ask("answer 100 ").0[0];
-    let passage = searched.around(hit).expect("still said");
-    assert!(passage.earlier && passage.later);
-    let said = drawn(&passage.records);
-    assert_eq!(said.first().map(String::as_str), Some("question 91"));
-    assert_eq!(said.last().map(String::as_str), Some("answer 110"));
-    assert_eq!(drawn(&passage.records[passage.message.clone()]), ["answer 100"]);
-    let children = passage.records.iter().any(|record| format!("{record:?}").contains("chatter"));
-    assert!(!children);
-
-    let first = &searched.ask("question 0 ").0[0];
-    let passage = searched.around(first).unwrap();
-    assert!(!passage.earlier && passage.later);
-    assert_eq!(passage.message.start, 0);
-}
-
-#[test]
-fn a_passage_is_cut_by_size_where_a_message_begins() {
-    let long = "word ".repeat(60 * 1024);
-    let inputs = [prompt("one"), text(&long), prompt("two"), text(&long), prompt("needle"), text(&long), text("x")];
-    let searched = one("said-passage-size", &inputs);
-    let passage = searched.around(&searched.ask("needle").0[0]).unwrap();
-    assert!(passage.earlier);
-    assert_eq!(drawn(&passage.records)[0], "two");
+fn a_hit_has_the_lines_of_its_message_and_no_others() {
+    let long = "word ".repeat(60 * 1024) + "needle";
+    let mut inputs = vec![prompt("question"), text("answer"), prompt("needle asked"), subagent("needle chatter")];
+    inputs.extend(tool("t"));
+    inputs.extend([text(&long), text(" and on"), prompt("next")]);
+    let searched = one("said-lines", &inputs);
+    let said = |line: &str| {
+        let (hits, _) = searched.ask("needle");
+        let hit = hits.iter().find(|hit| hit.line.contains(line)).expect("a hit");
+        searched.drawn(hit)
+    };
+    assert_eq!(said("asked"), ["needle asked"]);
+    assert_eq!(said("and on"), [long + " and on"]);
 }
 
 #[test]
@@ -423,7 +389,7 @@ fn a_message_a_rewind_took_is_said_to_be_gone() {
     let hit = searched.ask("needle").0.remove(0);
     let more = log(&[rewind("p1", 1)]);
     plant(&searched.dir, 1, &(start + more.strip_prefix(HEADER).unwrap().trim_start()));
-    assert_eq!(searched.around(&hit), None);
+    assert!(searched.drawn(&hit).is_empty());
 }
 
 #[test]
@@ -468,9 +434,7 @@ fn a_prompt_is_found_once_when_an_agent_has_it() {
     writer.write_now().unwrap();
     let (hits, total) = searched.ask("needle");
     assert_eq!((hits[0].line.as_str(), hits.len(), total), ("needle read", 1, 1));
-    let passage = searched.around(&hits[0]).expect("still said");
-    assert_eq!(drawn(&passage.records[passage.message.clone()]), ["needle read"]);
-    assert_eq!(drawn(&passage.records), ["go", "the harbour gate", "needle read"]);
+    assert_eq!(searched.drawn(&hits[0]), ["needle read"]);
 }
 
 /// Starts agents that say nothing, and keeps what each was sent.
@@ -572,9 +536,7 @@ fn a_hit_from_before_an_upgrade_is_the_same_message_after_it() {
     assert_eq!((again, hits.len()), (grown, 3));
 
     for hit in &hits {
-        let passage = searched.around(hit).expect("still said");
-        let said = drawn(&passage.records[passage.message.clone()]);
-        assert_eq!(said, [hit.line.as_str()]);
+        assert_eq!(searched.drawn(hit), [hit.line.as_str()]);
     }
     assert_eq!(searched.ask("needle"), (hits, 5), "and it is named as before");
 }

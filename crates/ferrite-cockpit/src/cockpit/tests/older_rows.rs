@@ -2,9 +2,8 @@
 //! holds: it is done all the same, or the Thread says why it cannot be.
 use super::background_work::{drawn, launch_command_in, open_background_tab};
 use super::*;
-use ferrite_core::activity::Subject;
+use ferrite_core::activity::{Subject, DRAWN};
 use ferrite_core::delegate::{DelegateId, Started};
-use ferrite_core::pane_update::DRAWN_ROWS;
 use ferrite_core::server::ServerId;
 
 fn say(fake: &Fake, event: SessionEvent) {
@@ -17,15 +16,15 @@ fn ends(fake: &Fake, outcome: ferrite_core::TurnOutcome) {
 
 /// `count` more rows of a turn than any Pane draws.
 fn go_on(fake: &Fake, cx: &mut gpui::VisualTestContext) {
-    for at in 0..DRAWN_ROWS + 40 {
+    for at in 0..2 * DRAWN + 40 {
         say(fake, SessionEvent::TextDelta { text: format!("line {at}\n\n") });
     }
     tick(cx);
 }
 
-/// Three quarters of the rows a Pane draws, of several pages.
+/// More rows than a Pane draws above those it shows, of several pages.
 fn go_on_for_pages(fake: &Fake, part: &str, cx: &mut gpui::VisualTestContext) {
-    for at in 0..DRAWN_ROWS * 3 / 8 {
+    for at in 0..DRAWN * 3 / 4 {
         say(fake, SessionEvent::TextDelta { text: format!("{}\n\n", "word ".repeat(2400)) });
         // A page starts where a call does.
         let (id, name) = (format!("{part}-{at}"), "Read".to_string());
@@ -71,7 +70,7 @@ fn open_again(view: &Entity<CockpitView>, thread: ThreadKey, cx: &mut gpui::Visu
 fn drawn_words(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext) -> String {
     view.read_with(cx, |view, cx| {
         let open = view.cockpit.read(cx).thread(view.panes[0].thread().unwrap()).unwrap();
-        plain_text(&open.last(&Subject::Main).rows)
+        drawn_text(&open)
     })
 }
 
@@ -118,7 +117,7 @@ fn a_prompt_that_cannot_be_read_is_said(cx: &mut TestAppContext) {
     view.update(cx, |view, cx| {
         // The row of an answer, which is no prompt.
         let open = view.cockpit.read(cx).thread(thread).unwrap();
-        let other = open.last(&Subject::Main).rows[0].id;
+        let other = open.drawn(&Subject::Main).unwrap().rows().next().unwrap().id;
         assert_ne!(other, gone);
         view.with_prompt(thread, other, "retry", |_, _, _| panic!("it is no prompt"), cx);
         // One no row has.

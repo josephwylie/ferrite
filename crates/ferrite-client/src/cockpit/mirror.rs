@@ -5,9 +5,9 @@
 
 use std::time::Instant;
 
-use ferrite_core::activity::Subject;
+use ferrite_core::activity::{Look, Subject};
 use ferrite_core::digest::Digest;
-use ferrite_core::pane_update::{PaneUpdate, DRAWN_ROWS};
+use ferrite_core::pane_update::PaneUpdate;
 use ferrite_core::protocol::{self, ClientMessage, Follower, ServerMessage, ThreadState, Told};
 use ferrite_core::ThreadId;
 
@@ -19,8 +19,6 @@ use view::{Facts, HeldDigest};
 struct Mirror {
     /// Empty while this window does not stream the Thread (ADR 0032).
     follower: Follower,
-    /// It heard, or shows, something since it last said what it lacks.
-    stirred: bool,
     facts: Option<Facts>,
     /// What every window reads of the Thread away from its Transcript.
     digest: Option<HeldDigest>,
@@ -114,7 +112,6 @@ impl Mirrors {
             return;
         };
         let was_unread = mirror.follower.unread().is_some();
-        mirror.stirred = true;
         let (updates, restarted) = (&mut self.updates, &mut self.restarted);
         mirror.follower.hear(message, boot, &mut |told| match told {
             Told::Opened => restarted.push(thread),
@@ -133,9 +130,6 @@ impl Mirrors {
         let unwatched = self.unwatched.drain(..);
         let mut says: Vec<_> = unwatched.map(|thread| ClientMessage::Unwatch { thread }).collect();
         for (&thread, mirror) in &mut self.threads {
-            if std::mem::take(&mut mirror.stirred) {
-                mirror.follower.reader_mut().look_at_last(DRAWN_ROWS);
-            }
             says.extend(mirror.follower.say(thread, self.boot.as_deref()));
         }
         says
@@ -145,13 +139,25 @@ impl Mirrors {
     pub fn show(&mut self, thread: ThreadId, subject: &Subject) {
         if let Some(mirror) = self.threads.get_mut(&thread) {
             mirror.follower.show(subject);
-            mirror.stirred = true;
         }
     }
 
     pub fn hide(&mut self, thread: ThreadId, subject: &Subject) {
         if let Some(mirror) = self.threads.get_mut(&thread) {
             mirror.follower.hide(subject);
+        }
+    }
+
+    /// A Pane looks elsewhere in `subject` now (`Follower::look`).
+    pub fn look(&mut self, thread: ThreadId, subject: &Subject, look: Look) -> bool {
+        let mirror = self.threads.get_mut(&thread);
+        mirror.is_some_and(|mirror| mirror.follower.look(subject, look))
+    }
+
+    /// Ask at once for what of its history could not be read.
+    pub fn ask_again(&mut self, thread: ThreadId) {
+        if let Some(mirror) = self.threads.get_mut(&thread) {
+            mirror.follower.ask_again();
         }
     }
 
@@ -172,8 +178,8 @@ impl Mirrors {
         for thread in std::mem::take(&mut self.restarted) {
             if let Some(mirror) = self.threads.get(&thread) {
                 let update = updated(&mut self.updates, thread);
-                let last = mirror.follower.reader().last(&Subject::Main, DRAWN_ROWS);
-                update.dirty = last.rows.iter().map(|block| block.id).collect();
+                let rows = mirror.follower.reader().rows(&Subject::Main);
+                update.dirty = rows.iter().map(|block| block.id).collect();
                 update.activity_changed = true;
             }
         }

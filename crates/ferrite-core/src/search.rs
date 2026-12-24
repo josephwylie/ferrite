@@ -1,6 +1,6 @@
-//! Search across past Threads (ADR 0060): what a window asks a Server, what
-//! comes back, and the one matcher both sides use, the Server to find a
-//! message and the window to mark its words.
+//! Search across past Threads (ADR 0060) and find in one: what a window asks
+//! a Server, what comes back, and the matchers both sides use, the Server to
+//! find a text and the window to mark its words.
 
 use std::cmp::Reverse;
 use std::ops::Range;
@@ -8,7 +8,9 @@ use std::ops::Range;
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 
-use crate::protocol::WireRecord;
+use crate::activity::Subject;
+use crate::thread_log::page::Place;
+use crate::transcript::{Block, BlockId};
 use crate::ThreadId;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -16,16 +18,15 @@ use crate::ThreadId;
 pub enum Request {
     /// The messages that hold every word of `query`.
     Find { query: String },
-    /// The message a hit names, with what stood round it.
-    Around { thread: ThreadId, at: u64 },
+    /// Every row of `subject` that says `needle`.
+    Within { thread: ThreadId, subject: Subject, needle: Needle },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "result", rename_all = "snake_case")]
 pub enum Reply {
     Found(Found),
-    /// `None` once a rewind or an edit took the message away.
-    Around { passage: Option<Passage> },
+    Within(Occurrences),
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -47,10 +48,9 @@ pub enum Who {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hit {
     pub thread: ThreadId,
-    /// How far past the log's first line the line the message began on
-    /// starts. It names the message for as long as the log holds it: a log
-    /// only grows, and an upgrade writes only its first line anew.
-    pub at: u64,
+    /// The lines of the log from the one it began on to where the next message
+    /// does.
+    pub lines: Range<Place>,
     pub who: Who,
     /// The message cut round the match, on one line.
     pub line: String,
@@ -72,17 +72,47 @@ impl Hit {
 /// Whether a message's words stand together, and when it was said.
 pub type Rank = Reverse<(bool, Option<i64>)>;
 
-/// A stretch of a Thread's log round one message.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Passage {
-    /// Main's lines, oldest first.
-    pub records: Vec<WireRecord>,
-    /// Which of them the message is.
-    pub message: Range<usize>,
-    /// The Thread goes on before the first of them.
-    pub earlier: bool,
-    /// The Thread goes on after the last of them.
-    pub later: bool,
+/// Where a Subject's history says a `Needle`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Occurrences {
+    /// The last line the log had when it was read.
+    pub read: Place,
+    /// The rows that say it, oldest first, and how often each does.
+    pub rows: Vec<(BlockId, usize)>,
+}
+
+/// A text a find looks for, as typed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Needle {
+    pub text: String,
+    pub match_case: bool,
+}
+
+impl Needle {
+    /// How often `row` says it.
+    pub fn count(&self, row: &Block) -> usize {
+        row.words().iter().map(|text| self.count_in(text)).sum()
+    }
+
+    /// How often `text` has it, no two of them over one another. Letters of
+    /// either case are one where their first lowercase form is.
+    fn count_in(&self, text: &str) -> usize {
+        if self.match_case {
+            return text.matches(&self.text).count();
+        }
+        let fold = |c: char| c.to_lowercase().next().unwrap_or(c);
+        let mut needle = self.text.chars().map(fold);
+        let Some(first) = needle.next() else { return 0 };
+        let (mut count, mut rest) = (0, text.chars());
+        while let Some(c) = rest.next() {
+            let mut on = rest.clone();
+            if fold(c) == first && needle.clone().all(|want| on.next().is_some_and(|c| fold(c) == want)) {
+                count += 1;
+                rest = on;
+            }
+        }
+        count
+    }
 }
 
 /// How many characters a search needs.
@@ -267,10 +297,21 @@ mod tests {
     }
 
     #[test]
+    fn a_needle_is_counted_as_typed_or_in_either_case() {
+        let count = |text: &str, match_case, said| Needle { text: text.into(), match_case }.count_in(said);
+        assert_eq!(count("cargo", false, "Cargo cargo CARGO"), 3);
+        assert_eq!(count("Cargo", true, "Cargo cargo CARGO"), 1);
+        assert_eq!(count("caf\u{e9}", false, "caf\u{e9} CAF\u{c9}"), 2);
+        assert_eq!(count("aa", false, "aaaaa"), 2);
+        assert_eq!(count("ab", false, "aab"), 1);
+        assert_eq!(count("", false, "aab"), 0);
+    }
+
+    #[test]
     fn words_together_come_before_newer_words_apart() {
         let hit = |together, said_ms| Hit {
             thread: ThreadId::new(1),
-            at: 0,
+            lines: Place::FIRST..Place::LAST,
             who: Who::You,
             line: String::new(),
             said_ms,

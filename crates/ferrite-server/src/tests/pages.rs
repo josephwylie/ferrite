@@ -5,10 +5,9 @@
 use super::*;
 use ferrite_core::activity::{
     Activity, ActivityEvent, ActivityLimits, AgentInfo, AgentKey, ExecutionEvent, Subject,
-    TranscriptCoverage,
+    TranscriptCoverage, DRAWN,
 };
 use ferrite_core::disk::slow;
-use ferrite_core::pane_update::DRAWN_ROWS;
 use ferrite_core::{ToolResult, TurnOutcome};
 
 struct Scene {
@@ -66,8 +65,8 @@ impl Scene {
             let ended = main.last_chunk().is_some_and(|[words, end]| {
                 words.contains("THE END") && end.starts_with("TurnEnd(")
             });
-            let last = window.mirrors.view(thread).unwrap().last(subject);
-            ended && (last.starts || last.rows.len() == DRAWN_ROWS)
+            let drawn = window.mirrors.view(thread).unwrap().drawn(subject).unwrap();
+            ended && (drawn.starts || drawn.rows().count() >= DRAWN)
         });
         let store = Store::open(self.harness.dir.join("threads")).unwrap();
         store.settle_all();
@@ -94,7 +93,8 @@ fn child() -> AgentKey {
 
 fn rows(window: &Window, thread: ThreadId, subject: &Subject) -> Vec<String> {
     let view = window.mirrors.view(thread).unwrap();
-    view.last(subject).rows.iter().map(|row| format!("{:?}", row.body)).collect()
+    let drawn = view.drawn(subject).unwrap_or_default();
+    drawn.rows().map(|row| format!("{:?}", row.body)).collect()
 }
 
 fn heard(window: &Window, thread: ThreadId, subject: &Subject, words: &str) -> bool {
@@ -110,7 +110,7 @@ fn an_older_page_comes_while_lines_do() {
     scene.window.watch(scene.thread);
     let thread = scene.thread;
     scene.window.until(|window| window.openings == 1);
-    assert!(rows(&scene.window, thread, &Subject::Main).len() < DRAWN_ROWS, "it has to ask");
+    assert!(rows(&scene.window, thread, &Subject::Main).len() < DRAWN, "it has to ask");
     scene.works(300..310);
     let window = scene.shows_the_log(&Subject::Main);
     assert!(window.answers > 0, "a page came");
@@ -179,7 +179,7 @@ fn an_opening_that_crosses_a_window_that_left_shows_nothing() {
     scene.window.mirrors.watch_only(&[]);
     scene.window.command(1, Op::Composing { thread, unsent: false });
     let view = scene.window.mirrors.view(thread).unwrap();
-    assert!(!view.history_loaded() && view.last(&Subject::Main).rows.is_empty());
+    assert!(!view.history_loaded() && view.drawn(&Subject::Main).unwrap().rows().next().is_none());
 
     scene.window.watch(thread);
     scene.window.command(2, Op::Park { thread });

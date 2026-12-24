@@ -479,8 +479,17 @@ impl Link for InProcess {
     }
 
     fn search(&mut self, request: search::Request) -> io::Result<Receiver<io::Result<search::Reply>>> {
-        let (said, store) = (self.said.clone(), self.engine.store().clone());
-        Ok(read_here(move || said.answer(&store, &request).map_err(|error| error.to_string())))
+        match request {
+            search::Request::Find { query } => {
+                let (said, store) = (self.said.clone(), self.engine.store().clone());
+                let find = move || said.find(&store, &query).map(search::Reply::Found);
+                Ok(read_here(move || find().map_err(|error| error.to_string())))
+            }
+            search::Request::Within { thread, subject, needle } => {
+                let told = |found: Result<_, String>| found.map(search::Reply::Within).map_err(io::Error::other);
+                Ok(self.engine.find_within(thread, subject, needle, told))
+            }
+        }
     }
 
     fn file_operation(

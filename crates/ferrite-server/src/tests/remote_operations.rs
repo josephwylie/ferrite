@@ -94,8 +94,9 @@ fn remote_changes_reads_and_stages_only_the_servers_index() {
 }
 
 #[test]
-fn a_window_searches_a_machines_past_threads_and_reads_round_a_hit() {
-    use ferrite_core::search::{Reply, Request};
+fn a_window_searches_a_machines_past_threads_and_within_one() {
+    use ferrite_core::activity::Subject;
+    use ferrite_core::search::{Needle, Reply, Request};
     let dir = scratch("remote-search");
     let thread = dir.join("threads").join("7");
     std::fs::create_dir_all(&thread).unwrap();
@@ -113,21 +114,25 @@ fn a_window_searches_a_machines_past_threads_and_reads_round_a_hit() {
     let sent = Arc::default();
     let mut cockpit = machine(&harness, &sent);
     let machine = cockpit.first_machine();
-    let mut asked = |request: Request| {
+    let asked = |cockpit: &mut ferrite_client::cockpit::Cockpit, request: Request| {
         let mut ask = cockpit.search(machine, request);
         let mut reply = None;
-        pump_until(&mut cockpit, |_| {
+        pump_until(cockpit, |_| {
             reply = ask.answer();
             reply.is_some()
         });
         reply.unwrap().unwrap()
     };
-    let Reply::Found(found) = asked(Request::Find { query: "PORT forward".into() }) else { panic!() };
+    let Reply::Found(found) = asked(&mut cockpit, Request::Find { query: "PORT forward".into() }) else { panic!() };
     assert_eq!(found.total, 1);
     assert_eq!(found.hits[0].line, "keep the port forward open");
-    let hit = &found.hits[0];
-    let Reply::Around { passage } = asked(Request::Around { thread: hit.thread, at: hit.at }) else { panic!() };
-    assert_eq!(passage.unwrap().message, 0..1);
+    let thread = found.hits[0].thread;
+    let revived = cockpit.key(thread);
+    let mut revived = cockpit.revive(revived);
+    pump_until(&mut cockpit, |_| revived.answer().is_some());
+    let needle = Needle { text: "PORT".into(), match_case: false };
+    let Reply::Within(told) = asked(&mut cockpit, Request::Within { thread, subject: Subject::Main, needle }) else { panic!() };
+    assert_eq!(told.rows.iter().map(|(_, count)| *count).collect::<Vec<_>>(), [1]);
 }
 
 #[test]

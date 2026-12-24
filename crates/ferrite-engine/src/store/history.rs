@@ -276,6 +276,27 @@ impl LogPages {
         Ok(Some(self.page(&subject, track, piece(first)..piece(last) + 1)?))
     }
 
+    /// The page of `subject` that ends where the one that starts at `before`
+    /// does, or its newest, in the log before `end` (`answer`). `None` where
+    /// that one is its first.
+    pub fn page_before(
+        &mut self,
+        subject: &Subject,
+        before: Option<Place>,
+        end: Place,
+    ) -> Result<Option<Page>, Unread> {
+        self.read_to(end)?;
+        let subject = self.resolve(subject);
+        let Some(track) = self.index.tracks.of(&subject) else {
+            return Ok(None);
+        };
+        let until = before.map_or(track.pieces.len(), |before| piece_from(track, before));
+        if until == 0 {
+            return Ok(None);
+        }
+        Ok(Some(self.page(&subject, track, self.start_of(track, until)..until)?))
+    }
+
     /// What `held` lacks of the log as read so far, or `None` when nothing.
     fn lacked(&self, held: &Held) -> io::Result<Option<Lacked>> {
         let subject = self.resolve(&held.subject);

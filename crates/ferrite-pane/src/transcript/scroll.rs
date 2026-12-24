@@ -1,5 +1,6 @@
 //! The transcript's small scroll facade over GPUI's lazy variable-height list.
 
+use ferrite_core::activity::Look;
 use ferrite_ui::motion::{MotionSpec, Tween, EASE_STANDARD};
 #[cfg(any(test, feature = "test-support"))]
 use gpui::Point;
@@ -27,6 +28,8 @@ pub struct TranscriptScroll {
     // How many scrollbar gestures the list had counted when last asked
     // (`take_scrollbar_gesture`).
     gestures_seen: Rc<Cell<u64>>,
+    /// Whether the live end is among the rows.
+    live: Rc<Cell<bool>>,
 }
 
 /// Where in the readable view the held passage is read: a third of the way
@@ -147,6 +150,7 @@ impl TranscriptScroll {
             reading: Default::default(),
             ease: Default::default(),
             gestures_seen: Rc::new(Cell::new(0)),
+            live: Rc::new(Cell::new(true)),
         }
     }
 
@@ -169,6 +173,34 @@ impl TranscriptScroll {
     #[cfg(any(test, feature = "test-support"))]
     pub fn bounds(&self) -> Bounds<Pixels> {
         self.list.viewport_bounds()
+    }
+
+    /// Whether the live end is among the rows: only then is there an end to
+    /// follow, or to come back to.
+    pub(crate) fn set_live(&self, live: bool) {
+        if self.live.replace(live) == live {
+            return;
+        }
+        if live {
+            let stands = self.list.logical_scroll_top();
+            self.list.set_follow_mode(FollowMode::Tail);
+            self.list.scroll_to(stands);
+            self.list.pause_following_tail();
+        } else {
+            self.list.set_follow_mode(FollowMode::Normal);
+        }
+    }
+
+    /// Where the reader looks in `rows`, as the list was last laid out: `None`
+    /// while nothing of the history is in view.
+    pub(crate) fn look(&self, rows: &TranscriptRows) -> Option<Look> {
+        if self.is_following_tail() {
+            return Some(Look::End);
+        }
+        let mut blocks = self.rows_in_view(rows).flat_map(|(_, row)| row.blocks()).map(|block| block.id);
+        let first = blocks.next()?;
+        let (first, last) = blocks.fold((first, first), |(first, last), row| (first.min(row), last.max(row)));
+        Some(Look::Rows(first..=last))
     }
 
     /// Whether the reader used the scrollbar (a thumb grab or move, a track
@@ -507,7 +539,7 @@ impl TranscriptScroll {
     fn place_kept(&self, before: &TranscriptRows, after: &TranscriptRows) -> Option<(usize, Pixels)> {
         let top = self.list.viewport_bounds().top();
         self.rows_in_view(before).find_map(|(bounds, row)| {
-            if matches!(row.kind(), RowKind::Boundary | RowKind::Parent | RowKind::Working) {
+            if matches!(row.kind(), RowKind::Above | RowKind::Below | RowKind::Parent | RowKind::Working) {
                 return None;
             }
             let first = |row: &TranscriptRow| row.blocks().first().map(|block| block.id);

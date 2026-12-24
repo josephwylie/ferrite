@@ -13,6 +13,7 @@ use std::time::Instant;
 use ferrite_core::activity::{Activity, ActivityUpdate, ActivityView, Live, Look, Reader, Subject};
 use ferrite_core::clock;
 use ferrite_core::protocol::{self, ClientMessage, Follower, ServerMessage, Told};
+use ferrite_core::search::Needle;
 use ferrite_core::thread_log::heard::Heard;
 use ferrite_core::thread_log::page::{Place, Question};
 use ferrite_core::transcript::{Block, BlockId};
@@ -21,7 +22,7 @@ use ferrite_core::ThreadId;
 use super::check::{roster, subjects, Report};
 use super::{Cuts, LogPages};
 use crate::connection::{Connection, Owed, Ring};
-use crate::engine::{answer, opening, tell};
+use crate::engine::{answer, occurrences, opening, tell};
 
 const THREAD: ThreadId = ThreadId::new(1);
 const BOOT: &str = "a boot";
@@ -106,6 +107,9 @@ const VIEWPORT: usize = 3;
 
 /// How many rows a window has drawn on either side of those.
 const DRAWS: usize = 5;
+
+/// How long in the log a turn is that it draws whole.
+const WHOLE: u64 = 3000;
 
 /// What a window drew of a Subject, and whether that was from the first row
 /// there is, and to the last.
@@ -376,7 +380,7 @@ impl Paged {
     fn opened(&mut self) {
         let most = self.most;
         self.reader().grow_to(most);
-        self.reader().draw(DRAWS);
+        self.reader().draw(DRAWS, WHOLE);
         let shown: Vec<_> = self.reader().shown().into_iter().cloned().collect();
         shown.iter().for_each(|subject| self.redraw(subject));
     }
@@ -545,6 +549,7 @@ impl Paged {
         report.facts(whole, reader.view());
         let reopens = self.history.check_reopening(reloaded, &mut report);
         reopens.expect("a log that reads");
+        let end = Place::at(self.history.end);
         for subject in subjects(whole.view()) {
             let after = report.reloads(reloaded, reader, &subject);
             report.subject(whole, reader, &subject, after);
@@ -552,8 +557,16 @@ impl Paged {
                 continue;
             }
             let all = reloaded.view().subject(&subject).expect("listed").transcript().blocks();
+            let needle = Needle { text: "a".into(), match_case: false };
+            let pages = |before| self.history.page_before(&subject, before, end).map_err(|why| why.to_string());
+            let found = occurrences(pages, &needle).map(|found| found.rows);
+            let says = all.iter().map(|row| (row.id, needle.count(row))).filter(|(_, times)| *times > 0);
+            let says = Ok(says.collect::<Vec<_>>());
+            if found != says {
+                report.differ("a search finds other rows".into(), found, says);
+            }
             let looks = self.looks.get(&subject).copied();
-            report.drawn(reloaded, reader, &subject, looks, DRAWS);
+            report.drawn(reloaded, reader, &subject, looks, (DRAWS, WHOLE));
             // A rewind may have dropped it.
             let looks = looks.filter(|looks| all.iter().any(|row| row.id == *looks));
             let drawn = reader.drawn(&subject);

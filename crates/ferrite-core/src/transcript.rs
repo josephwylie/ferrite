@@ -18,6 +18,7 @@ mod highlight;
 mod markdown;
 mod standing;
 pub mod tools;
+mod words;
 pub use answer::{answer_run, final_answer, final_reply};
 pub(crate) use answer::{join_sections, InAnswer};
 pub use gist::{Ended, Gist, HandedBack, Row, Tally};
@@ -142,17 +143,6 @@ impl Block {
             Body::NextSteps(_) | Body::TurnEnd(_) | Body::Compaction(_) => 0,
         };
         said + self.markdown.as_ref().map_or(0, String::len)
-    }
-
-    /// The same Block under an id no live transcript gives one: of a passage
-    /// read back from a log, drawn where the Thread's own Blocks are.
-    pub fn apart(mut self) -> Self {
-        const APART: u64 = 1 << 63;
-        self.id.line |= APART;
-        if let Some(run) = &mut self.markdown_run {
-            run.line |= APART;
-        }
-        self
     }
 }
 

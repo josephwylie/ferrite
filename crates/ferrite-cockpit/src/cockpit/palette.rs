@@ -18,7 +18,8 @@ use crate::palette::{
 };
 use crate::shortcuts::Shortcuts;
 use ferrite_core::search::{Hit, Query, Reply, Request};
-use ferrite_pane::passage::Passage;
+use ferrite_core::thread_log::page::Place;
+use std::ops::Range;
 use std::rc::Rc;
 use ferrite_core::MachineId;
 
@@ -33,20 +34,17 @@ pub(super) struct Floats {
     landing: Option<Landing>,
 }
 
-/// A message on its way into view: read back from its log, or why it could
-/// not be, and waiting for its Thread to open.
+/// A message to show, once its Thread is open.
 struct Landing {
     thread: ThreadKey,
+    /// The lines of the log it is on.
+    message: Range<Place>,
     words: Rc<Query>,
-    passage: Result<Passage, String>,
-    /// When it was read.
+    /// When the operator went to it.
     since: std::time::Instant,
 }
 
-/// How long a message waits for its Thread's live rows before it is shown
-/// as the log has it.
-const LIVE_ROWS_WAIT: std::time::Duration = std::time::Duration::from_millis(400);
-/// How long it waits for the Thread to open at all.
+/// How long a message waits for its Thread to open.
 const OPENING_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 impl Floats {
@@ -356,7 +354,7 @@ impl CockpitView {
             Act::Adopt { path, into } => self.adopt_file(into, &path, window, cx),
             Act::NewProjectOn { machine, .. } => self.open_project_creator_on(machine, cx),
             Act::ConnectMachine => self.open_connections(cx),
-            Act::Message { thread, at, typed } => self.land_on_message(thread, at, &typed, window, cx),
+            Act::Message { thread, lines, typed } => self.land_on_message(thread, lines, &typed, window, cx),
         }
     }
 
@@ -406,13 +404,13 @@ impl CockpitView {
             .collect()
     }
 
-    /// The operator goes to the message at `at` in `thread`'s log: the
-    /// Thread opens as from any other row, and what stood round the message
-    /// is read back, for rows that no longer hold it.
+    /// The operator goes to the message on the lines `message` of `thread`'s
+    /// log: the Thread opens as from any other row, and its transcript goes to
+    /// the message.
     fn land_on_message(
         &mut self,
         thread: ThreadKey,
-        at: u64,
+        message: Range<Place>,
         typed: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -425,66 +423,31 @@ impl CockpitView {
         let Some(words) = Query::of(typed).map(Rc::new) else {
             return;
         };
-        let request = Request::Around { thread: thread.thread(), at };
-        let asked = self.cockpit.update(cx, |cockpit, _| cockpit.search(thread.machine(), request));
-        self.when_answered(
-            asked,
-            move |view, answer, cx| {
-                let passage = match answer {
-                    Ok(Reply::Around { passage }) => passage
-                        .and_then(|read| Passage::of(thread.thread(), at, read))
-                        .ok_or_else(|| "That message is no longer in this thread".to_string()),
-                    Ok(_) => return,
-                    Err(error) => Err(format!("That message could not be read: {error}")),
-                };
-                let since = cx.background_executor().now();
-                view.floats.landing = Some(Landing { thread, words, passage, since });
-                view.settle_landing(cx);
-                cx.spawn(async move |view, cx| {
-                    cx.background_executor().timer(LIVE_ROWS_WAIT).await;
-                    let _ = view.update(cx, |view, cx| view.settle_landing(cx));
-                })
-                .detach();
-            },
-            cx,
-        );
+        let since = cx.background_executor().now();
+        self.floats.landing = Some(Landing { thread, message, words, since });
+        self.settle_landing(cx);
     }
 
-    /// Show the message the operator went to, once its Pane can: among the
-    /// Thread's live rows where they hold it, else as its log has it. One
-    /// that could not be read back is said in the Thread.
+    /// Have the transcript of the Thread the operator went to a message of go
+    /// there, once it has one.
     pub(super) fn settle_landing(&mut self, cx: &mut Context<Self>) {
         let Some(landing) = self.floats.landing.take() else {
             return;
         };
-        let waited = cx.background_executor().now().saturating_duration_since(landing.since);
         let index = self.pane_for(landing.thread);
-        let open = self.cockpit.read(cx).thread(landing.thread).filter(|open| open.history_loaded());
-        let live = open.map(|open| {
-            let rows: Vec<_> =
-                open.last(&ferrite_core::activity::Subject::Main).rows.into_iter().cloned().collect();
-            landing.passage.as_ref().ok().and_then(|passage| passage.in_live(&rows))
+        let transcript = index.and_then(|index| {
+            self.sync_transcript(index, cx);
+            self.panes[index].read(cx).transcript()
         });
-        let Some(index) = index.filter(|_| live.is_some() || waited >= LIVE_ROWS_WAIT) else {
+        let Some(transcript) = transcript else {
+            let waited = cx.background_executor().now().saturating_duration_since(landing.since);
             if waited < OPENING_WAIT {
                 self.floats.landing = Some(landing);
             }
             return;
         };
-        let Landing { thread, words, passage, .. } = landing;
-        let passage = match passage {
-            Ok(passage) => passage,
-            Err(why) => return self.cockpit.update(cx, |cockpit, _| cockpit.say(thread, why)),
-        };
-        let (message, passage) = match live.flatten() {
-            Some(message) => (message, None),
-            None => (passage.message(), Some(Rc::new(passage))),
-        };
-        self.panes[index].update(cx, |pane, _| pane.passage = passage);
-        self.sync_transcript(index, cx);
-        if let Some(transcript) = self.panes[index].read(cx).transcript() {
-            transcript.update(cx, |transcript, cx| transcript.land_on(message, words, cx));
-        }
+        let Landing { message, words, .. } = landing;
+        transcript.update(cx, |transcript, cx| transcript.land_on(message, words, cx));
         cx.notify();
     }
 

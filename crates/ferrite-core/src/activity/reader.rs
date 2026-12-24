@@ -40,7 +40,7 @@ use crate::thread_log::heard::{lines, Heard};
 use crate::thread_log::page::{
     Answer, Held, Lacked, Line, Older, Opening, Page, Place, Question, Reach, Span,
 };
-use crate::transcript::{Block, BlockId, Input, Update};
+use crate::transcript::{Block, BlockId, Body, Input, Update};
 use crate::SessionEvent;
 
 /// How many questions this process asked.
@@ -51,6 +51,10 @@ static ASKED: AtomicU64 = AtomicU64::new(0);
 pub const DRAWN: usize = 100;
 /// How much those may say. Rows as long as a book are drawn one at a time.
 const DRAWN_BYTES: usize = 1024 * 1024;
+/// How much of the log a turn that ended may be to be drawn whole or not at
+/// all. Its work folds away under its prompt, and that takes all of it: one
+/// drawn in part would shut and open as the window goes by.
+const WHOLE: u64 = 2 * 1024 * 1024;
 /// How many times `DRAWN` there is to be before more is asked for, and how
 /// many before a page is let go of. What lies between is why a window that
 /// turns back asks for nothing.
@@ -62,6 +66,8 @@ pub struct Reader {
     shown: BTreeMap<Subject, Shown>,
     /// `DRAWN`; none where no window draws what this reads.
     draws: usize,
+    /// `WHOLE`.
+    whole: u64,
     /// How much a newest page may hold before it is asked to start later.
     most: Extent,
     /// The question whose answer is on its way.
@@ -137,7 +143,7 @@ struct Past {
     timings: HashMap<String, ToolTiming>,
 }
 
-/// Rows of one page that are drawn together or not at all.
+/// Rows of one page that are drawn together or not at all (`in_parts`).
 struct Part<'a> {
     /// Its page, counted back from the newest, which is 0.
     page: usize,
@@ -152,6 +158,7 @@ struct Around {
 }
 
 /// What a window draws of a Subject: rows with none between them missing.
+#[derive(Default)]
 pub struct Drawn<'a> {
     /// Those of older pages. One is the same `Arc` for as long as its rows
     /// are.
@@ -204,6 +211,7 @@ impl Reader {
             activity,
             shown: [(Subject::Main, main)].into(),
             draws: 0,
+            whole: WHOLE,
             most: Extent {
                 blocks: limits.blocks_per_subject,
                 bytes: limits.content_bytes_per_subject,
@@ -307,7 +315,12 @@ impl Reader {
             shown.is_some_and(|shown| self.is_long(subject, shown))
         });
         let went = update.blocks.iter().filter(|(_, blocks)| !blocks.evicted.is_empty());
-        self.due |= grew || went.into_iter().any(|(subject, _)| self.lacks(subject));
+        let ended = update.changed.iter().filter(|subject| {
+            let last = self.activity.here(subject).last();
+            last.is_some_and(|row| matches!(row.body, Body::TurnEnd(_)))
+        });
+        let mut moved = went.map(|(subject, _)| subject).chain(ended);
+        self.due |= grew || moved.any(|subject| self.lacks(subject));
         if let Some(late) = self.early() {
             follow(update, late);
         }
@@ -458,7 +471,7 @@ impl Reader {
         let went = shown.lands;
         match look {
             Look::End => (shown.looks, shown.lands) = (None, None),
-            Look::Rows(rows) => shown.looks = Some(rows),
+            Look::Rows(rows) => (shown.looks, shown.lands) = (Some(rows), None),
             Look::To(row) => shown.lands = Some(row),
         }
         self.land(&subject);
@@ -514,7 +527,7 @@ impl Reader {
         if parts.is_empty() && shown.lands.is_some() {
             return None;
         }
-        let around = self.around(&parts, shown, 1);
+        let around = self.around(&subject, &parts, shown, 1);
         let drawn = &parts[around.parts.clone()];
         let older = shown.older.iter().rev().flat_map(|page| &page.rows);
         let away = parts.iter().take(around.parts.start).filter(|part| part.page > 0).count();
@@ -547,8 +560,8 @@ impl Reader {
             }
         }
         if has_end {
-            let here = self.activity.here(subject).chunks(self.draws.max(1));
-            parts.extend(here.map(|rows| Part { page: 0, rows }));
+            let here = in_parts(self.activity.here(subject), self.draws);
+            parts.extend(here.into_iter().map(|rows| Part { page: 0, rows }));
         }
         parts
     }
@@ -569,9 +582,9 @@ impl Reader {
         on_newest || !shown.older.is_empty() && !self.is_apart(subject, shown)
     }
 
-    /// Which of `parts` have `times` as many rows on either side of those the
-    /// window shows as are drawn.
-    fn around(&self, parts: &[Part], shown: &Shown, times: usize) -> Around {
+    /// Which of `parts` have `times` as many rows of `subject` on either side
+    /// of those the window shows as are drawn, and no turn cut short (`WHOLE`).
+    fn around(&self, subject: &Subject, parts: &[Part], shown: &Shown, times: usize) -> Around {
         let reach = |parts: &mut dyn Iterator<Item = &Part>, rows: usize, bytes: usize| {
             let (mut taken, mut has) = (0, Extent::default());
             let enough = |has: Extent| has.blocks >= rows || has.bytes >= bytes;
@@ -609,10 +622,33 @@ impl Reader {
         let bytes = DRAWN_BYTES * times;
         let (above, enough_above) = reach(&mut parts[..looks.start].iter().rev(), rows, bytes);
         let (below, enough_below) = reach(&mut parts[looks.end..].iter(), rows, bytes);
-        Around {
-            parts: looks.start - above..looks.end + below,
-            enough: (enough_above, enough_below),
+        let (mut start, mut end) = (looks.start - above, looks.end + below);
+        let mut enough = (enough_above, enough_below);
+        let view = self.activity.view().subject(subject).filter(|_| self.draws > 0);
+        let turn = |row: BlockId| view?.turn_of(row, self.whole);
+        while let Some(from) = parts.get(start).and_then(|part| {
+            let first = part.rows[0].id;
+            turn(first).map(|turn| *turn.start()).filter(|from| *from < first)
+        }) {
+            let opens = parts[..start].iter().rposition(|part| part.rows[0].id <= from);
+            start = opens.unwrap_or(0);
+            if opens.is_none() {
+                enough.0 = false;
+                break;
+            }
         }
+        while let Some(until) = parts[..end].last().and_then(|part| {
+            let last = part.rows[part.rows.len() - 1].id;
+            turn(last).map(|turn| *turn.end()).filter(|until| *until > last)
+        }) {
+            let ends = parts[end..].iter().position(|part| part.rows[part.rows.len() - 1].id >= until);
+            end = ends.map_or(parts.len(), |ends| end + ends + 1);
+            if ends.is_none() {
+                enough.1 = false;
+                break;
+            }
+        }
+        Around { parts: start..end, enough }
     }
 
     /// Whether the first row it has of `subject` around where the window looks
@@ -727,7 +763,7 @@ impl Reader {
             return Reach::To(row.line());
         }
         let parts = self.parts(subject, shown);
-        let around = self.around(&parts, shown, ASKS);
+        let around = self.around(subject, &parts, shown, ASKS);
         let (above, below) = around.enough;
         let oldest = shown.older.last().map(|page| page.span.start);
         // Once the newest page starts later, what of it shows is on an older.
@@ -760,7 +796,7 @@ impl Reader {
         }
         let shown = &self.shown[subject];
         let parts = self.parts(subject, shown);
-        let Around { parts: near, enough } = self.around(&parts, shown, KEEPS);
+        let Around { parts: near, enough } = self.around(subject, &parts, shown, KEEPS);
         let has_end = self.has_end(subject, shown);
         let kept = match (parts.get(near.clone()), has_end && self.is_apart(subject, shown)) {
             (_, true) => 0..0,
@@ -951,6 +987,32 @@ impl Shown {
     }
 }
 
+/// `rows` in parts of no more than `most`, or in one where that is 0. A part
+/// starts at the prompt that opens a turn, or in a turn too long for one, whose
+/// rows it has alone.
+fn in_parts(rows: &[Block], most: usize) -> Vec<&[Block]> {
+    let opens = |row: &Block| matches!(row.body, Body::Prompt(_)) && !row.steer;
+    let most = if most == 0 { usize::MAX } else { most };
+    let mut parts = Vec::new();
+    let (mut start, mut end) = (0, 0);
+    for turn in rows.chunk_by(|_, next| !opens(next)) {
+        let joins = opens(&rows[start]) && end - start + turn.len() <= most;
+        if start < end && !joins {
+            parts.push(&rows[start..end]);
+            start = end;
+        }
+        end += turn.len();
+        while end - start > most {
+            parts.push(&rows[start..start + most]);
+            start += most;
+        }
+    }
+    if start < end {
+        parts.push(&rows[start..end]);
+    }
+    parts
+}
+
 impl Past {
     /// `page`, drawn `most` rows at a time.
     fn of(page: Page, most: usize) -> Self {
@@ -958,7 +1020,7 @@ impl Past {
         let (blocks, timings) = page.rows();
         Self {
             span,
-            rows: blocks.chunks(most.max(1)).map(Arc::from).collect(),
+            rows: in_parts(&blocks, most).into_iter().map(Arc::from).collect(),
             timings,
         }
     }
@@ -991,9 +1053,10 @@ impl Reader {
         self.due = true;
     }
 
-    /// Draw `rows` on either side of those a window shows (`drawing`).
-    pub fn draw(&mut self, rows: usize) {
-        self.draws = rows;
+    /// Draw `rows` on either side of those a window shows (`drawing`), and no
+    /// turn of up to `whole` bytes in part.
+    pub fn draw(&mut self, rows: usize, whole: u64) {
+        (self.draws, self.whole) = (rows, whole);
         self.due |= self.shown.keys().any(|subject| self.lacks(subject));
     }
 

@@ -92,7 +92,7 @@ impl Projected {
                 loose.add(&old.rows);
             }
         }
-        let heads = |row: &&Rc<TranscriptRow>| matches!(row.kind, RowKind::Boundary | RowKind::Parent | RowKind::Working);
+        let heads = |row: &&Rc<TranscriptRow>| matches!(row.kind, RowKind::Above | RowKind::Parent | RowKind::Working);
         loose.add(rows.iter().take_while(heads));
         loose.add(rows.iter().rev().take_while(|row| row.kind.trails()));
 
@@ -180,7 +180,7 @@ struct ShapeChange<'a> {
     all: bool,
     /// Folds, and the running turn's trailing work.
     folds: HashSet<&'a DisclosureId>,
-    /// Prompts whose date line or fold's row is drawn in one alone.
+    /// Prompts whose fold's row is drawn in one alone.
     prompts: HashSet<BlockId>,
     /// Calls whose agent or whose next-steps box stands otherwise.
     calls: HashSet<&'a str>,
@@ -285,8 +285,8 @@ impl Assembly<'_> {
 
     /// What heads the rows.
     fn head(&mut self, running: Option<BlockId>) {
-        if self.shape.earlier.is_some() {
-            self.push(TranscriptRow::new(RowId::Boundary, [], RowKind::Boundary));
+        if self.shape.above.is_some() {
+            self.push(TranscriptRow::new(RowId::Above, [], RowKind::Above));
         }
         if let Some(parent) = &self.shape.parent {
             self.push(TranscriptRow::added(RowId::Parent, RowKind::Parent, Held::Parent(parent.clone())));
@@ -329,6 +329,9 @@ impl Assembly<'_> {
         }
         if shape.working.is_some() {
             unread(self);
+        }
+        if shape.below.is_some() {
+            self.push(TranscriptRow::new(RowId::Below, [], RowKind::Below));
         }
         if let Some(tail) = &shape.tail {
             self.push(TranscriptRow::added(RowId::Tail, RowKind::Tail, Held::Tail(tail.clone())));

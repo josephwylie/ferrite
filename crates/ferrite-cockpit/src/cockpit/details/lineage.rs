@@ -5,7 +5,7 @@
 use super::super::delegates::{Delegator, Serving};
 use super::super::subagents::{agent_name, parent_of, state_word};
 use super::super::transcript_glue::agent_clock;
-use ferrite_core::activity::{ActivityView, AgentStatus, Subject, SubjectView};
+use ferrite_core::activity::{ActivityView, AgentStatus, Subject, SubjectView, ToolTiming};
 use ferrite_core::delegate::{Delegated, Delegating, Status};
 use ferrite_pane::details::lineage::{Leads, Lineage, Relative, State};
 use ferrite_core::server::ServerId;
@@ -32,8 +32,10 @@ pub(super) struct Elsewhere<'a, F: Fn(&ServerId) -> Option<Serving>> {
 }
 
 /// `subject`'s Lineage in `activity`; Main, its parent, is `main_title`.
+/// `timing` has how long each call took, on any page (`ThreadView::timing`).
 pub(super) fn lineage<F: Fn(&ServerId) -> Option<Serving>>(
     activity: ActivityView<'_>,
+    timing: impl Fn(&Subject, &str) -> Option<ToolTiming>,
     subject: &Subject,
     main_title: &str,
     elsewhere: Elsewhere<'_, F>,
@@ -62,12 +64,11 @@ pub(super) fn lineage<F: Fn(&ServerId) -> Option<Serving>>(
     // A running agent's clock is the one its card row reads. Its spawning
     // call comes first: a later `SendMessage` to it is named by the agent
     // too, and that call's own time is not the agent's.
-    let timing = |subject: &Subject, call: &str| activity.subject(subject)?.timings().get(call).copied();
     let mut clocks: HashMap<Subject, Option<AgentClock>> = HashMap::new();
     for (call, agent) in activity.invocations() {
         clocks
             .entry(agent.subject())
-            .or_insert_with(|| agent_clock(timing, agent, &call));
+            .or_insert_with(|| agent_clock(&timing, agent, &call));
     }
     let mut own: Vec<_> = agents
         .into_iter()
@@ -250,6 +251,7 @@ mod tests {
         let serving = |_: &ServerId| reached.then(pc);
         lineage(
             activity.view(),
+            |subject, call| activity.view().subject(subject)?.timings().get(call).copied(),
             &Subject::Main,
             "Main",
             Elsewhere {
@@ -319,6 +321,7 @@ mod tests {
         let delegating = Delegating { delegates: Vec::new(), holds: true };
         let read = lineage(
             activity.view(),
+            |subject, call| activity.view().subject(subject)?.timings().get(call).copied(),
             &Subject::Main,
             "Main",
             Elsewhere {

@@ -8,7 +8,6 @@
 
 use super::menu_button::Edge;
 use super::*;
-use ferrite_core::activity::Subject;
 use ferrite_pane::link_target::{thread_link, Open};
 use ferrite_core::spawn::NoConsoleWindow;
 
@@ -255,27 +254,43 @@ pub(super) enum MenuCursor {
     SubRow(usize),
 }
 
-/// What heads a copy that is only the latest part of a conversation.
+/// What heads the text of only the latest part of a conversation.
 const PARTIAL_HISTORY: &str =
     "[Earlier messages are not included: this view keeps only the latest.]";
+
+/// What this window has of `open`'s conversation as text, and whether that is
+/// all of it.
+fn text_here(open: &ferrite_client::cockpit::ThreadView) -> (String, bool) {
+    let main = open.activity().main();
+    (plain_text(main.transcript().blocks()), open.history_loaded() && main.is_whole())
+}
+
+/// The latest of `open`'s conversation as text, which says so where there is
+/// more.
+pub(super) fn latest_text(open: &ferrite_client::cockpit::ThreadView) -> String {
+    match text_here(open) {
+        (text, true) => text,
+        (text, false) if text.is_empty() => text,
+        (text, false) => format!("{PARTIAL_HISTORY}\n\n{text}"),
+    }
+}
 
 /// The key the open submenu records its bounds under: a press there is
 /// the menu's, though it lies outside the menu.
 pub(super) const SUBMENU: &str = "context-submenu";
 
 impl CockpitView {
-    /// `thread`'s conversation to the clipboard. Where the Pane draws less than
+    /// `thread`'s conversation to the clipboard. Where this window has less than
     /// all of it, the whole of it is asked of the Thread's Server, which
     /// replays its log, on this computer and on a Machine alike. When that
-    /// read fails, the drawn part is copied and says it is partial; a Server
+    /// read fails, the part here is copied and says it is partial; a Server
     /// too old to replay it is named, to update.
     pub(super) fn copy_transcript(&mut self, thread: ThreadKey, cx: &mut Context<Self>) {
         let Some(open) = self.cockpit.read(cx).thread(thread) else {
             return;
         };
-        let last = open.last(&Subject::Main);
-        let kept = plain_text(&last.rows);
-        if last.starts {
+        let (kept, whole) = text_here(&open);
+        if whole {
             if !kept.is_empty() {
                 cx.write_to_clipboard(ClipboardItem::new_string(kept));
             }

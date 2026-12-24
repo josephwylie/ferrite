@@ -10,6 +10,8 @@ mod fold_away;
 mod message_menu;
 mod find;
 mod landing;
+mod look;
+pub use look::More;
 mod named;
 mod older;
 mod pages;
@@ -35,6 +37,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use ferrite_core::{
+    activity::Look,
     transcript::{Block, BlockId, Body, Status},
     ThreadId,
 };
@@ -45,6 +48,7 @@ use gpui::{
 
 use self::{
     arrival::Arrival,
+    look::Goal,
     rows::{Open, RowId, RowKind, RowShape, TranscriptRow, TranscriptRows},
     scroll::{EaseStep, EaseTarget, Settled},
     texts::TextChange,
@@ -221,18 +225,20 @@ pub struct TranscriptPresentation<'a> {
     /// The Block each sent Quote row was cited from, by its words
     /// (`ferrite_core::cited_sources`): the row offers Go to source.
     pub cited: std::borrow::Cow<'a, std::collections::BTreeMap<String, BlockId>>,
-    /// Earlier history these blocks do not hold: a boundary row heads them.
-    pub earlier: Option<Earlier>,
+    /// What stands before these blocks and after them, where the history goes
+    /// on: a boundary row heads and ends them. The live end is not among them
+    /// while there is any after.
+    pub above: Option<More>,
+    pub below: Option<More>,
+    /// The stamp of the last prompt before them: the first here may open a new
+    /// day.
+    pub sent_above: Option<String>,
     /// The Thread on another machine that delegated this one (Main's
     /// alone): its divider heads the rows.
     pub parent: Option<ParentLink>,
     /// How many prompts wait behind the running turn: Scroll to end names
     /// them (`Scroll to end · 2 queued`).
     pub queued: usize,
-    /// These rows are a passage of the Thread's log (`crate::passage`): its
-    /// live end is not among them, and is a step to ask for
-    /// (`TranscriptEvent::LeavePassage`).
-    pub passage: bool,
 }
 
 impl TranscriptPresentation<'_> {
@@ -260,10 +266,11 @@ impl TranscriptPresentation<'_> {
             reply_to: SharedString::default(),
             skills: Default::default(),
             cited: Default::default(),
-            earlier: None,
+            above: None,
+            below: None,
+            sent_above: None,
             parent: None,
             queued: 0,
-            passage: false,
         }
     }
 
@@ -318,18 +325,6 @@ pub struct ParentLink {
     pub title: String,
     pub machine: String,
     pub opens: bool,
-}
-
-/// The conversation began before the first block this transcript draws.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Earlier {
-    /// Whether the whole history can be copied out
-    /// (`TranscriptEvent::CopyFullHistory`): the row offers it only then.
-    pub copyable: bool,
-    /// Whether what came before is not here because it could not be read.
-    pub unread: bool,
-    /// Whether the rows run on to the conversation's end.
-    pub latest: bool,
 }
 
 /// A message in the chat that its agent has not read yet
@@ -391,7 +386,9 @@ impl TranscriptInput {
             unread: self.presentation.unread.clone(),
             tail: self.presentation.tail.clone(),
             pending_call: self.presentation.pending_call.clone(),
-            earlier: self.presentation.earlier,
+            above: self.presentation.above,
+            below: self.presentation.below,
+            sent_above: self.presentation.sent_above.clone(),
             parent: self.presentation.parent.clone(),
             agents: self.presentation.agents.clone(),
             workspace: self.presentation.workspace.clone(),
@@ -440,13 +437,19 @@ pub enum TranscriptEvent {
     Unread(String, crate::cell::QueuedAct),
     /// A next step pressed: its words, sent as the next prompt.
     Send(String),
-    /// The boundary row's `Copy full history`: the whole conversation to
-    /// the clipboard, from where the Thread keeps it.
-    CopyFullHistory,
+    /// The reader looks elsewhere now, or goes to rows that are not here.
+    Look(Look),
+    /// The find bar looks for this in a history not all of which is here: its
+    /// Server counts it, one search at a time, for `TranscriptView::found`.
+    Find(ferrite_core::search::Needle),
+    /// A boundary row's `Retry`: ask again for what could not be read.
+    ReadAgain,
+    /// The message of this row, which a quote came from, is no more.
+    SourceGone(BlockId),
+    /// The message a search found is no more.
+    MessageGone,
     /// A Delegate's divider pressed: the Thread that delegated it.
     OpenParent,
-    /// The reader goes from a passage to the Thread's live end.
-    LeavePassage,
     /// The find bar pressed, which hides the press from the Pane: the
     /// operator is in it.
     FindPressed,
@@ -496,8 +499,10 @@ pub struct TranscriptView {
     /// The passage a Go to source landed on, marked the way Find marks a
     /// hit until the reader scrolls.
     cited: Option<reply::CitedPassage>,
-    /// The message a search found, until its row is brought into view.
-    landing: Option<landing::Landing>,
+    /// Where the reader goes, until the rows there are here (`look`).
+    goal: Option<look::Goal>,
+    /// Where the Pane was last told the reader looks.
+    looked: Option<Look>,
     #[cfg(any(test, feature = "test-support"))]
     disclosure_bounds: Rc<std::cell::RefCell<HashMap<DisclosureId, gpui::Bounds<gpui::Pixels>>>>,
     /// Room past the last row so a prompt jump can put its prompt at the top
@@ -623,7 +628,8 @@ impl TranscriptView {
             used_steps: Default::default(),
             missing_sources: HashSet::new(),
             cited: None,
-            landing: None,
+            goal: None,
+            looked: None,
             #[cfg(any(test, feature = "test-support"))]
             disclosure_bounds: Default::default(),
             runway: Rc::default(),
@@ -737,12 +743,20 @@ impl TranscriptView {
             && !disclosure_changed
             && self.rows.blocks().next_back().map(|block| block.id) == newest
             && self.find_marks().is_none()
-            && self.landing.is_none()
+            && self.goal.is_none()
             && self.fold_away.is_none();
         if namespace_changed {
             self.forget_namespace(cx.entity_id(), cx);
         }
         let before = std::mem::replace(&mut self.input, input);
+        // The live end came or went as the reader moved: nothing arrived.
+        let live = before.presentation.below.is_none() && self.input.presentation.below.is_none();
+        self.scroll.set_live(self.input.presentation.below.is_none());
+        if namespace_changed {
+            self.goal = None;
+            self.looked = None;
+            self.forget_search();
+        }
         self.held_open.retain(|fold| self.input.expanded.contains(fold));
         // A shut fold is opened from its row.
         self.withheld.retain(|row| match row {
@@ -779,7 +793,7 @@ impl TranscriptView {
             self.drop_fold_away();
             changed_rows = self.project(pages, !namespace_changed, cx);
             // A turn's end: its fold rises in as its work on screen shuts.
-            if !namespace_changed {
+            if !namespace_changed && live {
                 self.note_turn_end(&previous, cx);
                 if self.start_fold_away(&previous, cx) {
                     self.reproject(cx);
@@ -795,7 +809,9 @@ impl TranscriptView {
             if self.send_anchor != sent {
                 self.navigate(Navigate::Prompt { eased: self.scroll.easing() }, cx);
             }
-            let send_pending = std::mem::take(&mut self.jump_to_new_prompt);
+            // Sent from far back, it comes after the end it is to come to.
+            let sent_from_afar = self.jump_to_new_prompt && !live;
+            let send_pending = std::mem::take(&mut self.jump_to_new_prompt) && live;
             // What was moving the old history's viewport has nothing to
             // move in the new one. The same Thread's reader stays put.
             if namespace_changed {
@@ -810,6 +826,12 @@ impl TranscriptView {
             } else {
                 self.release_send_anchor(cx);
             }
+            if sent_from_afar {
+                if self.input.presentation.below.is_none() {
+                    self.navigate(Navigate::Tail { eased: false }, cx);
+                }
+                self.jump_to_new_prompt = true;
+            }
             // The newest row grew in place while the turn runs: its new
             // words fade in by the run.
             if self.input.presentation.working.is_some()
@@ -820,7 +842,9 @@ impl TranscriptView {
             {
                 self.streamed_at = Some(cx.background_executor().now());
             }
-            self.note_arrivals(tail, send_pending && !namespace_changed, &previous, &read, cx);
+            if live {
+                self.note_arrivals(tail, send_pending && !namespace_changed, &previous, &read, cx);
+            }
             let rows = &self.rows;
             let drawn = rows.visual_rows().iter().filter_map(|&at| rows.get(at)?.blocks().first());
             let live: HashSet<&str> = drawn
@@ -841,7 +865,7 @@ impl TranscriptView {
                 self.missing_sources
                     .retain(|block| reply::row_of(rows, *block).is_none());
             }
-            self.land(cx);
+            self.arrive(cx);
             match changed_rows.filter(|_| rows_alone) {
                 Some(changed) => self.notify_rows(&changed, cx),
                 None => cx.notify(),
@@ -886,6 +910,11 @@ impl TranscriptView {
     pub fn selection_document(&self) -> gpui::base::TextSelectionDocument {
         self.document.clone()
     }
+    /// The pages it draws rows of (`TranscriptBody::pages`).
+    pub fn pages(&self) -> Vec<Arc<[Block]>> {
+        self.rows.pages()
+    }
+
     /// Whether it has rows of its Subject to draw.
     pub fn draws_rows(&self) -> bool {
         self.rows.blocks().next().is_some()
@@ -978,6 +1007,10 @@ impl TranscriptView {
     pub fn scroll_to_new_prompt(&mut self, cx: &mut Context<Self>) {
         self.jump_to_new_prompt = true;
         self.scroll_end_wanted = None;
+        self.drop_goal();
+        if self.input.presentation.below.is_some() {
+            self.look_at(Look::End, cx);
+        }
         cx.notify();
     }
 
@@ -1014,7 +1047,7 @@ impl TranscriptView {
     /// already under the rows stays, used up as they arrive.
     fn revoke_automatic_movement(&mut self) {
         self.cited = None;
-        self.landing = None;
+        self.drop_goal();
         self.scroll.cancel_ease();
         self.scroll.release_reading_place();
         self.drop_pending_reveal();
@@ -1135,7 +1168,7 @@ impl TranscriptView {
     }
 
     pub fn scroll_to_bottom(&mut self, cx: &mut Context<Self>) {
-        self.navigate(Navigate::Tail { eased: false }, cx);
+        self.go(Goal::End { eased: false }, cx);
     }
 
     fn toggle_disclosure(&mut self, id: DisclosureId, cx: &mut Context<Self>) {
@@ -1144,21 +1177,14 @@ impl TranscriptView {
     }
 
     /// PageUp and PageDown (a page, a line of the last kept in view), Home
-    /// and End (the top, the live tail).
+    /// and End (the first row there is, the live tail).
     pub fn page(&mut self, page: Page, cx: &mut Context<Self>) {
-        if page == Page::Bottom && self.input.presentation.passage {
-            cx.emit(TranscriptEvent::LeavePassage);
-            return;
+        match page {
+            Page::Up => self.navigate(Navigate::Page { down: false }, cx),
+            Page::Down => self.navigate(Navigate::Page { down: true }, cx),
+            Page::Top => self.go(Goal::Start, cx),
+            Page::Bottom => self.go(Goal::End { eased: false }, cx),
         }
-        self.navigate(
-            match page {
-                Page::Up => Navigate::Page { down: false },
-                Page::Down => Navigate::Page { down: true },
-                Page::Top => Navigate::Top,
-                Page::Bottom => Navigate::Tail { eased: false },
-            },
-            cx,
-        );
     }
 
     /// Scroll to `target` (a scene's Solo views): the top, or a turn's prompt.
@@ -1402,6 +1428,7 @@ impl Render for TranscriptView {
         let list_h = self.list_h.clone();
         let groups_open = !self.group_lists.borrow().is_empty();
         let withholds = !self.withheld.is_empty();
+        let (goes_nowhere, looked) = (self.goal.is_none(), self.looked.clone());
         let reading = self.input.presentation.reading_size;
         let pad_b = theme::body_pad_b(solo);
         let list = div()
@@ -1538,6 +1565,13 @@ impl Render for TranscriptView {
                     let had_visuals = !gaps.visual_rows().is_empty();
                     list_w.set(f32::from(width));
                     again |= had_visuals;
+                }
+                let look = scroll.look(&gaps);
+                if goes_nowhere && look.is_some() && look != looked {
+                    let weak = weak.clone();
+                    window.defer(cx, move |_, cx| {
+                        let _ = weak.update(cx, |view, cx| view.say_look(cx));
+                    });
                 }
                 if withholds {
                     let weak = weak.clone();

@@ -720,6 +720,12 @@ fn quotes(replies: &[ferrite_core::replies::Reply]) -> Vec<(&str, &str)> {
         .collect()
 }
 
+/// The words of the rows a Pane draws of `open`'s Main.
+fn drawn_text(open: &ferrite_client::cockpit::ThreadView) -> String {
+    let drawn = open.drawn(&ferrite_core::activity::Subject::Main).unwrap_or_default();
+    ferrite_core::transcript::plain_text(&drawn.rows().collect::<Vec<_>>())
+}
+
 fn tick(cx: &mut gpui::VisualTestContext) {
     cx.executor()
         .advance_clock(Duration::from_millis(PUMP_MS * 4));

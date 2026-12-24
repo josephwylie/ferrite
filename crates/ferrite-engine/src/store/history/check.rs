@@ -297,7 +297,8 @@ impl Report {
     /// What a window draws of `subject` with `most` rows on either side of
     /// those it shows, the first of which is `looks`, or of the last there are:
     /// a stretch of what `reader` has of it, long enough, that says where the
-    /// history starts and ends.
+    /// history starts and ends, and has all or nothing of a turn that ended and
+    /// is `whole` bytes long or less.
     #[cfg(test)]
     pub(super) fn drawn(
         &mut self,
@@ -305,7 +306,7 @@ impl Report {
         reader: &Reader,
         subject: &Subject,
         looks: Option<BlockId>,
-        most: usize,
+        (most, whole): (usize, u64),
     ) {
         let who = who(subject);
         let has = reader.rows(subject);
@@ -326,6 +327,22 @@ impl Report {
         }
         if drawn.ends && names().last() != ends[1] {
             self.differ(format!("{who}: where its history ends"), ends[1], names().last());
+        }
+        let mut opened = None;
+        for row in all {
+            match &row.body {
+                Body::Prompt(_) => opened = opened.or(Some(row.id)),
+                Body::TurnEnd(_) => {
+                    let Some(from) = opened.take() else { continue };
+                    let is_whole = row.id.line().offset() - from.line().offset() <= whole;
+                    let of_it = |at: BlockId| from <= at && at <= row.id;
+                    let there = |at: BlockId| names().any(|name| name == at);
+                    if is_whole && names().any(of_it) && !(there(from) && there(row.id)) {
+                        self.differ(format!("{who}: a turn drawn in part"), (from, row.id), &rows);
+                    }
+                }
+                _ => {}
+            }
         }
         let first = looks.map(|looks| rows.iter().take_while(|row| row.id < looks).count());
         let above = first.unwrap_or(rows.len().saturating_sub(most));

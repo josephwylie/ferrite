@@ -1785,8 +1785,9 @@ fn answered(digest: &ferrite_core::digest::Digest, said: &str) -> bool {
 
 fn shows(window: &ferrite_client::cockpit::Cockpit, thread: ThreadKey, said: &str) -> bool {
     window.thread(thread).is_some_and(|open| {
-        let rows = open.last(&ferrite_core::activity::Subject::Main).rows;
-        rows.iter().any(|block| format!("{:?}", block.body).contains(said))
+        let drawn = open.drawn(&ferrite_core::activity::Subject::Main).unwrap_or_default();
+        let mut rows = drawn.rows();
+        rows.any(|block| format!("{:?}", block.body).contains(said))
     })
 }
 

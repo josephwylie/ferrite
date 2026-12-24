@@ -29,6 +29,7 @@ impl CockpitView {
                     let nothing = Default::default();
                     super::lineage::lineage(
                         open.activity(),
+                        |subject, call| open.timing(subject, call),
                         subject,
                         &self.facts.name(thread),
                         super::lineage::Elsewhere {

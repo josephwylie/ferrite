@@ -114,10 +114,11 @@ impl Follower {
         }
     }
 
-    /// Let go of all it holds.
+    /// Let go of all it holds, but for where it looks.
     pub fn unwatch(&mut self) {
         let shows = std::mem::take(&mut self.shows);
-        *self = Self { shows, paged: self.paged + 1, ..Self::default() };
+        let before = std::mem::replace(self, Self { shows, paged: self.paged + 1, ..Self::default() });
+        self.reader.look_as(&before.reader);
     }
 
     /// The window reached its Server on another connection, which was told

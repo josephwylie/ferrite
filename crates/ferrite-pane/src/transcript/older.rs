@@ -1,5 +1,5 @@
-//! Older history coming above what is read: the rows are projected again, and
-//! what is read stays where it is.
+//! More of the history coming above what is read, or below it: the rows are
+//! projected again, and what is read stays where it is.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -25,7 +25,7 @@ impl TranscriptView {
     pub(super) fn project(&mut self, pages: Vec<Arc<[Block]>>, continues: bool, cx: &mut Context<Self>) -> Option<Vec<usize>> {
         let before = self.rows.clone();
         let mut delta = self.rows.reconcile(pages.clone(), &self.row_shape(), self.grid().size);
-        if continues && self.reaches_further_back(&before) {
+        if continues && self.reaches_further(&before) {
             let folds = self.folds_over_view(&before);
             self.input.expanded.extend(folds.iter().cloned());
             self.held_open.extend(folds.iter().cloned());
@@ -47,16 +47,19 @@ impl TranscriptView {
         (in_view && delta.splices.is_empty()).then_some(delta.remeasure)
     }
 
-    /// Whether history came over what was held, all of which still is. A
-    /// rewind shows older Blocks too, as the newest go.
-    fn reaches_further_back(&self, before: &TranscriptRows) -> bool {
+    /// Whether more of the history came at an end of the rows until now. A
+    /// rewind shows older Blocks too, as the newest go, and what a turn that
+    /// runs says is not on its way in: it happens.
+    fn reaches_further(&self, before: &TranscriptRows) -> bool {
         let holds = |id: Option<BlockId>| id.is_some_and(|id| self.rows.blocks().any(|block| block.id == id));
-        let newest = before.blocks().next_back().map(|block| block.id);
-        before.oldest() != self.rows.oldest() && holds(before.oldest()) && holds(newest)
+        let newest = |rows: &TranscriptRows| rows.blocks().next_back().map(|block| block.id);
+        let before_read = before.oldest() > self.rows.oldest() && holds(before.oldest()) && holds(newest(before));
+        let after_read = before.position(&RowId::Below).is_some() && newest(before) < newest(&self.rows);
+        before_read || after_read
     }
 
-    /// The folds older pages just brought that would shut over work in view: a
-    /// turn's, whose prompt came, and those of the steers held under it.
+    /// The folds the rows that came would shut over work in view: a turn's,
+    /// whose prompt or whose end came, and those of the steers held under it.
     fn folds_over_view(&self, before: &TranscriptRows) -> Vec<DisclosureId> {
         let in_view = self.scroll.rows_in_view(before);
         let read: HashSet<BlockId> = in_view.flat_map(|(_, row)| row.blocks()).map(|block| block.id).collect();
@@ -73,20 +76,13 @@ impl TranscriptView {
             .collect()
     }
 
-    /// The rows older pages just brought beside a prompt in view, which would
-    /// move what is read below them: its date line, and the row of a steer's
-    /// fold held open.
+    /// The rows of the steers' folds held open that came under a prompt in
+    /// view, which would move what is read below them.
     fn rows_between_read(&self, before: &TranscriptRows) -> Vec<RowId> {
         let came = |row: &RowId| before.position(row).is_none() && self.rows.position(row).is_some();
-        self.prompts_in_view(before)
-            .into_iter()
-            .flat_map(|prompt| {
-                let fold = self.held_open.contains(&DisclosureId::Turn(prompt)).then_some(RowId::TurnFold(prompt));
-                [Some(RowId::Divider(prompt)), fold]
-            })
-            .flatten()
-            .filter(came)
-            .collect()
+        let held = |prompt: &BlockId| self.held_open.contains(&DisclosureId::Turn(*prompt));
+        let prompts = self.prompts_in_view(before).into_iter().filter(held);
+        prompts.map(RowId::TurnFold).filter(came).collect()
     }
 
     fn prompts_in_view(&self, rows: &TranscriptRows) -> HashSet<BlockId> {
@@ -111,40 +107,41 @@ impl TranscriptView {
             cx.notify();
         }
     }
-
-    /// The Blocks of the pages over the newest, which core does not hold.
-    pub fn older_blocks(&self) -> impl Iterator<Item = &Block> {
-        self.rows.older_blocks()
-    }
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::transcript::tests::{finish, linking_view, read, say};
-    use crate::transcript::{Earlier, ScrollTarget, TranscriptBody, TranscriptPresentation};
+    use crate::transcript::{More, ScrollTarget, TranscriptBody, TranscriptPresentation};
     use crate::pane::{AgentFace, AgentRun};
+    use ferrite_core::activity::Look;
+    use ferrite_core::thread_log::page::Place;
     use ferrite_core::transcript::{Body, Input, Transcript};
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    /// Show `pages` of older history over the newest, and say whether more
-    /// stands over them.
-    fn show_pages(
+    /// Show those of `pages`, a whole history's, that `shown` counts, as the
+    /// Pane does while the rest is not here.
+    pub(in crate::transcript) fn show(
         view: &gpui::Entity<TranscriptView>,
-        pages: &[std::sync::Arc<[Block]>],
-        more: bool,
+        pages: &[Arc<[Block]>],
+        shown: std::ops::Range<usize>,
         cx: &mut gpui::VisualTestContext,
     ) {
+        let mut above = pages[..shown.start].iter().rev().flat_map(|page| page.iter().rev());
+        let sent_above = above.find_map(|block| block.sent_at.clone());
         view.update(cx, |view, cx| {
             let (revision, ..) = view.input.presentation.content_revision;
             let presentation = TranscriptPresentation {
                 content_revision: (revision + 1, 0, 0),
-                earlier: more.then_some(Earlier { copyable: true, unread: false, latest: true }),
+                above: (shown.start > 0).then_some(More::Coming),
+                below: (shown.end < pages.len()).then_some(More::Coming),
+                sent_above,
                 ..view.input.presentation.clone()
             };
             let body = TranscriptBody {
-                pages: pages.to_vec(),
+                pages: pages[shown].to_vec(),
                 preview: view.input.preview.clone(),
                 expanded: view.input.expanded.clone(),
                 target: None,
@@ -153,28 +150,46 @@ mod tests {
         });
     }
 
-    /// The row that ends with `block`. A date line stands for the prompt under
-    /// it, so it is not the row of one.
-    fn row_ending(rows: &TranscriptRows, block: BlockId) -> Option<usize> {
-        rows.rows()
-            .iter()
-            .position(|row| row.kind() != RowKind::Divider && row.blocks().last().is_some_and(|last| last.id == block))
+    /// A row in view, by the end of it that stays where it is.
+    struct Read {
+        /// Its last Block, as more of it may come above. Its first, where it is
+        /// the last row before a later page: more of it comes below.
+        by: BlockId,
+        first: bool,
+        bounds: gpui::Bounds<gpui::Pixels>,
     }
 
-    /// Where each row in view ends, by its last Block: more of a row coming
-    /// above does not move its end.
-    fn ends_in_view(view: &gpui::Entity<TranscriptView>, cx: &mut gpui::VisualTestContext) -> Vec<(BlockId, gpui::Bounds<gpui::Pixels>)> {
+    impl Read {
+        fn is(&self, row: &crate::transcript::rows::TranscriptRow) -> bool {
+            let mut blocks = row.blocks().iter();
+            let end = if self.first { blocks.next() } else { blocks.next_back() };
+            // A date line stands for the prompt under it.
+            row.kind() != RowKind::Divider && end.is_some_and(|end| end.id == self.by)
+        }
+
+        fn stands(&self, bounds: gpui::Bounds<gpui::Pixels>) -> gpui::Pixels {
+            if self.first { bounds.top() } else { bounds.bottom() }
+        }
+    }
+
+    fn read_in_view(view: &gpui::Entity<TranscriptView>, cx: &mut gpui::VisualTestContext) -> Vec<Read> {
         view.read_with(cx, |view, _| {
+            let last = view.input.presentation.below.and_then(|_| view.rows.blocks().next_back());
             let rows = view.scroll.rows_in_view(&view.rows).filter(|(_, row)| row.kind() != RowKind::Divider);
-            rows.filter_map(|(bounds, row)| Some((row.blocks().last()?.id, bounds))).collect()
+            rows.filter_map(|(bounds, row)| {
+                let (from, to) = (row.blocks().first()?.id, row.blocks().last()?.id);
+                let first = last.is_some_and(|last| last.id == to);
+                Some(Read { by: if first { from } else { to }, first, bounds })
+            })
+            .collect()
         })
     }
 
-    /// Every row of `before` ends `by` lower than it did, or has left the
+    /// Every row of `before` stands `by` lower than it did, or has left the
     /// view.
-    fn assert_ends(
+    fn assert_stand(
         view: &gpui::Entity<TranscriptView>,
-        before: &[(BlockId, gpui::Bounds<gpui::Pixels>)],
+        before: &[Read],
         by: f32,
         case: &str,
         cx: &mut gpui::VisualTestContext,
@@ -182,16 +197,17 @@ mod tests {
         assert!(!before.is_empty(), "{case}: no content row in view");
         view.read_with(cx, |view, _| {
             let list = view.scroll.list_state();
-            for (block, was) in before {
-                let at = row_ending(&view.rows, *block);
-                let now = at.and_then(|at| list.bounds_for_item(at));
-                let expected = was.bottom() + gpui::px(by);
-                let view = list.viewport_bounds();
-                if expected - was.size.height >= view.bottom() || expected <= view.top() {
+            let area = list.viewport_bounds();
+            for read in before {
+                let now = view.rows.rows().iter().position(|row| read.is(row));
+                let now = now.and_then(|at| list.bounds_for_item(at));
+                let by = gpui::px(by);
+                if read.bounds.top() + by >= area.bottom() || read.bounds.bottom() + by <= area.top() {
                     continue;
                 }
-                let off = now.unwrap_or_else(|| panic!("{case}: {block:?} left the view")).bottom() - expected;
-                assert!(off.abs() < gpui::px(0.01), "{case}: {block:?} is {off} off");
+                let now = now.unwrap_or_else(|| panic!("{case}: {:?} left the view", read.by));
+                let off = read.stands(now) - read.stands(read.bounds) - by;
+                assert!(off.abs() < gpui::px(0.01), "{case}: {:?} is {off} off", read.by);
             }
         });
     }
@@ -204,6 +220,53 @@ mod tests {
         });
     }
 
+    /// 36 turns, each sent on a day of its own, of what a page's `edge` is to
+    /// fall in.
+    fn history(edge: &str) -> Vec<Block> {
+        let mut transcript = Transcript::default();
+        for turn in 0..36 {
+            send(&mut transcript, &format!("Step {turn}"), turn);
+            match edge {
+                "turns" => say(&mut transcript, "Done.\n\nAs asked."),
+                "group" => {
+                    for call in 0..8 {
+                        read(&mut transcript, &format!("read-{turn}-{call}"), "src/nav.rs");
+                    }
+                    say(&mut transcript, "Read.\n\n");
+                }
+                "answer" => {
+                    for point in 0..8 {
+                        say(&mut transcript, &format!("## Point {point}\n\nAbout it.\n\n"));
+                    }
+                }
+                _ => {
+                    for step in 0..8 {
+                        say(&mut transcript, &format!("Now step {step}.\n\n"));
+                        read(&mut transcript, &format!("read-{turn}-{step}"), "src/nav.rs");
+                    }
+                    say(&mut transcript, "Done.");
+                }
+            }
+            finish(&mut transcript);
+        }
+        transcript.blocks().to_vec()
+    }
+
+    /// Where the Pane is told the reader looks, from now on.
+    pub(in crate::transcript) fn looks(view: &gpui::Entity<TranscriptView>, cx: &mut gpui::VisualTestContext) -> Rc<RefCell<Vec<Look>>> {
+        let looks = Rc::new(RefCell::new(Vec::new()));
+        cx.update(|_, cx| {
+            let looks = looks.clone();
+            cx.subscribe(view, move |_, event, _| {
+                if let TranscriptEvent::Look(look) = event {
+                    looks.borrow_mut().push(look.clone());
+                }
+            })
+            .detach();
+        });
+        looks
+    }
+
     /// Older pages come above, at rest or between a wheel event and its
     /// frame: what the reader sees moves by the wheel and no more. The page's
     /// edge may fall between turns, inside a group of calls, inside an
@@ -212,35 +275,6 @@ mod tests {
     /// of its own.
     #[gpui::test]
     fn a_page_added_above_leaves_what_is_read_where_it_is(cx: &mut gpui::TestAppContext) {
-        let history = |edge: &str| {
-            let mut transcript = Transcript::default();
-            for turn in 0..36 {
-                send(&mut transcript, &format!("Step {turn}"), turn);
-                match edge {
-                    "turns" => say(&mut transcript, "Done.\n\nAs asked."),
-                    "group" => {
-                        for call in 0..8 {
-                            read(&mut transcript, &format!("read-{turn}-{call}"), "src/nav.rs");
-                        }
-                        say(&mut transcript, "Read.\n\n");
-                    }
-                    "answer" => {
-                        for point in 0..8 {
-                            say(&mut transcript, &format!("## Point {point}\n\nAbout it.\n\n"));
-                        }
-                    }
-                    _ => {
-                        for step in 0..8 {
-                            say(&mut transcript, &format!("Now step {step}.\n\n"));
-                            read(&mut transcript, &format!("read-{turn}-{step}"), "src/nav.rs");
-                        }
-                        say(&mut transcript, "Done.");
-                    }
-                }
-                finish(&mut transcript);
-            }
-            transcript.blocks().to_vec()
-        };
         for edge in ["turns", "group", "answer", "settled turn"] {
             for at_top in [false, true] {
                 for (wheel, added_first) in [(0., false), (37., false), (37., true), (420., false), (420., true)] {
@@ -253,7 +287,7 @@ mod tests {
                     let mut pages: Vec<std::sync::Arc<[Block]>> = blocks.rchunks(page).map(Into::into).collect();
                     pages.reverse();
                     let newest = pages.len() - 1;
-                    show_pages(&view, &pages[newest..], true, cx);
+                    show(&view, &pages, newest..pages.len(), cx);
                     cx.run_until_parked();
                     view.update(cx, |view, cx| {
                         view.scroll_to(ScrollTarget::Top, cx);
@@ -263,22 +297,210 @@ mod tests {
                     });
                     cx.run_until_parked();
                     for from in (0..newest).rev() {
-                        let mut expected = ends_in_view(&view, cx);
+                        let mut expected = read_in_view(&view, cx);
                         if !added_first && wheel > 0. {
                             wheel_up(wheel, cx);
-                            expected = ends_in_view(&view, cx);
+                            expected = read_in_view(&view, cx);
                         }
-                        show_pages(&view, &pages[from..], from > 0, cx);
+                        show(&view, &pages, from..pages.len(), cx);
                         if added_first && wheel > 0. {
                             wheel_up(wheel, cx);
                         }
                         cx.run_until_parked();
                         let by = if added_first { wheel } else { 0. };
-                        assert_ends(&view, &expected, by, &format!("{case}, page {from}"), cx);
+                        assert_stand(&view, &expected, by, &format!("{case}, page {from}"), cx);
                     }
                 }
             }
         }
+    }
+
+    /// The reader goes from the live end to the first row and back, by the
+    /// wheel, past pages that come at one end as others go at the other. What
+    /// they see moves by the wheel and no more, whatever a page's edge falls
+    /// in, and what stands at an edge says that more is coming.
+    #[gpui::test]
+    fn pages_that_come_and_go_at_either_end_move_nothing_that_is_read(cx: &mut gpui::TestAppContext) {
+        for edge in ["turns", "group", "answer", "settled turn"] {
+            let (view, cx) = linking_view("sliding-transcript", cx);
+            let blocks = history(edge);
+            let turn = blocks.len() / 36;
+            let pages: Vec<Arc<[Block]>> = blocks.chunks(turn * 5 + 3).map(Into::into).collect();
+            let last = pages.len();
+            show(&view, &pages, last - 4..last, cx);
+            cx.run_until_parked();
+            view.update(cx, |view, cx| view.scroll_to(ScrollTarget::Top, cx));
+            cx.run_until_parked();
+            wheel_up(-200., cx);
+            cx.run_until_parked();
+            let down = (0..last - 4).map(|from| (from, -1.));
+            for (from, way) in (0..last - 4).rev().map(|from| (from, 1.)).chain(down) {
+                // On to the edge the next page comes at.
+                for _ in 0..200 {
+                    let near = view.read_with(cx, |view, _| {
+                        let list = view.scroll.list_state();
+                        let (first, end) = (list.logical_scroll_top().item_ix, view.rows.len());
+                        if way > 0. { first <= 4 } else { view.scroll.item_is_visible(end - 5) }
+                    });
+                    if near {
+                        break;
+                    }
+                    wheel_up(400. * way, cx);
+                    cx.run_until_parked();
+                }
+                for wheel in [0., 37. * way] {
+                    let case = format!("edge in {edge}, page {from}, wheel {wheel}");
+                    let expected = read_in_view(&view, cx);
+                    // One more first, then the one far off goes.
+                    for shown in [from..from + 5, if way > 0. { from..from + 4 } else { from + 1..from + 5 }] {
+                        show(&view, &pages, shown.clone(), cx);
+                        if shown.len() == 5 && wheel != 0. {
+                            wheel_up(wheel, cx);
+                        }
+                        cx.run_until_parked();
+                        assert_stand(&view, &expected, wheel, &case, cx);
+                        let drawn = |cx: &mut gpui::VisualTestContext, id| view.read_with(cx, |view, _| view.rows.position(&id).is_some());
+                        assert_eq!(drawn(cx, RowId::Above), shown.start > 0, "{case}");
+                        assert_eq!(drawn(cx, RowId::Below), shown.end < last, "{case}");
+                    }
+                }
+            }
+            assert!(!view.read_with(cx, |view, _| view.is_following_tail()), "{edge}: it came back as far as it read");
+        }
+    }
+
+    /// The live end is not among the rows a reader far back has: what comes at
+    /// their end is no end to follow, and the pill goes to the live one, as End
+    /// does, once that is here.
+    #[gpui::test]
+    fn the_live_end_is_gone_to_once_its_rows_are_here(cx: &mut gpui::TestAppContext) {
+        let pages: Vec<Arc<[Block]>> = history("turns").chunks(20).map(Into::into).collect();
+        let last = pages.len();
+        let (view, cx) = linking_view("far-back", cx);
+        let looks = looks(&view, cx);
+        show(&view, &pages, 0..2, cx);
+        cx.run_until_parked();
+        view.update(cx, |view, cx| {
+            view.scroll.list_state().scroll_to_end();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let expected = read_in_view(&view, cx);
+        show(&view, &pages, 0..3, cx);
+        cx.run_until_parked();
+        assert_stand(&view, &expected, 0., "more below the last row in view", cx);
+        assert!(!view.read_with(cx, |view, _| view.is_following_tail()));
+
+        looks.take();
+        view.update(cx, |view, cx| view.page(crate::transcript::Page::Bottom, cx));
+        cx.run_until_parked();
+        assert_stand(&view, &expected, 0., "until they come", cx);
+        assert_eq!(looks.take(), [Look::End], "once, and nowhere else meanwhile");
+        show(&view, &pages, last - 2..last, cx);
+        cx.run_until_parked();
+        assert!(view.read_with(cx, |view, _| view.is_following_tail()));
+
+        view.update(cx, |view, cx| view.page(crate::transcript::Page::Top, cx));
+        cx.run_until_parked();
+        assert_eq!(looks.take(), [Look::To(BlockId::first(Place::at(0)))]);
+        show(&view, &pages, 0..2, cx);
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            let first = view.scroll.rows_in_view(&view.rows).next().and_then(|(_, row)| row.blocks().first());
+            assert_eq!(first.map(|block| block.id), Some(pages[0][0].id));
+        });
+    }
+
+    /// A prompt sent from far back: the live end comes first, then the prompt,
+    /// which goes to the top of the view.
+    #[gpui::test]
+    fn a_prompt_sent_from_far_back_is_gone_to_when_it_comes(cx: &mut gpui::TestAppContext) {
+        let mut transcript = Transcript::default();
+        for turn in 0..36 {
+            send(&mut transcript, &format!("Step {turn}"), turn);
+            say(&mut transcript, "Done.");
+            finish(&mut transcript);
+        }
+        let pages: Vec<Arc<[Block]>> = transcript.blocks().chunks(20).map(Into::into).collect();
+        let last = pages.len();
+        let (view, cx) = linking_view("sent-far-back", cx);
+        show(&view, &pages, 0..2, cx);
+        cx.run_until_parked();
+        view.update(cx, |view, cx| view.scroll_to(ScrollTarget::Top, cx));
+        cx.run_until_parked();
+        view.update(cx, |view, cx| view.scroll_to_new_prompt(cx));
+        show(&view, &pages, last - 2..last, cx);
+        cx.run_until_parked();
+        assert!(view.read_with(cx, |view, _| view.is_following_tail()), "the live end");
+        transcript.apply(Input::Prompt("Carry on".into()));
+        let pages: Vec<Arc<[Block]>> = transcript.blocks().chunks(20).map(Into::into).collect();
+        show(&view, &pages, last - 2..pages.len(), cx);
+        cx.run_until_parked();
+        assert!(view.read_with(cx, |view, _| view.send_anchored()));
+    }
+
+    /// The end of a turn comes from below while its work is read: its fold is
+    /// held open over what is read.
+    #[gpui::test]
+    fn a_turns_end_that_comes_below_shuts_nothing_that_is_read(cx: &mut gpui::TestAppContext) {
+        let (transcript, prompt, _) = steered();
+        let blocks = transcript.blocks();
+        let edge = at(blocks, prompt) + 40;
+        let pages: [Arc<[Block]>; 2] = [blocks[..edge].into(), blocks[edge..].into()];
+        let (view, cx) = linking_view("ends-below", cx);
+        show(&view, &pages, 0..1, cx);
+        cx.run_until_parked();
+        view.update(cx, |view, cx| {
+            view.scroll.list_state().scroll_to_end();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let before = read_in_view(&view, cx);
+        show(&view, &pages, 0..2, cx);
+        cx.run_until_parked();
+        assert_stand(&view, &before, 0., "its end came", cx);
+        assert!(view.read_with(cx, |view, _| view.input.expanded.contains(&DisclosureId::Turn(prompt))));
+    }
+
+    /// What could not be read is said where it would stand, with a Retry that
+    /// asks again, and no row moves for what the words say.
+    #[gpui::test]
+    fn rows_that_could_not_be_read_are_asked_for_again(cx: &mut gpui::TestAppContext) {
+        let pages: Vec<Arc<[Block]>> = history("turns").chunks(20).map(Into::into).collect();
+        let (view, cx) = linking_view("unread-history", cx);
+        let asked = Rc::new(RefCell::new(0));
+        cx.update(|_, cx| {
+            let asked = asked.clone();
+            cx.subscribe(&view, move |_, event, _| {
+                *asked.borrow_mut() += u32::from(matches!(event, TranscriptEvent::ReadAgain));
+            })
+            .detach();
+        });
+        show(&view, &pages, 1..3, cx);
+        cx.run_until_parked();
+        view.update(cx, |view, cx| view.scroll_to(ScrollTarget::Top, cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("history-retry").is_none());
+        let before = read_in_view(&view, cx);
+        view.update(cx, |view, cx| {
+            let presentation = TranscriptPresentation {
+                above: Some(More::Unread),
+                below: Some(More::Unread),
+                ..view.input.presentation.clone()
+            };
+            let body = TranscriptBody {
+                pages: view.pages(),
+                preview: view.input.preview.clone(),
+                expanded: view.input.expanded.clone(),
+                target: None,
+            };
+            view.reconcile(presentation, || body, crate::select::TranscriptText::default(), cx);
+        });
+        cx.run_until_parked();
+        assert_stand(&view, &before, 0., "the words changed", cx);
+        let retry = cx.debug_bounds("history-retry").expect("Retry");
+        cx.simulate_click(retry.center(), gpui::Modifiers::none());
+        assert_eq!(*asked.borrow(), 1);
     }
 
     /// Six short turns, then an answer of 60 points: the Blocks, and where
@@ -305,10 +527,10 @@ mod tests {
     fn a_held_passage_stays_as_the_start_of_its_answer_comes_above(cx: &mut gpui::TestAppContext) {
         let (blocks, answer) = long_answer();
         let edge = answer + 40;
-        for (case, from) in [("with rows over it", 0), ("alone", answer)] {
-            let pages: [Arc<[Block]>; 2] = [blocks[from..edge].into(), blocks[edge..].into()];
+        for (case, from) in [("with rows over it", 1), ("alone", answer)] {
+            let pages: [Arc<[Block]>; 3] = [blocks[..from].into(), blocks[from..edge].into(), blocks[edge..].into()];
             let (view, cx) = linking_view("held-passage", cx);
-            show_pages(&view, &pages[1..], true, cx);
+            show(&view, &pages, 2..3, cx);
             cx.run_until_parked();
             view.update(cx, |view, cx| {
                 view.scroll_to(ScrollTarget::Top, cx);
@@ -320,10 +542,10 @@ mod tests {
                 view.navigate(crate::transcript::Navigate::Settle { at }, cx);
             });
             cx.run_until_parked();
-            let before = ends_in_view(&view, cx);
-            show_pages(&view, &pages, true, cx);
+            let before = read_in_view(&view, cx);
+            show(&view, &pages, 1..3, cx);
             cx.run_until_parked();
-            assert_ends(&view, &before, 0., case, cx);
+            assert_stand(&view, &before, 0., case, cx);
         }
     }
 
@@ -335,9 +557,9 @@ mod tests {
         let edge = answer + 40;
         let pages: [Arc<[Block]>; 2] = [blocks[..edge].into(), blocks[edge..].into()];
         let (view, cx) = linking_view("landed-pages", cx);
-        show_pages(&view, &pages, false, cx);
+        show(&view, &pages, 0..pages.len(), cx);
         cx.run_until_parked();
-        let message = blocks[answer..].iter().map(|block| block.id).collect();
+        let message = blocks[answer].id.line()..Place::LAST;
         let words = ferrite_core::search::Query::of("Point 7").expect("words");
         view.update(cx, |view, cx| view.land_on(message, Rc::new(words), cx));
         cx.run_until_parked();
@@ -354,51 +576,6 @@ mod tests {
             sent_at: format!("2026-{:02}-{:02}T10:00:00+00:00", 10 + day / 28, 1 + day % 28),
             prompt_id: None,
         });
-    }
-
-    /// The oldest page held starts inside a turn, and the next prompt was sent
-    /// a day later: its date line is known only once the page above comes. It
-    /// is drawn as soon as the prompt has left the view, whichever way, and
-    /// that moves nothing in view either.
-    #[gpui::test]
-    fn a_date_line_comes_once_its_prompt_is_out_of_view(cx: &mut gpui::TestAppContext) {
-        let mut transcript = Transcript::default();
-        for turn in 0..6 {
-            send(&mut transcript, &format!("Step {turn}"), turn);
-            for point in 0..12 {
-                say(&mut transcript, &format!("## Point {point}\n\nAbout it.\n\n"));
-            }
-            finish(&mut transcript);
-        }
-        let blocks = transcript.blocks();
-        let prompts: Vec<usize> =
-            (0..blocks.len()).filter(|at| matches!(blocks[*at].body, Body::Prompt(_))).collect();
-        let (first, later) = (blocks[prompts[3]].id, blocks[prompts[5]].id);
-        let edge = prompts[3] - 5;
-        let pages: [Arc<[Block]>; 2] = [blocks[..edge].into(), blocks[edge..].into()];
-        for away in ["up", "down"] {
-            let (view, cx) = linking_view("dated-transcript", cx);
-            let dated = |cx: &mut gpui::VisualTestContext, prompt| {
-                view.read_with(cx, |view, _| view.rows.position(&RowId::Divider(prompt)).is_some())
-            };
-            show_pages(&view, &pages[1..], true, cx);
-            cx.run_until_parked();
-            view.update(cx, |view, cx| view.scroll_to(ScrollTarget::Top, cx));
-            cx.run_until_parked();
-            let before = ends_in_view(&view, cx);
-            assert!(before.iter().any(|(block, _)| *block == first), "{away}: the prompt is in view");
-            show_pages(&view, &pages, false, cx);
-            cx.run_until_parked();
-            assert_ends(&view, &before, 0., away, cx);
-            assert!(!dated(cx, first), "{away}: its date line waits");
-            assert!(dated(cx, later), "{away}: a prompt out of view has its own");
-
-            let by = if away == "up" { 700. } else { -500. };
-            wheel_up(by, cx);
-            cx.run_until_parked();
-            assert!(dated(cx, first), "{away}: its date line has come");
-            assert_ends(&view, &before, by, away, cx);
-        }
     }
 
     /// One turn, steered: the work before the steer, the steer, the work
@@ -456,7 +633,7 @@ mod tests {
                 })
                 .detach();
             });
-            show_pages(&view, &pages[1..], true, cx);
+            show(&view, &pages, 1..2, cx);
             cx.run_until_parked();
             view.update(cx, |view, cx| {
                 let row = crate::transcript::reply::row_of(&view.rows, pages[1][from].id).expect("its row");
@@ -464,10 +641,10 @@ mod tests {
                 cx.notify();
             });
             cx.run_until_parked();
-            let before = ends_in_view(&view, cx);
-            show_pages(&view, &pages, false, cx);
+            let before = read_in_view(&view, cx);
+            show(&view, &pages, 0..pages.len(), cx);
             cx.run_until_parked();
-            assert_ends(&view, &before, 0., &case, cx);
+            assert_stand(&view, &before, 0., &case, cx);
             assert_eq!(events.borrow().iter().collect::<Vec<_>>(), held, "{case}");
 
             // The steer leaving the view is enough for its fold to have its row.
@@ -488,11 +665,12 @@ mod tests {
         let (view, cx) = linking_view("rewound-transcript", cx);
         let left = transcript.blocks().to_vec();
         transcript.apply(Input::Prompt("Later".into()));
-        show_pages(&view, &[transcript.blocks()[edge..].into()], true, cx);
+        let after = transcript.blocks();
+        show(&view, &[after[..edge].into(), after[edge..].into()], 1..2, cx);
         cx.run_until_parked();
         view.update(cx, |view, cx| view.scroll_to(ScrollTarget::Top, cx));
         cx.run_until_parked();
-        show_pages(&view, &[left.into()], false, cx);
+        show(&view, &[left.into()], 0..1, cx);
         cx.run_until_parked();
         view.read_with(cx, |view, _| {
             assert_eq!(view.input.expanded, HashSet::new());
@@ -514,7 +692,7 @@ mod tests {
         let blocks = transcript.blocks();
         let pages = [0..70, 70..settled, settled..blocks.len()].map(|page| Arc::<[Block]>::from(&blocks[page]));
         let (view, cx) = linking_view("collected-transcript", cx);
-        show_pages(&view, &pages, false, cx);
+        show(&view, &pages, 0..pages.len(), cx);
         cx.run_until_parked();
 
         let collected = |cx: &mut gpui::VisualTestContext, change: &dyn Fn(&mut TranscriptPresentation, &mut TranscriptBody)| {
@@ -567,7 +745,7 @@ mod tests {
         say(&mut transcript, "Fixed.");
         let page: Arc<[Block]> = transcript.blocks().into();
         let (view, cx) = linking_view("thoughts-transcript", cx);
-        show_pages(&view, std::slice::from_ref(&page), false, cx);
+        show(&view, std::slice::from_ref(&page), 0..1, cx);
         let shown = |cx: &mut gpui::VisualTestContext, page: &[Block], expanded: &[DisclosureId]| {
             view.update(cx, |view, cx| {
                 let mut presentation = view.input.presentation.clone();

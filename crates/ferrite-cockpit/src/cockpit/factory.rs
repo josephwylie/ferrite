@@ -577,7 +577,7 @@ impl CockpitView {
                 .cockpit
                 .read(cx)
                 .thread(thread)
-                .map(|open| ferrite_core::transcript::plain_text(&open.last(&ferrite_core::activity::Subject::Main).rows))
+                .map(|open| super::context_menu::latest_text(&open))
                 .unwrap_or_default();
             return Some(WorkerTab::Read(text));
         }
