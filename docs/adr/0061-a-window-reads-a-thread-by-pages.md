@@ -19,7 +19,9 @@ hold it to, over made-up Threads, late and lost answers, and windows that
 open at any moment (`store/history/window.rs`).
 
 - **A row is named by its line** (`BlockId`: where the line stands in the
-  log, and which of its rows it is). So the log never joins two lines, a
+  log, counted from the end of its header, and which of its rows it is). An
+  upgrade writes the header anew and nothing after it, so a name that was kept
+  is good after one. The log never joins two lines, a
   line's place is certain as it is taken. A link may send several deltas
   as one message, which keeps each one's place (`WireHeard::then`).
 - **An opening is of one moment.** The log says nothing of what runs, since
@@ -82,9 +84,23 @@ open at any moment (`store/history/window.rs`).
   Thread, and says which Ferrite to update.
 - **Every time is the Server's.** What began when crosses as milliseconds
   since the Server's boot, and a window sets it on its own clock.
-- **A Pane draws the last 200 rows** (`DRAWN_ROWS`), or the whole of a shorter
-  Thread. A window asks for older pages while it holds fewer. The first row
-  says that there is more above it, or that what is above could not be read.
+- **A Pane draws the rows around where it looks** (`Look`): at the live end,
+  at the rows in view, or at one it goes to. Those are 100 rows (`DRAWN`) or a
+  megabyte on either side of the rows in view, and as many as those where a
+  reader sees more. The Reader asks for a page while it has less than twice
+  that on a side, and lets go of those past four times that, above and below.
+  So a reader far back holds none of the live end's rows but the newest page,
+  which goes on hearing.
+- **What is drawn does not move the row that is read.** What a Pane drew
+  stands until the rows it goes to are here. A turn that ended is drawn whole
+  or not at all, up to 2 MB of log, because its work folds away under its
+  prompt, and part of a turn would not. The first and the last row say that
+  there is more, or offer to read again what could not be.
+- **Find in a Thread counts all of it.** Where rows are not here the Server
+  says how often each row has the words (`search::Request::Within`), reading
+  the Subject's pages as a window's are read. That count gives each hit its
+  number, so the numbers stay as pages come and go. A step to a hit goes to its
+  row.
 - **What acts on a row asks the history for it.** Which rows there are is read
   off `ThreadView::rows`, which has each row of a Subject, here or gone. What a
   Pane draws and what a page holds decide nothing. A row's words are had by

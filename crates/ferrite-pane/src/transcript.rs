@@ -809,7 +809,6 @@ impl TranscriptView {
             if self.send_anchor != sent {
                 self.navigate(Navigate::Prompt { eased: self.scroll.easing() }, cx);
             }
-            // Sent from far back, it comes after the end it is to come to.
             let sent_from_afar = self.jump_to_new_prompt && !live;
             let send_pending = std::mem::take(&mut self.jump_to_new_prompt) && live;
             // What was moving the old history's viewport has nothing to
@@ -826,11 +825,16 @@ impl TranscriptView {
             } else {
                 self.release_send_anchor(cx);
             }
+            // Sent from far back, it comes with the live end or after that.
             if sent_from_afar {
-                if self.input.presentation.below.is_none() {
-                    self.navigate(Navigate::Tail { eased: false }, cx);
+                let is_here = self.input.presentation.below.is_none();
+                let came = is_here && self.newest_content().is_some_and(|row| row.kind() == RowKind::Prompt);
+                match came {
+                    true => self.navigate(Navigate::Prompt { eased: false }, cx),
+                    false if is_here => self.navigate(Navigate::Tail { eased: false }, cx),
+                    false => {}
                 }
-                self.jump_to_new_prompt = true;
+                self.jump_to_new_prompt = !came;
             }
             // The newest row grew in place while the turn runs: its new
             // words fade in by the run.

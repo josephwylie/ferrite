@@ -18,7 +18,7 @@ fn ends(fake: &Fake, outcome: ferrite_core::TurnOutcome) {
 /// More rows of a turn than any Pane draws, though it had ended.
 fn go_on(fake: &Fake, cx: &mut gpui::VisualTestContext) {
     let words = "word ".repeat(2400);
-    for at in 0..2 * DRAWN + 40 {
+    for at in 0..4 * DRAWN {
         say(fake, SessionEvent::TextDelta { text: format!("line {at} {words}\n\n") });
     }
     tick(cx);
@@ -269,13 +269,21 @@ fn row_saying(view: &Entity<CockpitView>, words: &str, cx: &mut gpui::VisualTest
     })
 }
 
+/// `act` again and again until it says it is done: `until` looks only when
+/// something came.
+fn keep(cx: &mut gpui::VisualTestContext, mut act: impl FnMut(&mut gpui::VisualTestContext) -> bool) {
+    let started = std::time::Instant::now();
+    while !act(cx) {
+        assert!(started.elapsed() < Duration::from_secs(60), "it never came to that");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 /// Scroll the focused Pane up until it draws `words`.
 fn scroll_up_to(view: &Entity<CockpitView>, words: &str, cx: &mut gpui::VisualTestContext) {
-    until(cx, |cx| {
+    keep(cx, |cx| {
         shown(view, cx).update(cx, |transcript, cx| transcript.page(ferrite_pane::transcript::Page::Up, cx));
         settled(view, cx);
-        let offset = shown(view, cx).read_with(cx, |transcript, _| format!("{:?}", transcript.scroll().offset()));
-        eprintln!("DBG {offset} {:?} {}", drawn_far_back(view, cx).lines().find(|line| line.contains("question")), far_back(view, cx));
         drawn_far_back(view, cx).contains(words)
     });
 }
@@ -291,15 +299,14 @@ fn find_steps_through_the_whole_thread(cx: &mut TestAppContext) {
     let count = |cx: &mut gpui::VisualTestContext| {
         cx.update(|window, _| window.debug_text("find-count")).unwrap_or_default().concat()
     };
-    until(cx, |cx| {
+    keep(cx, |cx| {
         settled(&view, cx);
-        eprintln!("DBG {}", count(cx));
         count(cx).ends_with(" of 3")
     });
     let mut steps = Vec::new();
     for _ in 0..4 {
         cx.simulate_keystrokes("enter");
-        until(cx, |cx| {
+        keep(cx, |cx| {
             settled(&view, cx);
             let turn = count(cx).strip_suffix(" of 3").and_then(|at| at.parse::<usize>().ok());
             let turn = turn.map(|at| [3, 150, 397][at - 1]);
@@ -328,7 +335,7 @@ fn go_to_source_reads_a_message_far_back(cx: &mut TestAppContext) {
     scroll_up_to(&view, "gate opens 3.", cx);
     let source = row_saying(&view, "gate opens 3.", cx);
     shown(&view, cx).update(cx, |transcript, cx| transcript.page(ferrite_pane::transcript::Page::Bottom, cx));
-    until(cx, |cx| {
+    keep(cx, |cx| {
         settled(&view, cx);
         !far_back(&view, cx)
     });
@@ -355,7 +362,7 @@ fn a_prompt_far_back_is_edited(cx: &mut TestAppContext) {
     let prompt = row_saying(&view, "question 3.", cx).block;
     let transcript = shown(&view, cx);
     transcript.update(cx, |_, cx| cx.emit(ferrite_pane::transcript::TranscriptEvent::Edit(prompt)));
-    until(cx, |cx| {
+    keep(cx, |cx| {
         settled(&view, cx);
         !drawn_far_back(&view, cx).contains("question 3.")
     });
@@ -382,7 +389,7 @@ fn what_was_opened_far_back_stands_open_when_it_is_read_again(cx: &mut TestAppCo
     });
     settled(&view, cx);
     shown(&view, cx).update(cx, |transcript, cx| transcript.page(ferrite_pane::transcript::Page::Bottom, cx));
-    until(cx, |cx| {
+    keep(cx, |cx| {
         settled(&view, cx);
         !drawn_far_back(&view, cx).contains("question 3.")
     });
@@ -407,7 +414,7 @@ fn a_side_chat_begins_at_a_row_that_is_not_drawn(cx: &mut TestAppContext) {
     cx.simulate_input("count for me");
     cx.simulate_keystrokes("enter");
     tick(cx);
-    for at in 0..2 * DRAWN + 40 {
+    for at in 0..4 * DRAWN {
         fake.streams.borrow()[1].send(SessionEvent::TextDelta { text: format!("line {at}.\n\n") }).unwrap();
     }
     tick(cx);
@@ -428,7 +435,7 @@ fn a_side_chat_begins_at_a_row_that_is_not_drawn(cx: &mut TestAppContext) {
             shown.map(|(_, _, _, drawn)| drawn.to_string()).collect::<Vec<_>>().join("\n")
         })
     };
-    until(cx, |cx| {
+    keep(cx, |cx| {
         transcript.update(cx, |transcript, cx| transcript.page(ferrite_pane::transcript::Page::Up, cx));
         tick(cx);
         tick(cx);

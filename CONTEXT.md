@@ -428,12 +428,12 @@ that stopped short keeps it waiting until it is resumed or the operator
 picks where the Draft runs. The new thread key walks the Drafts that stand,
 one that failed to start among them with its words and why.
 
-**Passage**
-A stretch of a Thread's log shown in its Pane in place of the newest rows:
-a message found by search that the transcript no longer draws, with what was
-said round it (ADR 0060). Scroll to end, or a sent prompt, goes back to the
-live conversation.
-_Avoid_: snapshot, history view.
+**Live end**
+The last row of a Thread's history, under which what its agent says next
+comes. A Pane follows it until the reader scrolls up, and no longer holds it
+once they are far from it (ADR 0061). Scroll to end, or a sent prompt, goes
+back to it.
+_Avoid_: bottom, newest rows.
 
 **Current Thread**
 The Thread the operator is in: the focused one, else the open Thread focus

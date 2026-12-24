@@ -421,22 +421,26 @@ pub(super) mod tests {
             say(&mut transcript, "Done.");
             finish(&mut transcript);
         }
-        let pages: Vec<Arc<[Block]>> = transcript.blocks().chunks(20).map(Into::into).collect();
-        let last = pages.len();
-        let (view, cx) = linking_view("sent-far-back", cx);
-        show(&view, &pages, 0..2, cx);
-        cx.run_until_parked();
-        view.update(cx, |view, cx| view.scroll_to(ScrollTarget::Top, cx));
-        cx.run_until_parked();
-        view.update(cx, |view, cx| view.scroll_to_new_prompt(cx));
-        show(&view, &pages, last - 2..last, cx);
-        cx.run_until_parked();
-        assert!(view.read_with(cx, |view, _| view.is_following_tail()), "the live end");
+        let before: Vec<Arc<[Block]>> = transcript.blocks().chunks(20).map(Into::into).collect();
+        let last = before.len();
         transcript.apply(Input::Prompt("Carry on".into()));
-        let pages: Vec<Arc<[Block]>> = transcript.blocks().chunks(20).map(Into::into).collect();
-        show(&view, &pages, last - 2..pages.len(), cx);
-        cx.run_until_parked();
-        assert!(view.read_with(cx, |view, _| view.send_anchored()));
+        let after: Vec<Arc<[Block]>> = transcript.blocks().chunks(20).map(Into::into).collect();
+        let (view, cx) = linking_view("sent-far-back", cx);
+        for with_the_end in [false, true] {
+            show(&view, &before, 0..2, cx);
+            cx.run_until_parked();
+            view.update(cx, |view, cx| view.scroll_to(ScrollTarget::Top, cx));
+            cx.run_until_parked();
+            view.update(cx, |view, cx| view.scroll_to_new_prompt(cx));
+            if !with_the_end {
+                show(&view, &before, last - 2..last, cx);
+                cx.run_until_parked();
+                assert!(view.read_with(cx, |view, _| view.is_following_tail()), "the live end");
+            }
+            show(&view, &after, last - 2..after.len(), cx);
+            cx.run_until_parked();
+            assert!(view.read_with(cx, |view, _| view.send_anchored()), "with the end: {with_the_end}");
+        }
     }
 
     /// The end of a turn comes from below while its work is read: its fold is
