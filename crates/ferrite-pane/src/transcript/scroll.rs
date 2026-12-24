@@ -50,6 +50,10 @@ pub(crate) struct ReadingPlace {
     /// The same point in pixels from the row's top, which a row that grows
     /// at its foot (an answer still streaming) leaves where it was.
     depth: Pixels,
+    /// The same point in pixels up from the row's end, while that is what
+    /// stays: Blocks came or went at the row's head, and its new text may not
+    /// be drawn yet.
+    up: Option<Pixels>,
     line: Pixels,
     width: Pixels,
     /// The view was brought to it, or its rows are drawn afresh: it is kept
@@ -65,6 +69,14 @@ pub(crate) struct ReadingPlace {
 /// How much of the way down a row `height` tall `depth` is.
 fn along(depth: Pixels, height: Pixels) -> f32 {
     depth / height.max(px(1.))
+}
+
+impl ReadingPlace {
+    /// Hold it from the row's top again, once the row is drawn down to it: the
+    /// row is about to change in what keeps its top.
+    fn hold_from_top(&mut self) {
+        self.up.take_if(|_| self.depth >= px(0.));
+    }
 }
 
 /// What a layout did to the viewport (`TranscriptScroll::settle_layout`).
@@ -360,6 +372,7 @@ impl TranscriptScroll {
                 row: rows.get(index)?.id().clone(),
                 along: along(depth, bounds.size.height),
                 depth,
+                up: None,
                 line: self.reading_line(),
                 width: self.list.viewport_bounds().size.width,
                 kept: false,
@@ -397,13 +410,19 @@ impl TranscriptScroll {
             self.list.scroll_to_reveal_item(index);
             return true;
         };
-        if place.width == viewport.size.width {
-            place.along = along(place.depth, bounds.size.height);
-        } else {
+        let height = bounds.size.height;
+        let rewrapped = place.width != viewport.size.width;
+        if rewrapped {
+            place.hold_from_top();
             place.width = viewport.size.width;
-            place.depth = bounds.size.height * place.along;
             place.due = None;
         }
+        if let Some(up) = place.up {
+            place.depth = height - up;
+        } else if rewrapped {
+            place.depth = height * place.along;
+        }
+        place.along = along(place.depth, height);
         let into = place.depth - place.line;
         let left = bounds.top() + into - viewport.top();
         let extent = self.list.max_offset_for_scrollbar().y;
@@ -501,10 +520,30 @@ impl TranscriptScroll {
             }
             // More of it came above, under another name for a group: its end
             // stays.
-            let last = row.blocks().last()?.id;
-            let at = after.rows().iter().position(|row| row.blocks().last().is_some_and(|block| block.id == last))?;
-            Some((at + 1, bounds.bottom() - top))
+            Some((ending_as(row, after)? + 1, bounds.bottom() - top))
         })
+    }
+
+    /// `place` once the rows it was held in, `before`, are `after`. In a row
+    /// that changed at its head it is no longer as far down, and is held from
+    /// the row's end.
+    fn carry(&self, mut place: ReadingPlace, before: &TranscriptRows, after: &TranscriptRows) -> Option<ReadingPlace> {
+        let was = before.position(&place.row)?;
+        let row = before.get(was)?;
+        let first = |row: &TranscriptRow| row.blocks().first().map(|block| block.id);
+        if let Some(now) = after.position(&place.row).and_then(|at| after.get(at)).filter(|now| first(now) == first(row)) {
+            if !Rc::ptr_eq(now, row) {
+                place.hold_from_top();
+            }
+            return Some(place);
+        }
+        let up = match place.up {
+            Some(up) => up,
+            None => self.list.bounds_for_item(was)?.size.height - place.depth,
+        };
+        let row = after.get(ending_as(row, after)?)?.id().clone();
+        // None of it is drawn yet.
+        Some(ReadingPlace { row, up: Some(up), depth: -up, ..place })
     }
 
     /// Apply the row changes that make `before` `after`, keeping what the
@@ -516,15 +555,8 @@ impl TranscriptScroll {
         let kept = (moved && !self.is_following_tail())
             .then(|| self.place_kept(before, after))
             .flatten();
-        // A passage held in a row that grew at its head is no longer as far
-        // down it: the next layout samples where the reader stands.
-        self.reading.borrow_mut().take_if(|place| {
-            let head = |rows: &TranscriptRows| {
-                let row = rows.get(rows.position(&place.row)?)?;
-                row.blocks().first().map(|block| block.id)
-            };
-            head(before) != head(after)
-        });
+        let held = self.reading.take();
+        self.reading.replace(held.and_then(|place| self.carry(place, before, after)));
         for splice in &delta.splices {
             self.list.splice(splice.old_range.clone(), splice.new_count);
         }
@@ -540,6 +572,12 @@ impl TranscriptScroll {
         // `rows::gap_before`), so a neighbour's arrival or eviction reaches
         // the list as that row's own change in `remeasure`.
     }
+}
+
+/// The row of `rows` that ends with the Block `row` ends with.
+fn ending_as(row: &TranscriptRow, rows: &TranscriptRows) -> Option<usize> {
+    let last = row.blocks().last()?.id;
+    rows.rows().iter().position(|row| row.blocks().last().is_some_and(|block| block.id == last))
 }
 
 #[cfg(test)]
@@ -599,6 +637,7 @@ mod tests {
             row: rows.rows()[0].id().clone(),
             along: 0.5,
             depth: px(0.),
+            up: None,
             line: px(100.),
             width: px(320.),
             kept: false,

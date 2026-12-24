@@ -1622,6 +1622,7 @@ impl Render for TranscriptView {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use super::{BlockId, RowKind};
     use std::time::Duration;
 
     #[gpui::test]
@@ -2015,6 +2016,82 @@ pub(crate) mod tests {
         let now = scroll.list_state().logical_scroll_top();
         assert_eq!(now.item_ix, reading.item_ix);
         assert!((now.offset_in_item - reading.offset_in_item).abs() < gpui::px(1.), "{reading:?} -> {now:?}");
+    }
+
+    /// The reader scrolls up from the end by `by`.
+    fn scroll_up(view: &gpui::Entity<super::TranscriptView>, by: f32, cx: &mut gpui::VisualTestContext) {
+        let position = view.read_with(cx, |view, _| view.scroll.bounds().center());
+        cx.simulate_event(gpui::ScrollWheelEvent {
+            position,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(by))),
+            ..Default::default()
+        });
+        settle(cx);
+        assert!(!view.read_with(cx, |view, _| view.is_following_tail()), "the premise: scrolled up");
+    }
+
+    /// The newest answer's first and last Blocks, and where its row stands in
+    /// the window.
+    fn newest_answer(
+        view: &gpui::Entity<super::TranscriptView>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> (BlockId, BlockId, gpui::Bounds<gpui::Pixels>) {
+        view.read_with(cx, |view, _| {
+            let rows = view.rows.rows();
+            let at = rows.iter().rposition(|row| matches!(row.kind(), RowKind::Answer { .. })).expect("an answer");
+            let blocks = rows[at].blocks();
+            let bounds = view.scroll.list_state().bounds_for_item(at).expect("the answer is laid out");
+            (blocks.first().unwrap().id, blocks.last().unwrap().id, bounds)
+        })
+    }
+
+    /// The history is trimmed from its front, down into the answer being
+    /// read, and then made anew: the answer has lost its first Block, and with
+    /// it its name. The reader stays at what they were reading.
+    #[gpui::test]
+    fn a_reader_stays_put_when_the_answer_they_read_is_trimmed_and_made_anew(cx: &mut gpui::TestAppContext) {
+        use ferrite_core::activity::{Activity, ActivityEvent, ActivityInput, ActivityLimits, ExecutionEvent};
+        let mut activity = Activity::new(ActivityLimits { content_bytes_per_subject: 12_000, ..Default::default() });
+        activity.apply(ActivityInput::Connect { generation: 1 });
+        let at = std::time::Instant::now();
+        activity.apply(ActivityInput::Main { input: Input::Prompt("Tides?".into()), at });
+        let observe = |id: &str, event| ActivityInput::Observe {
+            generation: 1,
+            event: ActivityEvent::MainContent { id: Some(id.into()), event },
+            at,
+        };
+        for line in 0..100 {
+            let text = format!("Paragraph {line} about tides, harbours and ropes, which pads it out.\n\n");
+            activity.apply(observe(&line.to_string(), ExecutionEvent::Text { text }));
+        }
+        let (view, cx) = linking_view("reader-1", cx);
+        cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(700.)));
+        show(&view, activity.view().main().transcript(), 1, None, cx);
+        settle(cx);
+        scroll_up(&view, 900., cx);
+        let (first, last, before) = newest_answer(&view, cx);
+
+        activity.apply(observe("aside", ExecutionEvent::Text { text: "w".repeat(6_000) }));
+        activity.apply(observe("aside", ExecutionEvent::Retract { ids: vec!["aside".into()] }));
+        view.update(cx, |view, cx| {
+            let presentation = super::TranscriptPresentation {
+                namespace: "reader-2".into(),
+                ..view.input.presentation.clone()
+            };
+            let body = super::TranscriptBody {
+                pages: vec![activity.view().main().transcript().blocks().into()],
+                preview: view.input.preview.clone(),
+                expanded: Default::default(),
+                target: None,
+            };
+            view.reconcile(presentation, || body, crate::select::TranscriptText::default(), cx);
+        });
+        settle(cx);
+        let (now_first, now_last, now) = newest_answer(&view, cx);
+        assert!(now_first > first && now_last == last, "the premise: only its start was trimmed");
+        assert!(now.size.height < before.size.height - gpui::px(100.), "the premise: {before:?} -> {now:?}");
+        assert!((now.bottom() - before.bottom()).abs() < gpui::px(1.), "{before:?} -> {now:?}");
+        assert!(!view.read_with(cx, |view, _| view.is_following_tail()), "not taken to the end");
     }
 
     /// A turn's end folds its work away: the call on screen stays, shutting
