@@ -186,9 +186,10 @@ fn a_keystroke_is_answered_while_a_log_that_was_read_closes() {
         let store = stage.harness.dir.join("threads");
         slow::closing(ANSWERED * 3 / 2);
         for _ in 0..2 {
-            let histories = stage.window.histories;
+            let openings = stage.window.openings;
+            stage.window.unwatch();
             stage.watch();
-            stage.window.until(|window| window.histories > histories);
+            stage.window.until(|window| window.openings > openings);
             let open = slow::open_files(&store).unwrap();
             assert!(open.iter().any(|file| file.ends_with("log.jsonl")), "it still closes: {open:?}");
         }

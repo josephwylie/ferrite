@@ -753,6 +753,13 @@ impl Window {
         self.say();
     }
 
+    /// Let go of all it streams.
+    fn unwatch(&mut self) {
+        self.watched.clear();
+        self.mirrors.watch_only(&self.watched);
+        self.say();
+    }
+
     /// Go on as `left`, which lost its link, does on this one.
     fn go_on(&mut self, left: Window) {
         self.watched = left.watched;
