@@ -206,8 +206,12 @@ impl Follower {
             ServerMessage::Unread { number, error, .. } => {
                 let opens = number.is_none();
                 match self.stands {
-                    Stands::Opening if opens => self.stands = Stands::Unasked { after: None },
-                    Stands::Follows { .. } if !opens => {}
+                    // One that resumes is opened too, where the Server no
+                    // longer has what it missed.
+                    Stands::Opening | Stands::Follows { .. } if opens => {
+                        self.stands = Stands::Unasked { after: None }
+                    }
+                    Stands::Follows { .. } => {}
                     _ => return,
                 }
                 match error {
@@ -280,5 +284,44 @@ impl Follower {
         let waited = waited.map_or(AGAIN.0, |waited| (waited * 2).min(AGAIN.1));
         let again = Some(clock::instant() + waited);
         self.unread = Some(Unread { why, again, waited });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::clock::ThreadFixture;
+
+    const THREAD: ThreadId = ThreadId::new(1);
+
+    fn hear(follower: &mut Follower, message: ServerMessage) {
+        follower.hear(message, clock::instant(), &mut |_| {});
+    }
+
+    fn unread(error: Option<&str>) -> ServerMessage {
+        ServerMessage::Unread { thread: THREAD, number: None, error: error.map(Into::into) }
+    }
+
+    /// The Server no longer has what a window missed, and cannot read what
+    /// opens the Thread in its place: the window says so and asks again.
+    #[test]
+    fn a_resume_whose_opening_cannot_be_read_is_asked_for_again() {
+        let time = ThreadFixture::install(clock::now());
+        let mut follower = Follower { opened: true, ..Follower::default() };
+        follower.stands = Stands::Follows { seq: 7 };
+        follower.attached(true);
+        let resumes = follower.say(THREAD, Some("boot"));
+        assert!(matches!(resumes, Some(ClientMessage::Watch { resume: Some(_), .. })));
+
+        hear(&mut follower, unread(Some("the disk is gone")));
+        assert_eq!(follower.unread(), Some("the disk is gone"));
+        assert_eq!(follower.say(THREAD, Some("boot")), None, "not at once");
+        time.advance(AGAIN.0);
+        let whole = Some(ClientMessage::Watch { thread: THREAD, resume: None });
+        assert_eq!(follower.say(THREAD, Some("boot")), whole);
+
+        // One whose turn never came is asked for at once.
+        hear(&mut follower, unread(None));
+        assert_eq!(follower.say(THREAD, Some("boot")), whole);
     }
 }
