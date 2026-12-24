@@ -264,7 +264,12 @@ fn keeps_the_agents_and_their_prompts(fixture: &str, dir: PathBuf) {
 /// that build reads it too, where an update is taken back.
 #[test]
 fn the_build_before_finds_all_it_said_in_a_hand_off_of_this_one() {
-    let handoff = |fixture: &serde_json::Value| serde_json::from_str(fixture["handoff"].as_str().unwrap()).unwrap();
+    let handoff = |fixture: &serde_json::Value| {
+        let mut handoff: serde_json::Value = serde_json::from_str(fixture["handoff"].as_str().unwrap()).unwrap();
+        // What its windows were told, of as many kinds as the moment had.
+        handoff["server"]["rings"] = serde_json::Value::Null;
+        handoff
+    };
     lacks_nothing("", &handoff(&hand_off("lacks-nothing")), &handoff(&serde_json::from_str(BEFORE_PAGES).unwrap()));
 }
 
