@@ -20,6 +20,11 @@ Rendering patches:
   the frame that carried it. Upstream parses every append in the background
   and draws again when the parse lands. A larger append still does.
 
+- `TextViewState` parses the first text it is given on the UI thread, up to
+  `MAX_FIRST_PARSE_BYTES`. Upstream parses one over 4 KB in the background, so
+  its first layout is empty: the transcript's list measured a long answer above
+  what is read as nothing, and the wheel ran past it and those above it.
+
 - `Blocks` (`text/seen_blocks.rs`) builds a view's top-level blocks only on
   screen. A view as tall as its content stands whole inside the transcript's
   list, and upstream builds, lays out and paints all of it each frame. An

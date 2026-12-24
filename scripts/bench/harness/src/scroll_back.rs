@@ -58,16 +58,10 @@ impl Way {
             let started = Instant::now();
             window.wheel(notch);
             let mut busy = started.elapsed();
-            let wheel = busy;
-            let (mut tasks, mut frame) = (Duration::ZERO, Duration::ZERO);
             while started.elapsed() < FRAME {
-                let step = window.step();
-                busy += step.busy();
-                tasks += step.tasks;
-                frame += step.frame;
+                busy += window.step().busy();
                 std::thread::sleep(Duration::from_millis(1));
             }
-            if ms(busy) > 60. { eprintln!("SLOW {} {:.0} wheel {:.0} tasks {:.0} frame {:.0} waits {}", way.frames.len(), ms(busy), ms(wheel), ms(tasks), ms(frame), window.bounds(boundary).is_some()); }
             let after = prompt(window);
             let waits = window.bounds(boundary).is_some();
             let drawn = window.text(pane);

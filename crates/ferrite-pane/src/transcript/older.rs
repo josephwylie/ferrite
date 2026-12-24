@@ -369,6 +369,31 @@ pub(super) mod tests {
         }
     }
 
+    /// The wheel over long answers that were never drawn passes over none: each
+    /// is as tall as all it says when it is first measured.
+    #[gpui::test]
+    fn the_wheel_passes_over_no_answer_that_was_never_drawn(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = linking_view("long-answers", cx);
+        let mut transcript = Transcript::default();
+        for turn in 0..8 {
+            send(&mut transcript, &format!("Step {turn}"), turn);
+            say(&mut transcript, &format!("{}\n\n", "long ago ".repeat(100)).repeat(6));
+            finish(&mut transcript);
+        }
+        let sent: Vec<_> = transcript.blocks().iter().filter(|block| matches!(block.body, Body::Prompt(_))).map(|block| block.id).collect();
+        show(&view, &[transcript.blocks().into()], 0..1, cx);
+        cx.run_until_parked();
+        let mut seen = Vec::new();
+        for _ in 0..60 {
+            wheel_up(400., cx);
+            cx.run_until_parked();
+            let prompts = view.read_with(cx, |view, _| view.prompts_in_view(&view.rows));
+            seen.extend(prompts.into_iter().filter(|prompt| !seen.contains(prompt)).collect::<Vec<_>>());
+        }
+        seen.reverse();
+        assert_eq!(seen, sent);
+    }
+
     /// The live end is not among the rows a reader far back has: what comes at
     /// their end is no end to follow, and the pill goes to the live one, as End
     /// does, once that is here.
