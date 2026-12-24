@@ -21,9 +21,9 @@ open at any moment (`store/history/window.rs`).
 - **A row is named by its line** (`BlockId`: where the line stands in the
   log, counted from the end of its header, and which of its rows it is). An
   upgrade writes the header anew and nothing after it, so a name that was kept
-  is good after one. The log never joins two lines, a
-  line's place is certain as it is taken. A link may send several deltas
-  as one message, which keeps each one's place (`WireHeard::then`).
+  is good after one. The log never joins two lines, so a line's place is
+  certain as it is taken. A link may send several deltas as one message, which
+  keeps each one's place (`WireHeard::then`).
 - **An opening is of one moment.** The log says nothing of what runs, since
   when, or what waits. `Reader::live` takes that with the place the log
   ended at, and the opening is read to exactly there.
