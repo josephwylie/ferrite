@@ -2229,8 +2229,9 @@ let count = 2;
     /// The test platform's text system with the code face half again as
     /// wide as the prose's, as Geist Mono is wider than the UI face, and
     /// the UI face's `1` half as wide as its other digits without `tnum`, and
-    /// its strong weight a tenth wider than its body's. It keeps every text
-    /// it is asked to shape.
+    /// its strong weight a tenth wider than its body's. `AV` is shaped half a
+    /// character wider than an `A` and a `V`, as kerning may leave a pair. It
+    /// keeps every text it is asked to shape.
     #[derive(Default)]
     pub(crate) struct WideCode {
         shaped: std::sync::Mutex<Vec<String>>,
@@ -2318,12 +2319,16 @@ let count = 2;
             let em = font_size * 0.6;
             let mut x = px(0.);
             let mut start = 0;
+            let mut prev = None;
             layout.runs = runs
                 .iter()
                 .map(|run| {
                     let glyphs = text[start..start + run.len]
                         .char_indices()
                         .map(|(ix, ch)| {
+                            if prev.replace(ch) == Some('A') && ch == 'V' {
+                                x += em * 0.5;
+                            }
                             let glyph = gpui::ShapedGlyph {
                                 id: gpui::GlyphId(ch.len_utf16() as u32),
                                 position: gpui::point(x, px(0.)),
@@ -2461,6 +2466,7 @@ let count = 2;
             "Run `cargo nextest run -p pane` and `cargo check --workspace` before [plan.md](plan.md), then `git push origin HEAD` once more.",
             "The **first place the two widths disagree** is **strong prose** beside [plan.md](plan.md), **which is set in a wider face than the body** it stands in.",
             "A line with [a site](https://example.com/a) and [plan.md](plan.md) on it, then [another site](https://example.com/b), is shaped as [one piece](https://example.com/c).",
+            "Beside [plan.md](plan.md) the SAVED and PAVED rows of an AVID reader are each a little wider drawn than their letters add up to, so LAVA, JAVA and GUAVA do not fit where a sum says they do.",
         ] {
             let mut view = None;
             let window = cx
