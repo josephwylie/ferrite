@@ -102,9 +102,12 @@ fn live(log: &Path, copy: &Path, share: f64, pages: usize) -> Result<(), Box<dyn
     let mut lines = BufReader::new(File::open(log)?);
     let opens_at = (std::fs::metadata(log)?.len() as f64 * share) as usize;
     let mut out = File::create(copy)?;
-    let (mut line, mut written) = (Vec::new(), 0);
+    let (mut line, mut header, mut written) = (Vec::new(), 0, 0);
     while written < opens_at && lines.read_until(b'\n', &mut line)? > 0 {
         out.write_all(&line)?;
+        if written == 0 {
+            header = line.len();
+        }
         written += line.len();
         line.clear();
     }
@@ -130,7 +133,7 @@ fn live(log: &Path, copy: &Path, share: f64, pages: usize) -> Result<(), Box<dyn
             break;
         }
         let record: LogRecord = serde_json::from_slice(&line)?;
-        let place = Place::at(written as u64);
+        let place = Place::at(Place::FIRST.offset() + (written - header) as u64);
         let at = Instant::now();
         let input = record.input().map(|input| match input {
             Input::Event(SessionEvent::Activity(event)) => ActivityInput::Observe {

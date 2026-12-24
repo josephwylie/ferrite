@@ -1169,7 +1169,7 @@ impl Store {
             Log::unopened(self, path.clone(), Some(facts.clone()))
         });
         let header = line(&Header::of(facts.clone()))?;
-        log.begins(header.len());
+        log.begins();
         let writer = log.owned();
         if let Some(request) = &facts.request {
             worker::lock(&self.shared.requests).by_key.insert(request.clone(), id);
@@ -1218,6 +1218,7 @@ impl Store {
                 self,
                 Tail {
                     facts: facts.clone(),
+                    header: header.len() as u64,
                     len: header.len() as u64,
                     written: SystemTime::now(),
                     last_mark: None,
@@ -2058,6 +2059,7 @@ impl Store {
         };
         Ok(Tail {
             facts,
+            header: header_end,
             len: meta.len(),
             written: meta.modified()?,
             last_mark,
@@ -2096,12 +2098,13 @@ impl Store {
         let marked = line(&mark(&summary))?;
         let moved = queued.is_ok();
         let extra = queued.into_iter().flatten().chain([mark(&summary)]).collect();
-        let (len, _) = self.rewrite_from(id, bytes, parsed, |_| {}, extra)?;
+        let (header, len) = self.rewrite_from(id, bytes, parsed, extra)?;
         if moved {
             let _ = fs::remove_file(queue_file::path(&log));
         }
         Ok(Tail {
             facts,
+            header,
             len,
             written: SystemTime::now(),
             last_mark: Some(len - marked.len() as u64),
@@ -2235,33 +2238,28 @@ impl Store {
         }
     }
 
-    /// Replace a Thread's log: a header at the current schema saying what
-    /// `amend` leaves in its facts, then every record it already holds,
-    /// byte for byte — never decoded and encoded again, so nothing an old
-    /// writer wrote is normalised away — then `extra`. Anything unreadable
-    /// past the records is kept beside the log first (`keep_damage`).
-    /// Answers how long the new log is, and what it now holds.
+    /// Replace a Thread's log: a header at the current schema, then every
+    /// record it already holds, byte for byte — never decoded and encoded
+    /// again, so nothing an old writer wrote is normalised away, and each
+    /// keeps its `Place` — then `extra`. Anything unreadable past the records
+    /// is kept beside the log first (`keep_damage`). Answers how long the new
+    /// header is, and the whole log.
     /// Only an upgrade rewrites a log; every other change appends.
     fn rewrite_from(
         &self,
         id: ThreadId,
         bytes: &[u8],
         parsed: Parsed,
-        amend: impl FnOnce(&mut ThreadSnapshot),
         extra: Vec<Record>,
-    ) -> Result<(u64, ThreadSnapshot), LoadError> {
-        let Parsed {
-            mut snapshot,
-            readable,
-            ..
-        } = parsed;
-        amend(&mut snapshot);
+    ) -> Result<(u64, u64), LoadError> {
+        let Parsed { snapshot, readable } = parsed;
         let header_end = bytes
             .iter()
             .position(|byte| *byte == b'\n')
             .map_or(bytes.len(), |at| at + 1)
             .min(readable);
         let mut contents = line(&Header::of(snapshot.facts()))?.into_bytes();
+        let header = contents.len() as u64;
         contents.extend_from_slice(&bytes[header_end..readable]);
         if !contents.ends_with(b"\n") {
             // The last record lost only its newline to a crash.
@@ -2269,16 +2267,12 @@ impl Store {
         }
         for record in extra {
             contents.extend_from_slice(line(&record)?.as_bytes());
-            if !record.is_bookkeeping() {
-                snapshot.records.push(record);
-            }
         }
         if readable < bytes.len() {
             self.keep_damage(id, readable as u64, &bytes[readable..])?;
         }
         self.replace(id, &contents)?;
-        snapshot.schema = SCHEMA_VERSION;
-        Ok((contents.len() as u64, snapshot))
+        Ok((header, contents.len() as u64))
     }
 
     /// Put `contents` in place of a Thread's log so that a crash at any
@@ -2592,6 +2586,8 @@ fn replayed(record: &Record) -> Option<ferrite_core::activity::ActivityInput> {
 /// How a log ends, for the writer that appends to it.
 struct Tail {
     facts: Facts,
+    /// How long its header is, and all of it.
+    header: u64,
     len: u64,
     written: SystemTime,
     last_mark: Option<u64>,

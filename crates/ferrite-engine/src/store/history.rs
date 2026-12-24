@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::io::{self, BufRead};
+use std::io;
 use std::ops::{Range, RangeInclusive};
 use std::sync::Weak;
 use std::time::Duration;
@@ -19,7 +19,6 @@ use ferrite_core::header::LoadError;
 use ferrite_core::thread_log::page::{
     Answer, Held, Lacked, Older, Opening, Page, Place, Question, Rows, Span,
 };
-use ferrite_core::thread_log::{Header, SCHEMA_VERSION};
 use ferrite_core::transcript::BlockId;
 
 use index::Index;
@@ -85,9 +84,7 @@ impl Run {
 pub struct LogPages {
     index: Index,
     page_bytes: u64,
-    /// Where the first line after the header stands, `0` until that is read,
-    /// and the first not read.
-    start: u64,
+    /// Where the first line not read stands.
     end: u64,
     /// What writes the log. Nothing does once its Thread is parked, and all
     /// of it is on the disk then.
@@ -139,8 +136,7 @@ impl LogPages {
         Self {
             index: Index::new(Log::new(file), cuts.piece),
             page_bytes: cuts.page,
-            start: 0,
-            end: 0,
+            end: Place::FIRST.offset(),
             writer,
             refused: 0,
         }
@@ -192,7 +188,7 @@ impl LogPages {
 
     fn forget(&mut self) {
         self.index.clear();
-        self.end = self.start;
+        self.end = Place::FIRST.offset();
     }
 
     fn read_lines(&mut self, end: Place) -> io::Result<()> {
@@ -243,26 +239,7 @@ impl LogPages {
             self.refused = refused;
             self.forget();
         }
-        if self.start == 0 {
-            self.start = if unmade { at } else { self.header()? };
-            self.end = self.start;
-        }
         Ok(())
-    }
-
-    /// Read the header, and answer where the first line after it stands.
-    fn header(&self) -> io::Result<u64> {
-        let mut line = Vec::new();
-        self.index.log.lines_from(0)?.read_until(b'\n', &mut line)?;
-        let header: Header = serde_json::from_slice(&line)
-            .map_err(|_| io::Error::other("it has no readable header"))?;
-        if header.schema > SCHEMA_VERSION {
-            return Err(io::Error::other(LoadError::FutureSchema {
-                found: header.schema,
-                supported: SCHEMA_VERSION,
-            }));
-        }
-        Ok(line.len() as u64)
     }
 
     /// What opens the Thread (`Reader::open`): as it was at `live`, or, where

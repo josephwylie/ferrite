@@ -5,6 +5,7 @@
 
 use super::*;
 use ferrite_core::activity::{Activity, ActivityInput};
+use ferrite_core::thread_log::page::Place;
 use std::fmt::Write as _;
 
 /// A fresh per-test scratch directory.
@@ -12,6 +13,12 @@ pub(crate) fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("ferrite-compat-{}-{name}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     dir
+}
+
+/// What `log` holds from the line at `place` on.
+pub(crate) fn lines_from(place: Place, log: &str) -> &str {
+    let header = log.find('\n').expect("a header") + 1;
+    &log[header + (place.offset() - Place::FIRST.offset()) as usize..]
 }
 
 /// Change what an open log says of its Thread, and wait for the disk.
