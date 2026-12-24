@@ -2227,29 +2227,28 @@ fn a_boot_reopens_every_open_thread_without_starting_its_agent() {
 fn a_boot_starts_the_agent_of_a_thread_with_queued_prompts() {
     let dir = scratch("open-queued");
     let store = dir.join("threads");
-    let (spawner, providers) = spawn();
-    let mut first = engine(&store, spawner);
+    let (spawner, providers) = Spawn::new(None);
+    let handed = spawner.queued.clone();
+    let mut first = engine(&store, Box::new(spawner));
     let idle = open_in(&mut first, &dir);
-    providers.recv().unwrap();
-    let queued = first
-        .open(
-            Provider::Codex,
-            ferrite_core::checkout::WorkspaceChoice::Main {
-                checkout: dir.clone(),
-            },
-        )
-        .unwrap();
+    let _idles = providers.recv().unwrap();
+    let checkout = ferrite_core::checkout::WorkspaceChoice::Main { checkout: dir.clone() };
+    let queued = first.open(Provider::Codex, checkout).unwrap();
     agent_starts(&mut first, queued);
+    let agent = providers.recv().unwrap();
     let init = SessionEvent::Init { session_id: "codex-1".into(), model: "codex-model".into() };
-    providers.recv().unwrap().send(init).unwrap();
+    agent.send(init).unwrap();
     pump_engine_until(&mut first, "the Init never landed", |engine| {
         engine.thread(queued).unwrap().provider_session().is_some()
     });
+    let _ = first.send(queued, "fix it".into());
+    pump_engine_until(&mut first, "its turn never began", |engine| !prompts(engine, queued).is_empty());
+    assert!(first.queue(queued, "after this, run the tests".into()));
+    pump_engine_until(&mut first, "its agent was never handed the prompt", |_| {
+        !handed.lock().unwrap().is_empty()
+    });
     first.halt_sessions();
     drop(first);
-    let held = r#"{"type":"prompt_held","id":"client-1","text":"after this, run the tests","to":{"provider":"codex","session":"codex-1"}}"#;
-    let log = store.join(queued.to_string()).join("log.jsonl");
-    std::io::Write::write_all(&mut std::fs::OpenOptions::new().append(true).open(log).unwrap(), format!("{held}\n").as_bytes()).unwrap();
 
     let (spawner, resumed) = spawn();
     let mut next = engine(&store, spawner);
