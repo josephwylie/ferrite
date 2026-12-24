@@ -7,12 +7,14 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io;
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use super::{mirror, parked, remote, shared, Ask, Asked, Said, Unread};
+use ferrite_core::activity::Subject;
 use ferrite_core::clock::ServerClock;
 use ferrite_core::local_server::LocalServer;
 use ferrite_core::machine::Bridge;
@@ -26,6 +28,8 @@ use ferrite_core::provider::Provider;
 use ferrite_core::pull_request::PrWrite;
 use ferrite_core::roster::{BootstrapResult, Bootstrapped, DraftId, Roster};
 use ferrite_core::search;
+use ferrite_core::thread_log::page::Page;
+use ferrite_core::transcript::BlockId;
 use ferrite_core::{MachineId, MachineKey, ProjectKey, ThreadId, ThreadKey};
 use ferrite_reviewr::ferrite::{Bases, FileSides, Read};
 use ferrite_reviewr::git::{CommitRow, WorktreeEntry};
@@ -527,6 +531,14 @@ pub(super) trait Link {
     /// Main's whole transcript as plain text, read back from the log by
     /// its machine's Server.
     fn read_transcript(&mut self, thread: ThreadId) -> Ask<String>;
+
+    /// The page of `subject`'s history that holds the rows `names` spans.
+    fn read_rows(
+        &mut self,
+        thread: ThreadId,
+        subject: Subject,
+        names: &RangeInclusive<BlockId>,
+    ) -> Ask<Page>;
 
     fn search_files(
         &mut self,

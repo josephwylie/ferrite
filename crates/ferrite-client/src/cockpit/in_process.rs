@@ -11,6 +11,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io;
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
@@ -33,7 +34,9 @@ use ferrite_core::pull_request::PrWrite;
 use ferrite_core::roster::DraftId;
 use ferrite_core::search;
 use ferrite_engine::store::Store;
-use ferrite_core::transcript::Input;
+use ferrite_core::activity::Subject;
+use ferrite_core::thread_log::page::Page;
+use ferrite_core::transcript::{BlockId, Input};
 use ferrite_core::{MachineId, MachineKey, ThreadId, ThreadKey};
 use ferrite_reviewr::ferrite::{Bases, FileSides, Read};
 use ferrite_reviewr::forge::PrView;
@@ -377,6 +380,16 @@ impl Link for InProcess {
     fn read_transcript(&mut self, thread: ThreadId) -> Ask<String> {
         let text = self.engine.store().full_history_text(thread);
         Ask::answered(text.map_err(io::Error::other))
+    }
+
+    fn read_rows(
+        &mut self,
+        thread: ThreadId,
+        subject: Subject,
+        names: &RangeInclusive<BlockId>,
+    ) -> Ask<Page> {
+        let told = |page: Result<Page, String>| page.map_err(io::Error::other);
+        Ask::of(self.engine.read_rows(thread, subject, names.clone(), told))
     }
 
     fn search_files(

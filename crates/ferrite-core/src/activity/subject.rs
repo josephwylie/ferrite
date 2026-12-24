@@ -655,7 +655,7 @@ impl SubjectState {
                     .rposition(|record| matches!(record.input, Input::Prompt(_) | Input::Wake(_)))
             })
             .unwrap_or(0);
-        self.gone.rewind(&prompt, &self.transcript);
+        self.gone.rewind(&prompt, &self.transcript, &self.timings);
         let input = Input::Rewind { prompt, dropped };
         self.begin(sequence);
         let update = self.transcript.apply(input.clone());

@@ -53,9 +53,11 @@ impl Engine {
     /// or its reading back.
     pub fn ready_for(&mut self, op: &Op) -> Option<Receipt> {
         let thread = op.thread()?;
-        match is_routine(op) {
-            true => self.waits_for(thread),
-            false => self.ready(thread),
+        match op {
+            // It names rows its window was told of.
+            Op::ReadRows { .. } => self.waits_for(thread).or_else(|| self.untold(thread)),
+            op if is_routine(op) => self.waits_for(thread),
+            _ => self.ready(thread),
         }
     }
 
@@ -301,6 +303,7 @@ impl Engine {
             | Op::CancelBootstrap { .. }
             | Op::SearchFiles { .. }
             | Op::ReadTranscript { .. }
+            | Op::ReadRows { .. }
             | Op::Focused { .. }
             | Op::Composing { .. }
             | Op::ListDir { .. }

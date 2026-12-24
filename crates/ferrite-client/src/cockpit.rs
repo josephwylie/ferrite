@@ -13,6 +13,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
@@ -35,6 +36,8 @@ use ferrite_core::protocol::{
 };
 use ferrite_core::provider::Provider;
 use ferrite_core::roster::{DraftId, PaneIdentity, Roster};
+use ferrite_core::thread_log::page::Page;
+use ferrite_core::transcript::BlockId;
 use ferrite_core::{
     Decision, DecisionAnswer, MachineId, MachineKey, ModelInfo, ProjectKey, SavedThread, ThreadId,
     ThreadKey,
@@ -2011,6 +2014,21 @@ impl Cockpit {
     pub fn read_transcript(&mut self, thread: ThreadKey) -> Ask<String> {
         match self.held_mut(thread.machine()) {
             Ok(held) => held.link.read_transcript(thread.thread()),
+            Err(error) => Ask::answered(Err(error)),
+        }
+    }
+
+    /// The page of `subject`'s history that holds the rows `names` spans: what
+    /// acts on rows this window knows of and does not hold
+    /// (`ThreadView::rows_of`) asks its machine's Server for them.
+    pub fn read_rows(
+        &mut self,
+        thread: ThreadKey,
+        subject: Subject,
+        names: &RangeInclusive<BlockId>,
+    ) -> Ask<Page> {
+        match self.held_mut(thread.machine()) {
+            Ok(held) => held.link.read_rows(thread.thread(), subject, names),
             Err(error) => Ask::answered(Err(error)),
         }
     }

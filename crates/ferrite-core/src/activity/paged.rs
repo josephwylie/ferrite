@@ -2,6 +2,7 @@
 //! pages, which are rows to read and nothing it holds.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::ops::RangeInclusive;
 
 use serde::{Deserialize, Serialize};
 
@@ -188,6 +189,13 @@ impl Page {
         let calls: BTreeSet<_> = blocks.iter().filter_map(|row| row.body.call()).collect();
         timings.retain(|call, _| calls.contains(call));
         (blocks, timings)
+    }
+
+    /// Those of its rows that `names` spans.
+    pub fn rows_of(self, names: &RangeInclusive<BlockId>) -> Vec<Block> {
+        let (mut rows, _) = self.rows();
+        rows.retain(|row| names.contains(&row.id));
+        rows
     }
 }
 

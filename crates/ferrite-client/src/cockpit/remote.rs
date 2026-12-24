@@ -10,6 +10,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io;
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
@@ -19,6 +20,9 @@ use base64::Engine as _;
 
 use super::held::Link;
 
+use ferrite_core::activity::Subject;
+use ferrite_core::thread_log::page::Page;
+use ferrite_core::transcript::BlockId;
 use ferrite_core::ThreadId;
 use ferrite_core::server::restart::{self, Back, Process};
 use ferrite_core::clock::ServerClock;
@@ -1580,6 +1584,23 @@ impl Link for Remote {
     fn read_transcript(&mut self, thread: ThreadId) -> super::Ask<String> {
         let asked = self.ask(Op::ReadTranscript { thread }, |done| match done {
             Done::Text { text } => Some(text),
+            _ => None,
+        });
+        match asked {
+            Ok(answer) => super::Ask::of(answer),
+            Err(error) => super::Ask::answered(Err(error)),
+        }
+    }
+
+    fn read_rows(
+        &mut self,
+        thread: ThreadId,
+        subject: Subject,
+        names: &RangeInclusive<BlockId>,
+    ) -> super::Ask<Page> {
+        let (first, last) = (*names.start(), *names.end());
+        let asked = self.ask(Op::ReadRows { thread, subject, first, last }, |done| match done {
+            Done::Rows { page } => Some(*page),
             _ => None,
         });
         match asked {

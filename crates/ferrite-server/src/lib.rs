@@ -1440,6 +1440,14 @@ impl Server {
                 });
                 return None;
             }
+            Op::ReadRows { thread, subject, first, last } => {
+                let rows = self.engine.read_rows(*thread, subject.clone(), *first..=*last, |page| page);
+                self.read_off_pump(id, request, move || {
+                    let page = rows.recv().map_err(|_| failed("its history was closed"))?;
+                    Ok(Some(Done::Rows { page: Box::new(page.map_err(failed)?) }))
+                });
+                return None;
+            }
             Op::ReadFile { path, file } => {
                 let (path, file) = (path.clone(), file.clone());
                 self.read_off_pump(id, request, move || {

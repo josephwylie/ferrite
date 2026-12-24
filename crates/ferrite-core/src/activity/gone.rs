@@ -2,14 +2,17 @@
 //! here: of a row that was let go of its `Gist` stays.
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
-use super::{SubjectState, SubjectView};
+use super::{SubjectState, SubjectView, ToolTiming};
 use crate::docview::{Changed, Tallied};
 use crate::thread_log::page::Place;
-use crate::transcript::{join_sections, Block, BlockId, Body, Gist, InAnswer, Row, Transcript};
+use crate::transcript::{
+    join_sections, Block, BlockId, Body, Gist, HandedBack, InAnswer, Row, Transcript,
+};
 
 /// What the rows a Subject let go of still say.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -128,9 +131,9 @@ impl Gone {
         self.gists.binary_search_by_key(&row, Gist::row)
     }
 
-    fn take(&mut self, rows: &[Block]) {
+    fn take(&mut self, rows: &[Block], timings: &HashMap<String, ToolTiming>) {
         self.changed.take();
-        for gist in rows.iter().filter_map(Gist::of) {
+        for gist in rows.iter().filter_map(|row| Gist::of(row, timings)) {
             match self.find(gist.row()) {
                 Ok(at) => self.gists[at] = gist,
                 Err(at) => self.gists.insert(at, gist),
@@ -163,11 +166,16 @@ impl Gone {
 
     /// A rewind to before `prompt` is about to cut `held`. One that is not
     /// there takes all of it, so what it has from before `prompt` stays here.
-    pub(super) fn rewind(&mut self, prompt: &str, held: &Transcript) {
+    pub(super) fn rewind(
+        &mut self,
+        prompt: &str,
+        held: &Transcript,
+        timings: &HashMap<String, ToolTiming>,
+    ) {
         let named = |row: &Row| row.prompt_id() == Some(prompt);
         let cut = self.gists.iter().map(Row::Gone).find(named);
         if let Some(cut) = cut.map(|row| row.id()) {
-            self.take(held.unseen());
+            self.take(held.unseen(), timings);
             self.changed.take();
             let stays = self.gists.partition_point(|gist| gist.row() < cut);
             self.gists.truncate(stays);
@@ -196,13 +204,13 @@ impl SubjectState {
     /// All its rows are about to be let go of.
     pub(super) fn let_go(&mut self) {
         self.gone.closing = self.closing().into_owned();
-        self.gone.take(self.transcript.held());
+        self.gone.take(self.transcript.held(), &self.timings);
     }
 
     /// What its rows before `start` say, for a page that starts there.
     pub(super) fn gone_before(&self, start: Place) -> Gone {
         let mut gone = self.gone.clone();
-        gone.take(self.transcript.held());
+        gone.take(self.transcript.held(), &self.timings);
         let before = gone.gists.partition_point(|gist| gist.row().line() < start);
         gone.gists.truncate(before);
         gone.changed.take();
@@ -248,6 +256,18 @@ impl<'a> SubjectView<'a> {
     /// all that are here, oldest first.
     pub fn rows(self) -> Vec<Row<'a>> {
         self.state.rows()
+    }
+
+    /// The background work of its whole history that runs no more, each by the
+    /// row of its call, oldest first.
+    pub fn handed_back(self) -> Vec<(BlockId, HandedBack)> {
+        let SubjectState { gone, transcript, timings, .. } = self.state;
+        let gone = gone.gists.iter();
+        let gone = gone.filter_map(|gist| Some((gist.row(), gist.handed_back()?.clone())));
+        let mut work: Vec<_> = gone.chain(transcript.handed_back(timings)).collect();
+        // One from before the rest may be here still.
+        work.sort_by_key(|(row, _)| *row);
+        work
     }
 
     /// Have `changed` hear of every file its history changed.

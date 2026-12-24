@@ -531,6 +531,14 @@ pub enum Op {
     ReadTranscript {
         thread: ThreadId,
     },
+    /// The rows of `subject` from `first` to `last`, which the window knows
+    /// of and does not hold. Replied `rows`.
+    ReadRows {
+        thread: ThreadId,
+        subject: crate::activity::Subject,
+        first: crate::transcript::BlockId,
+        last: crate::transcript::BlockId,
+    },
     /// The Subject a window's Pane shows: its Decisions are the ones read
     /// when the window is looked at.
     ShowSubject {
@@ -775,6 +783,7 @@ impl Op {
             | Op::Delete { thread, .. }
             | Op::WorktreesListed { thread, .. }
             | Op::ReadTranscript { thread }
+            | Op::ReadRows { thread, .. }
             | Op::ShowSubject { thread, .. }
             | Op::Say { thread, .. }
             | Op::SearchFiles { thread, .. }
@@ -2241,6 +2250,10 @@ pub enum Done {
     /// `read_file` read.
     Text {
         text: String,
+    },
+    /// The page of a Thread's history that holds the rows asked for.
+    Rows {
+        page: Box<crate::thread_log::page::Page>,
     },
     Files {
         files: Vec<WireFile>,

@@ -2,6 +2,7 @@
 //! `ThreadView` that answers from them and its Activity.
 
 use std::borrow::Cow;
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
 use ferrite_core::activity::{ActivityView, Last, PendingDecision, ToolTiming};
@@ -10,7 +11,7 @@ use ferrite_core::digest::Turn;
 use ferrite_core::pane_update::DRAWN_ROWS;
 use ferrite_core::prompt_queue::{Delivery, FollowUp, QueueItem};
 use ferrite_core::provider::Provider;
-use ferrite_core::transcript::Transcript;
+use ferrite_core::transcript::{Block, BlockId, Row, Transcript};
 use ferrite_core::{ControlKind, Decision, ModelInfo, PermissionModeChoice, SessionCommand};
 
 use super::*;
@@ -207,6 +208,19 @@ impl<'a> ThreadView<'a> {
     /// missing.
     pub fn last(&self, subject: &Subject) -> Last<'a> {
         self.history.reader().last(subject, DRAWN_ROWS)
+    }
+
+    /// Every row of `subject`'s history that says something, whether this
+    /// window holds it or not: what decides which rows there are to act on.
+    pub fn rows(&self, subject: &Subject) -> Vec<Row<'a>> {
+        let subject = self.activity().subject(subject);
+        subject.map_or(Vec::new(), |subject| subject.rows())
+    }
+
+    /// Those of them that `names` spans, whole, where this window holds every
+    /// one. `Cockpit::read_rows` has the rest.
+    pub fn rows_of(&self, subject: &Subject, names: &RangeInclusive<BlockId>) -> Option<Vec<&'a Block>> {
+        self.history.reader().rows_of(subject, names)
     }
 
     /// Another whenever `last` or `timing` of `subject` may say otherwise.

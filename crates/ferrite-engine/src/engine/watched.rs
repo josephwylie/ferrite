@@ -1,9 +1,12 @@
 //! The Threads windows watch: what each is told of the history it lacks, and
 //! what is let go of once nobody watches.
 
+use std::ops::RangeInclusive;
+
 use ferrite_core::activity::Live;
 use ferrite_core::protocol::WireOpening;
-use ferrite_core::thread_log::page::{Place, Question};
+use ferrite_core::thread_log::page::{Page, Place, Question};
+use ferrite_core::transcript::BlockId;
 
 use super::*;
 use crate::connection::Owed;
@@ -54,6 +57,30 @@ impl Engine {
                 owed.say(answer(pages, thread, &question, end));
             }
         }));
+    }
+
+    /// Have the rows of `subject` that `names` spans read, off the pump. `told`
+    /// makes the answer of the page they are on, or of why there is none.
+    pub fn read_rows<T: Send + 'static>(
+        &self,
+        thread: ThreadId,
+        subject: Subject,
+        names: RangeInclusive<BlockId>,
+        told: impl FnOnce(Result<Page, String>) -> T + Send + 'static,
+    ) -> Receiver<T> {
+        let Some(state) = self.threads.get(&thread) else {
+            let (answer, answered) = ferrite_core::doorbell::channel();
+            let _ = answer.send(told(Err("the thread is not open".into())));
+            return answered;
+        };
+        let end = state.writer.end();
+        state.desk.ask(move |pages| {
+            told(match pages.rows_of(&subject, &names, end) {
+                Ok(Some(page)) => Ok(page),
+                Ok(None) => Err("its history no longer has it".into()),
+                Err(why) => Err(why.to_string()),
+            })
+        })
     }
 
     /// What a Server's windows watch now. A Thread newly watched is held

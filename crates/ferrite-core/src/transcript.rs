@@ -20,7 +20,7 @@ mod standing;
 pub mod tools;
 pub use answer::{answer_run, final_answer, final_reply};
 pub(crate) use answer::{join_sections, InAnswer};
-pub use gist::{Gist, Row, Tally};
+pub use gist::{Ended, Gist, HandedBack, Row, Tally};
 pub use highlight::{language_for_path, tokens as highlight_tokens, Lexer};
 pub use markdown::plain_answer;
 use markdown::OpenSection;
@@ -417,6 +417,11 @@ impl ToolBlock {
     /// Running in the background: launched there, and not handed back.
     pub fn in_background(&self) -> bool {
         self.background.is_some() && self.state == ToolState::Running
+    }
+
+    /// What its work is called: its provider-authored title, else what it ran.
+    pub fn work_title(&self) -> &str {
+        self.title.as_deref().unwrap_or(&self.summary)
     }
 
     /// Whether the call draws a row at all: a [`tools::Grouping::StateOnly`]

@@ -718,6 +718,17 @@ impl Reader {
         older.chain(here.map(|row| (row.id, Some(row)))).collect()
     }
 
+    /// The rows of `subject` that `names` spans, where it has every one of
+    /// them. `None` is no answer: only the log can say what stands there.
+    pub fn rows_of(&self, subject: &Subject, names: &RangeInclusive<BlockId>) -> Option<Vec<&Block>> {
+        let rows = self.rows(subject);
+        let from = rows.partition_point(|(row, _)| row < names.start());
+        // What stands before the first it knows of it cannot tell.
+        let known = from > 0 || rows.first().is_some_and(|(row, _)| row == names.start());
+        let spanned = rows[from..].iter().take_while(|(row, _)| row <= names.end());
+        known.then(|| spanned.map(|(_, row)| *row).collect())?
+    }
+
     fn names(&self, subject: &Subject) -> Vec<BlockId> {
         self.rows(subject).into_iter().map(|(row, _)| row).collect()
     }

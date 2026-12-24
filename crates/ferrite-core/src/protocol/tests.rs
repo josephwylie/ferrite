@@ -12,7 +12,9 @@ use serde_json::json;
 use super::*;
 use crate::activity::{ActivityInput, AgentKey, ExecutionEvent};
 use crate::prompt_queue::{Delivery, QueueItem};
+use crate::activity::Subject;
 use crate::thread_log::page::Place;
+use crate::transcript::BlockId;
 use crate::pull_request::{MergeMethod, Merging, PrWrite, ReviewThread, Verdict};
 use crate::server::ServerId;
 use crate::usage_history::{Kind, Speed, Spent, Tokens, UsageHistory};
@@ -1602,6 +1604,18 @@ fn samples() -> Vec<(&'static str, Sample)> {
         (
             "command_read_transcript",
             command(238, Op::ReadTranscript { thread: ThreadId::new(4) }),
+        ),
+        (
+            "command_read_rows",
+            command(
+                239,
+                Op::ReadRows {
+                    thread: ThreadId::new(4),
+                    subject: Subject::Main,
+                    first: BlockId::first(Place::at(210)),
+                    last: BlockId::first(Place::at(4096)),
+                },
+            ),
         ),
         (
             "reply_sessions",
