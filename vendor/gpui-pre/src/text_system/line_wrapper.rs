@@ -735,7 +735,7 @@ mod tests {
     use super::*;
     use crate::{Font, FontFeatures, FontStyle, FontWeight, TestAppContext, TestDispatcher, font};
     #[cfg(target_os = "macos")]
-    use crate::{TextRun, WindowTextSystem, WrapBoundary};
+    use crate::{TextRun, WindowTextSystem};
 
     fn build_wrapper() -> LineWrapper {
         let dispatcher = TestDispatcher::new(0);
@@ -1288,23 +1288,13 @@ mod tests {
                 )
                 .unwrap();
 
-            assert_eq!(
-                lines[0].layout.wrap_boundaries(),
-                &[
-                    WrapBoundary {
-                        run_ix: 0,
-                        glyph_ix: 7
-                    },
-                    WrapBoundary {
-                        run_ix: 0,
-                        glyph_ix: 12
-                    },
-                    WrapBoundary {
-                        run_ix: 0,
-                        glyph_ix: 18
-                    }
-                ],
-            );
+            let cuts: Vec<_> = lines[0]
+                .layout
+                .wrap_boundaries()
+                .iter()
+                .map(|wrap| (wrap.run_ix, wrap.glyph_ix))
+                .collect();
+            assert_eq!(cuts, [(0, 7), (0, 12), (0, 18)]);
         });
     }
 
