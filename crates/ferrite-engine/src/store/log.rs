@@ -415,6 +415,13 @@ impl ThreadWriter {
         read(lock(&self.log.disk).as_mut().expect("the log is open"))
     }
 
+    /// Its open file goes bad for good, as one on a share that went away: the
+    /// log takes writes through another.
+    #[cfg(test)]
+    pub(super) fn lose_file(&self) {
+        self.disk(|disk| disk.file = Some(File::open(&disk.path).unwrap().into()));
+    }
+
     /// Make every later write fail, for a test.
     #[cfg(any(test, feature = "test-support"))]
     pub fn break_writes(&self) {

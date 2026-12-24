@@ -158,6 +158,14 @@ impl LogPages {
         self.index.log.lingers()
     }
 
+    /// Its open file goes bad for good, as one on a share that went away.
+    #[cfg(test)]
+    pub fn lose_file(&mut self) {
+        let log = &mut self.index.log;
+        let how = std::fs::OpenOptions::new().append(true).open(&log.on_disk.path);
+        log.file.as_mut().expect("it was read").file = how.unwrap().into();
+    }
+
     /// Close its file until it is asked something. What was read is kept.
     pub fn rest(&mut self) {
         self.index.log.close();

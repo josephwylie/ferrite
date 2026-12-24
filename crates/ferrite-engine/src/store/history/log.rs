@@ -15,7 +15,7 @@ use crate::store::{open, LogFile, LogRead};
 const READ: u64 = 256 * 1024;
 
 pub(super) struct Log {
-    on_disk: LogFile,
+    pub on_disk: LogFile,
     /// `None` once nobody read it for a while (`open`), and while there is
     /// none.
     pub file: Option<LogRead>,

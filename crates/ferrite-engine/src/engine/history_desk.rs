@@ -239,6 +239,18 @@ mod tests {
         std::fs::rename(&folder, folder.with_extension("moved")).unwrap();
     }
 
+    /// A share or a drive that went away and came back leaves the open file
+    /// bad for good.
+    #[test]
+    fn a_file_that_went_bad_is_opened_again_for_the_next_read() {
+        let (_store, _, mut writer, desk, mut turn) = read_back("ferrite-engine-desk-bad");
+        turn(&mut writer, &desk);
+        let read = || desk.ask(|pages| pages.opening(None).is_ok()).recv().unwrap();
+        desk.ask(LogPages::lose_file).recv().unwrap();
+        assert!(!read());
+        assert!(read(), "it is opened again");
+    }
+
     /// Whoever deletes a Thread waits for its log to be closed, and that does
     /// not wait for more to be asked.
     #[test]
