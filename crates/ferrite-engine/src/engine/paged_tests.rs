@@ -230,7 +230,14 @@ impl Opened {
         &self.engine.threads[&self.thread]
     }
 
+    /// Once nothing keeps it from opening, as where its agent was when it
+    /// parked is still being looked at.
     fn open(&mut self) {
+        let free = || {
+            self.engine.settle_saves();
+            self.engine.waits_for(self.thread).is_none()
+        };
+        until(free, "it never could open");
         let read = self.engine.reopen_later(self.thread).unwrap().read().unwrap();
         self.engine.take_in(read).unwrap();
         self.watch();
