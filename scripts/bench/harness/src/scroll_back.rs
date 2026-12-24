@@ -51,6 +51,9 @@ impl Way {
         let mut way = Self::default();
         let boundary = if notch > 0. { "earlier-boundary" } else { "later-boundary" };
         let mut still = 0;
+        // Off by this much, unless nothing moves after it: the last frame
+        // that moves has less than a notch to go.
+        let mut unsure = 0f32;
         let mut measured = prompt(window).map(|(turn, _)| turn);
         let mut words = window.text(pane);
         while still < STILL && way.frames.len() < 100_000 {
@@ -67,12 +70,15 @@ impl Way {
             let drawn = window.text(pane);
             still = if before == after && drawn == words && !waits { still + 1 } else { 0 };
             words = drawn;
+            if still == 0 {
+                way.off = way.off.max(std::mem::take(&mut unsure));
+            }
             way.frames.push(ms(busy));
             way.waited += usize::from(waits);
             let Some(((was, from), (is, to))) = before.zip(after) else { continue };
             if was == is && !waits {
                 way.held += 1;
-                way.off = way.off.max((to - from - notch).abs());
+                unsure = unsure.max((to - from - notch).abs());
             }
             if measured.is_none_or(|turn| turn.abs_diff(is) >= TURNS) {
                 measured = Some(is);

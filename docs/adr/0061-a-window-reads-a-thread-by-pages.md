@@ -77,7 +77,9 @@ open at any moment (`store/history/window.rs`).
 - **A window with a hole opens again.** A `seq` it did not expect, or a
   `reset`, has it watch anew. It draws what it had until the opening comes. On
   a link that was lost it goes on from its last `seq`, if the Server still has
-  what followed (`Ring`).
+  what followed (`Ring`). A Server that was started again sends it whole, and
+  the window reads on at the row it was at (`Mirrors`), since rows keep their
+  names.
 - **Two versions do not meet.** An opening and an answer carry the log's own
   lines, so both ends name the shape they write (`HistoryShape`) in their first
   message. Any other pair is refused there, before the window is shown a
@@ -130,3 +132,5 @@ open at any moment (`store/history/window.rs`).
 - A call said to start twice, with no item id, whose first start is on an
   older page, is drawn on the newest page too until that is next read. To
   ask would cost a question for every call.
+- A row that gains words after a find counted it keeps its count until the
+  words sought change.
