@@ -299,6 +299,7 @@ impl Report {
 
     /// What a Pane draws of `subject`, its last `most` rows, against all that
     /// `reader` has of it and the `all` rows there are.
+    #[cfg(test)]
     pub(super) fn last_rows(&mut self, reader: &Reader, subject: &Subject, most: usize, all: usize) {
         let last = reader.last(subject, most);
         let has = reader.rows(subject);
