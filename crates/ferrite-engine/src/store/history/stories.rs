@@ -705,3 +705,23 @@ fn next_steps_a_prompt_answered_stay_as_words_before_them_settle() {
         .then([Step::Open])
         .lives();
 }
+
+#[test]
+fn a_wait_told_again_is_no_second_row() {
+    let waits = || {
+        ExecutionEvent::Progress {
+            event: ProgressEvent::Phase {
+                phase: Phase::Waiting,
+                detail: "a limit".into(),
+            },
+        }
+    };
+    let lived = Story::new()
+        .then([Step::Open, Step::Connect])
+        .turns(8)
+        .main(None, waits())
+        .main(None, waits())
+        .lived();
+    let told = lived.rows.iter().filter(|row| row.contains("a limit"));
+    assert_eq!(told.count(), 1, "{:?}", lived.rows);
+}

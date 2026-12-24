@@ -495,7 +495,10 @@ impl Activity {
         }
         let transcript = &mut alone.state_mut(&page.known_as).expect(known).transcript;
         let shown = transcript.blocks().len();
-        transcript.forget_phase();
+        // Nothing is owed to the newest page: the phase it ends in still runs.
+        if !owed.is_empty() {
+            transcript.forget_phase();
+        }
         for line in owed {
             alone.line(line);
         }
