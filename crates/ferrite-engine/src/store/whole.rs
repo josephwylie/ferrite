@@ -2,6 +2,7 @@
 //! the tests hold the index's answers to (`Resumption`).
 
 use super::*;
+use ferrite_core::thread_log::{HeldPrompt, HeldPrompts};
 
 impl ThreadSnapshot {
     /// The provider-native id the next Session resumes with — the latest the
@@ -50,6 +51,24 @@ impl ThreadSnapshot {
                 .iter()
                 .any(|record| matches!(record, Record::Prompt { .. } | Record::Wake { .. })),
         })
+    }
+
+    /// The prompts no agent is known to have read, the first held first.
+    pub fn held_prompts(&self) -> Vec<HeldPrompt> {
+        let mut held = HeldPrompts::default();
+        for record in &self.records {
+            held.observe(record, record);
+        }
+        held.prompts()
+    }
+
+    /// The ids its prompts were sent under.
+    pub fn prompt_ids(&self) -> Vec<String> {
+        let sent = self.records.iter().filter_map(|record| match record {
+            Record::PromptObservation { prompt_id, .. } => prompt_id.clone(),
+            _ => None,
+        });
+        sent.collect()
     }
 
     /// Whether these records have a prompt of the operator's.

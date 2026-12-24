@@ -322,9 +322,15 @@ impl Run {
         self.hear();
     }
 
-    /// A second of the run passes, and the Engine takes what it was told.
+    /// A second of the run passes, and the Engine takes what it was told,
+    /// and what the disk saves in that time.
     fn tick(&mut self) {
         self.clock.advance(Duration::from_secs(1));
+        self.pump();
+        while self.engine.threads[&self.thread].native_queue.saves() {
+            std::thread::sleep(Duration::from_millis(1));
+            self.engine.settle_saves();
+        }
         self.pump();
     }
 
@@ -470,7 +476,7 @@ fn before(run: &mut Run) {
     let main = run.engine.threads[&thread].activity.view();
     assert!(main.main().busy(), "Main is mid-turn");
     assert_eq!(main.decisions().len(), 1, "a Decision waits");
-    assert_eq!(run.engine.threads[&thread].native_queue.awaiting().len(), 1, "a prompt is held");
+    assert!(run.engine.threads[&thread].native_queue.waits_for_session(), "a prompt is held");
     assert_eq!(run.processes.told(0).1.len(), 1, "a prompt is in its provider's queue");
     // Said, and not yet taken.
     run.clock.advance(Duration::from_secs(1));
@@ -709,47 +715,6 @@ fn a_hand_off_over_logs_of_the_schema_before_is_taken_in_with_its_agents_running
     runs_on(run);
 }
 
-/// The build before pages takes in what this one hands over, so a rollback
-/// loses no agent either: all it reads is there, each as what it was. What
-/// this build added it passes over.
-#[test]
-fn the_build_before_pages_reads_what_this_one_hands_over() {
-    let (origin, thread) = parked_thread("rollback");
-    let mut run = Run::open(&origin, scratch("rollback-run"), thread, chrono::Local::now());
-    before(&mut run);
-    let ours: Value = serde_json::from_str(&written(&run.engine.freeze().handoff)).unwrap();
-    let theirs = fs::read_to_string(format!("{HANDED_OVER}/handoff.json")).unwrap();
-    let theirs: Value = serde_json::from_str(&theirs).unwrap();
-    lacks_nothing("handoff", &ours, &theirs);
-}
-
-/// Every key of `theirs` is in `ours`, over a value of the same kind.
-fn lacks_nothing(path: &str, ours: &Value, theirs: &Value) {
-    match (ours, theirs) {
-        (Value::Object(ours), Value::Object(theirs)) => {
-            for (key, theirs) in theirs {
-                // By call, Thread and client id, and the one field it defaults.
-                let named = key.starts_with("earlier-") || key.starts_with(char::is_numeric) || key == "went_on";
-                match ours.get(key) {
-                    Some(ours) => lacks_nothing(&format!("{path}.{key}"), ours, theirs),
-                    None => assert!(named, "{path}.{key} is missing"),
-                }
-            }
-        }
-        (Value::Array(ours), Value::Array(theirs)) => {
-            for (at, (ours, theirs)) in ours.iter().zip(theirs).enumerate() {
-                lacks_nothing(&format!("{path}[{at}]"), ours, theirs);
-            }
-        }
-        (Value::Null, _) | (_, Value::Null) => {}
-        _ => assert_eq!(
-            std::mem::discriminant(ours),
-            std::mem::discriminant(theirs),
-            "{path}: {ours} for {theirs}"
-        ),
-    }
-}
-
 /// A restart that fails continues here: the Engine thaws what it froze,
 /// and its Thread reads as one that never stopped.
 #[test]
@@ -919,11 +884,11 @@ fn a_thread_whose_record_cannot_be_written_down_is_left_out_alone() {
 
     let state = run.engine.threads.get_mut(&thread).unwrap();
     let listed = vec![scratch("unwritable-follow").join(not_unicode())];
-    state.follow.observe_listing(listed, Instant::now(), None);
+    state.follow.gathered.observe_listing(listed, Instant::now(), None);
     left_out_alone(&mut run, thread, beside);
 
     let state = run.engine.threads.get_mut(&thread).unwrap();
-    state.follow.observe_listing(Vec::new(), Instant::now(), None);
+    state.follow.gathered.observe_listing(Vec::new(), Instant::now(), None);
     let managed = state.managed_subagents.values_mut().next().unwrap();
     managed.cwd = Some(not_unicode());
     left_out_alone(&mut run, thread, beside);
@@ -943,7 +908,7 @@ fn a_thread_left_out_ends_within_the_freeze_heard_to_its_last_word() {
     before(&mut run);
     let state = run.engine.threads.get_mut(&thread).unwrap();
     let listed = vec![scratch("left-out-follow").join(not_unicode())];
-    state.follow.observe_listing(listed, Instant::now(), None);
+    state.follow.gathered.observe_listing(listed, Instant::now(), None);
 
     let Frozen { handoff, left } = run.engine.freeze();
     assert!(

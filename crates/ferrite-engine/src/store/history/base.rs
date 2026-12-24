@@ -115,7 +115,7 @@ fn classify(record: &Record) -> Carry {
 /// a base must have at least twice the Main budget of this after it.
 fn main_cost(record: &Record) -> u64 {
     let input = match record {
-        Record::Facts { .. } | Record::Mark { .. } | Record::ResumeAt { .. } => return 0,
+        record if !record.replays() => return 0,
         Record::Activity { observation, .. } => match observation {
             // A retraction removes content; it adds none.
             PersistedActivity::MainContent {

@@ -21,6 +21,7 @@ use gpui::{div, px, AnyElement, App, Div, Entity, FocusHandle, Focusable, MouseB
 
 use crate::pane::{self, PaneView};
 use ferrite_core::draft::DraftTarget;
+use ferrite_core::prompt_queue::Delivery;
 use ferrite_core::{ControlKind, McpStatus, SessionControl};
 use ferrite_ui::components::{MenuDoor, Tip as _};
 use ferrite_ui::provider::effort_title;
@@ -31,12 +32,12 @@ pub const TUNING_BUSY_HINT: &str = "Available when this turn finishes";
 pub const TUNING_PENDING_HINT: &str = "Available once the last change is accepted";
 
 /// Whether a turn runs on this Thread for the stop affordances: from the
-/// moment a prompt is sent — before the provider's first event, which
-/// `busy` waits for — through a starting Session to the turn's end. The
-/// Composer reads it (`pane::Primary`), so a way to stop is in view
-/// from the first frame.
+/// moment a prompt is sent, while the disk still saves it and before the
+/// provider's first event, which `busy` waits for, through a starting
+/// Session to the turn's end. The Composer reads it (`pane::Primary`), so a
+/// way to stop is in view from the first frame.
 pub fn turn_running(open: &ThreadView) -> bool {
-    open.busy() || open.operator_turn()
+    open.busy() || open.operator_turn() || open.queue().iter().any(|item| item.delivery == Delivery::Holding)
 }
 
 /// Why a Thread's model and effort cannot change now, in the words the

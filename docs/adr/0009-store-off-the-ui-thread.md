@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-10-07
-amended: 2026-12-23
+amended: 2026-12-24
 ---
 
 # The Store writes off the pump, to logs that only grow
@@ -108,7 +108,8 @@ Task's Worker comes after its Thread. If one is refused, so is the save.
 back of a let-go one (ADR 0032). A provider switch reads its exchanges, a fork
 its source and an import its file off the pump too. What is asked of a Thread
 while it is read, and of one whose worktree is being removed, waits its turn
-in the order it came. Other Threads do not wait.
+in the order it came. Other Threads do not wait. A new Thread does wait while
+any worktree is being removed, since it might start there.
 
 **Bounds.** A log with 16 MiB unwritten is written at once and stops taking
 from its own Session, whose channel then fills. A file with 64 saves waiting
@@ -123,9 +124,13 @@ refuses the next one.
 pump when it starts to serve. Each function that waits for the disk or for a
 receipt says so (`pump::waits`). Where the two meet, a debug build panics. So
 each test that runs a Server checks the rule on the paths it takes. A release
-build goes on, and logs each such place once. The check sees only waits that go
-through those functions. A bare `std::fs` call on the pump is not caught, so new
-file access belongs in one of them.
+build goes on, and logs each such place once.
+
+A question about a path waits as a sync does: on a disk that sleeps, `exists` can
+take seconds. So a function that asks one, reads a file or starts a process says
+so too (`disk::asks`, or `pump::waits`). `scripts/check_pump_disk.py` finds each
+one in the Engine and the Server that does not, and its unit tests run it in CI. The guard itself
+still speaks only on a path a test takes.
 
 `pump::Excuse` lists what the pump may still wait for:
 
@@ -134,16 +139,120 @@ file access belongs in one of them.
 | `Leaving` | writing every log at a stop or a hand-over | no window is served any more |
 | `Settings` | reading `settings.json` when a call asks about linked machines | a window writes that file, so memory may be behind it |
 | `Parked` | reading a parked Thread's facts, or whether it was ever prompted, off its log | a bounded read (below), except for a prompt far into a log older than schema 13, which is looked for in all of it |
-| `Queue` | syncing `queue.json` | the save of a prompt is not on a lane yet |
 | `Scripted` | the start of a scripted agent, in a test or the demo | it is ready when `start_after` returns; a provider's start waits on a thread of its own |
 
-`queue.json` holds every prompt of the operator's that no agent has read,
-wherever it waits: at the provider, for the turn's end, for a Session still
-starting, or for a Composer to take it back. A prompt leaves it when an agent
-reads it or a window takes it. It is the one place such a prompt comes back
-from (`Capability::GivesBack`): the window's own copy only gives it its files
-and quotes back. It is written on the pump, synced behind a barrier before its
-rename. One that cannot be read starts empty and says so in a Notice.
+## Questions about a folder
+
+The pump needs answers from the disk too: which repository a folder is in, whether
+a tree still stands. It gets them in one of these ways.
+
+- **An act that names a folder.** `Server::knowing` looks at the folders on a
+  thread of its own, then runs the act with what the disk said (`workspace::Looked`).
+  The code of the act is the same as before: a folder that was looked at is
+  answered from memory, any other from the disk. One window's starts, its Project
+  acts and the cancel of a start keep the order they were asked in. What else
+  the act waits for is asked after the look, since it can begin during one. An act
+  whose window has closed by then is done all the same, unless it is about the
+  window (`Op::outlives_its_window`).
+- **A Session start.** What it asks (the tree, its branch, the root) is asked in
+  its `Preparation`, on the thread that prepares it. A worktree is forgotten after
+  a failed start when that preparation never made it, not when a look says so.
+- **Where an agent works.** Each tool call that names a file is judged on a thread
+  of its own, in order (`engine/following.rs`). A restart carries what is not
+  judged yet. A Thread that parks first opens again once the rest is judged.
+- **A root from before Projects.** It is asked about before the prompt is taken
+  (`Engine::ready_for_prompt`), and again at each Session start.
+- **Which Threads there are.** The Store reads the folder once, when it opens, and
+  keeps the ids in memory.
+- **A prompt's files.** A provider reads them on a thread of its own, and all the
+  Session is told meanwhile goes out behind that prompt (`providers/outbox.rs`). A
+  restart waits for that.
+
+## A prompt
+
+A prompt is a line in its Thread's log from before any agent has it. No other
+file holds it.
+
+| State | What the disk has | What the window shows | What a crash there leaves |
+|---|---|---|---|
+| accepted | nothing | the text, as unsent | no agent had it, and the window keeps its text |
+| held | a `prompt_held` line, synced: its id and its text | it waits in the queue | it comes back to the Composer. No agent had it |
+| handed over | whom it goes to, synced: a provider, and the conversation once that has a name | it is sending, queued at its provider, or steering | what that agent read is asked of its provider (below) |
+| recorded | a `prompt` line with the same id, perhaps not synced | it is history | as handed over, if a power cut took the line. Else as on disk |
+| on disk | both lines, synced | it is history | the agent had it, and the log has it once |
+| taken back, or dropped | a `prompts_let_go` line with its id | its text is in a Composer, or nowhere | if a crash took the line, the text comes back once more |
+| let go of, and perhaps still in a provider's queue | the same, with whom it was handed to | the same | nothing comes back. The next Session there is told to drop it |
+
+**In memory a prompt stands at one stage**, in one map by its id (`Queue`),
+and the lists a window shows are read off that. A list for each place a prompt
+can be was rejected: two of them could hold one prompt, or none. Whoever
+speaks of its queue is named (`Queue::observe`): a provider's answer moves only
+what that provider was handed, in that conversation.
+
+**An agent gets a prompt only after the disk has that it goes there**
+(`Queue::handed`). So no agent acts on a prompt that a crash can lose, and the
+log never calls a prompt unsent that an agent may have. A prompt that only the
+disk holds up says whom to in its held line, and costs one sync. One that
+waited for a turn's end or a Session to start says so in a `prompt_handed`
+line of its own, and costs a second. Saying it in the held line all the same
+was rejected: a crash while an agent starts would then warn of a prompt that
+no agent ever had, and an agent takes seconds to start.
+
+**What was handed over is asked of its provider** once its Session is gone:
+
+| Provider | Who says what it read | When nobody can |
+|---|---|---|
+| Claude | its session file, read on a thread of its own. A line that cannot be read is passed over | the file is missing, damaged, not read in 30 s, or of a conversation Claude never named |
+| Codex | its next Session on that conversation: its history, then its queue | Codex cannot start, cannot list its queue, or the Thread left the conversation |
+| Grok, Antigravity | nobody | always |
+
+Until it is known the prompt stands in the queue. What the agent read is
+recorded, once. What it did not comes back to the Composer. What nobody can
+say comes back too, and as the Composer takes it a Notice says that the agent
+may already have it, and why nobody knows.
+
+**Codex answers a steer it never reads.** It takes a steer into a turn it is
+stopping, says so, and drops it with that turn (0.171.0). It names each steer a
+turn read before it says the turn is over. So a steer not named by then was
+not read, whatever the answer to it was or will be, and it goes out again.
+Codex starts nothing by itself after a turn is stopped: what it had queued
+goes out again as one prompt, and its own copies are dropped.
+
+**A deletion no Session was there to hear is kept.** Codex keeps its queue
+with the conversation, and runs it in a Session to come. The `prompts_let_go`
+line of such a prompt names whom it was handed to, and the next Session's list
+is held against it. Codex can start the first of its queue before it hears
+that. The prompt is then shown as history, for an agent has it.
+
+**A save has 30 s.** After that the prompt is not sent, whoever sent it has
+the text again, and they hear why (`Queue::settle`). A sync that fails is
+tried again for as long as the log is open, so without a bound a prompt would
+wait on it with no end. A drive that recovers needs less: the longest a prompt
+waited for one and was then saved is 13.2 s (the save bench, Windows). Reading
+what Claude read has the same 30 s, and so has a provider that does not say,
+with no turn running, whether it took a prompt. Those come back with the
+Notice. Escape and Stop take a prompt back sooner, while no turn runs ahead of
+it: whoever sent it hears that it was stopped, and has it as it was.
+
+A window asks for one prompt of a Thread at a time, so more can wait there
+behind a save. They never overtake it: a prompt that comes back brings those
+behind it back too, in order.
+
+**The id makes a replay safe.** The held line, the agent's history and the
+`prompt` line share it. A held line is open until a `prompt` or a
+`prompts_let_go` line names its id (`HeldPrompts`). A rewind or a reset does
+not close one.
+
+**A prompt that comes back is not sent by Ferrite.** The operator sends it.
+An idle agent's prompt is recorded when it is written to the agent's pipe, so
+a power cut before the agent reads the pipe leaves it in the log and unread.
+
+A `queue.json` beside the log, as before schema 21, was rejected. Two files
+have no order between them, so a crash could lose a prompt from both. The
+upgrade moves what that file held into the log with the same rename. One that
+cannot be read stays where it is, and a Notice names it. The file does not say
+which conversation its prompts were handed to, so neither does the log of
+those.
 
 ## The log
 

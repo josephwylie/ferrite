@@ -30,6 +30,12 @@ fn prompt_id(nth: usize) -> String {
 /// The `nth` turn, whole: a prompt and its answer.
 fn turn(engine: &mut Engine, thread: ThreadId, said: &Said, nth: usize, answer: String) {
     let _ = engine.send_as(thread, format!("prompt {nth}"), Some(&prompt_id(nth)));
+    let went = || {
+        engine.settle_saves();
+        engine.pump();
+        !engine.holds_prompt(thread)
+    };
+    until(went, "the disk never had the prompt");
     said.send(SessionEvent::TextDelta { text: answer }).unwrap();
     let outcome = ferrite_core::TurnOutcome::Completed;
     said.send(SessionEvent::TurnEnded { outcome, cost_usd: None }).unwrap();

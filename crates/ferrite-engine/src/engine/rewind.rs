@@ -384,7 +384,7 @@ impl Engine {
         let pending = state.rewinding.take().expect("checked by caller");
         let text = pending.text().unwrap_or_default();
         if pending.edit {
-            state.native_queue.give_back(text.to_owned(), false);
+            state.native_queue.give_back(text.to_owned());
         }
         let restored = files
             .map(|files| format!(" · {} restored", files_restored(&files)))
@@ -451,7 +451,7 @@ impl Engine {
             return;
         };
         if let Some(draft) = draft {
-            state.native_queue.give_back(draft, false);
+            state.native_queue.give_back(draft);
         }
         self.ask_focus(fork, Some(thread));
     }
@@ -529,7 +529,7 @@ fn refusal(state: &Thread) -> Option<&'static str> {
     if state.busy() || state.activity.view().main_operator_turn() {
         return Some("a turn is running; stop it first");
     }
-    if state.native_queue.pending() || !state.native_queue.awaiting().is_empty() {
+    if state.native_queue.pending() || state.native_queue.waits_for_session() {
         return Some("prompts are queued; send or take them back first");
     }
     if !state.activity.view().decisions().is_empty() {

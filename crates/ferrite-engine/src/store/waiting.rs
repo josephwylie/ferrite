@@ -24,6 +24,7 @@ pub(super) enum Entry {
         line: Line,
         after: Vec<Receipt>,
         told: Settles,
+        settled: Settled,
     },
     /// Settled once everything before it is synced through the drive's
     /// cache, with a mark after it.
@@ -32,6 +33,18 @@ pub(super) enum Entry {
     Boundary(mpsc::Sender<io::Result<u64>>),
     /// The owner is done with the log, its Thread parked or not.
     Release { parked: bool },
+}
+
+/// When whoever waits for a commit hears that it is in the log.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Settled {
+    /// Once it is written, which a crash of Ferrite cannot undo.
+    Written,
+    /// Once a sync covers it, which a power cut cannot undo either. A sync
+    /// that fails refuses nothing: the line may be on the drive, so it is
+    /// tried until one covers it, however long that is. Whoever waits says
+    /// how long it does (`Queue::settle`).
+    Synced,
 }
 
 /// A record, and the line the log has of it.
@@ -237,15 +250,15 @@ impl Waiting {
     }
 
     /// The change that is first here is in the log.
-    pub(super) fn committed(&mut self) -> Option<(Line, Settles)> {
-        let Some(Entry::Commit { line, told, .. }) = self
+    pub(super) fn committed(&mut self) -> Option<(Line, Settles, Settled)> {
+        let Some(Entry::Commit { line, told, settled, .. }) = self
             .entries
             .pop_front_if(|entry| matches!(entry, Entry::Commit { .. }))
         else {
             return None;
         };
         self.passed(std::slice::from_ref(&line));
-        Some((line, told))
+        Some((line, told, settled))
     }
 
     fn passed(&mut self, lines: &[Line]) {

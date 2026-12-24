@@ -111,6 +111,7 @@ impl Process {
     /// own on Unix, in a job on Windows when one can be had. Its pipes are
     /// taken, for the caller.
     pub(crate) fn tree(mut command: Command) -> io::Result<(Self, Pipes)> {
+        ferrite_core::disk::pump::waits();
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(&mut command, 0);
         let mut child = command.spawn()?;

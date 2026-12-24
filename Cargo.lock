@@ -2412,6 +2412,7 @@ dependencies = [
  "glob",
  "iana-time-zone",
  "ignore",
+ "indexmap",
  "keyring",
  "libc",
  "notify",

@@ -277,6 +277,37 @@ impl ProcessHandoff {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+impl ProcessHandoff<Transferred> {
+    /// `command`, started here with its pipes and given up to a hand-off this
+    /// same process is to take, as after an `exec`.
+    pub fn started(mut command: std::process::Command) -> io::Result<Self> {
+        use std::process::Stdio;
+        command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let (mut process, pipes) = super::process::Process::tree(command)?;
+        let (Some(stdin), Some(stdout), Some(stderr)) = pipes else {
+            unreachable!("each was asked for");
+        };
+        let held = process.release(stdin.into(), stdout.into(), stderr.into())?;
+        #[cfg(windows)]
+        let value = |handle: Held| std::os::windows::io::IntoRawHandle::into_raw_handle(handle) as Transferred;
+        #[cfg(unix)]
+        let value = std::os::fd::IntoRawFd::into_raw_fd;
+        Ok(Self {
+            pid: held.pid,
+            #[cfg(windows)]
+            process: value(held.process),
+            #[cfg(windows)]
+            job: value(held.job),
+            #[cfg(unix)]
+            group: held.group,
+            stdin: value(held.stdin),
+            stdout: value(held.stdout),
+            stderr: value(held.stderr),
+        })
+    }
+}
+
 impl CliHandoff<Transferred> {
     /// Own the handles a predecessor transferred into this process.
     ///

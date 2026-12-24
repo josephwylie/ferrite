@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 /// The repository the checkout at `root` is, by its primary remote: `None`
 /// outside git, or with no remote that names a host.
 pub fn repository_key(root: &Path) -> Option<String> {
+    crate::disk::asks();
     repository_key_of(&fs::read_to_string(common_dir(root)?.join("config")).ok()?)
 }
 
@@ -31,6 +32,7 @@ pub(crate) fn repository_key_of(config: &str) -> Option<String> {
 /// The git directory every worktree of `root`'s repository shares, read
 /// as `checkout_of` reads it.
 fn common_dir(root: &Path) -> Option<PathBuf> {
+    crate::disk::asks();
     let dot_git = root.join(".git");
     if dot_git.is_dir() {
         return Some(dot_git);

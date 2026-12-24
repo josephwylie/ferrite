@@ -217,7 +217,7 @@ pub(super) fn answer_visual(
                 "imageUrl": format!("data:image/png;base64,{png}"),
             }));
         }
-        let _ = super::write_request(
+        let _ = super::write_line(
             &stdin,
             &serde_json::json!({
                 "jsonrpc": "2.0",
@@ -285,7 +285,7 @@ pub(super) fn answer_api_tool(
     let stdin = Arc::clone(stdin);
     let owed = owing.owe();
     tools.call_with_id(tool, &params["arguments"], main, call_id, move |answer| {
-        let _ = super::write_request(
+        let _ = super::write_line(
             &stdin,
             &serde_json::json!({"jsonrpc": "2.0", "id": id, "result": {
                 "success": !answer.is_error,
@@ -331,7 +331,7 @@ pub(super) fn answer_browser(
         if let Some(png) = answer.png_base64() {
             items.push(serde_json::json!({"type":"inputImage", "imageUrl":format!("data:image/png;base64,{png}")}));
         }
-        let _ = super::write_request(
+        let _ = super::write_line(
             &stdin,
             &serde_json::json!({"jsonrpc":"2.0", "id":id,
             "result":{"success":!answer.is_error, "contentItems":items}}),
@@ -1207,6 +1207,7 @@ pub(super) fn input_items(text: &str, skills: &[SessionCommand], cwd: Option<&Pa
         }));
     }
     for path in ferrite_core::prompt_files::paths(scanned, cwd) {
+        ferrite_core::disk::asks();
         if !path.is_file() {
             continue;
         }

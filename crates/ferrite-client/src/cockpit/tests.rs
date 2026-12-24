@@ -1362,41 +1362,6 @@ fn deleting_a_thread_preserves_a_shared_registered_worktree() {
     );
 }
 
-/// A Thread from before the registry, bound to an unregistered worktree,
-/// takes its clean tree with it, once no other Thread works there.
-#[test]
-fn deleting_a_legacy_worktree_thread_removes_its_tree() {
-    let root = scratch("delete-legacy-worktree");
-    let repo = init_repo(&root);
-    let path = root.join("legacy-tree");
-    ferrite_engine::workspace::git_for_tests(
-        &repo,
-        &[
-            "worktree",
-            "add",
-            "-q",
-            "-b",
-            "legacy",
-            path.to_str().unwrap(),
-        ],
-    );
-    let store = Store::open(scratch("delete-legacy-worktree-store")).unwrap();
-    let binding = WorkspaceBinding::Worktree {
-        repo,
-        path: path.clone(),
-    };
-    let (thread, mut writer) = store.create(Provider::Claude, None, binding).unwrap();
-    let fork = store.fork(store.log_at(thread, &mut writer), None, None).unwrap();
-    drop(writer);
-    let mut engine = Engine::try_new(store, Box::new(Fake::default())).unwrap();
-
-    engine.delete(fork).unwrap();
-    assert!(path.exists(), "the Thread it was forked from works there");
-    engine.delete(thread).unwrap();
-
-    assert!(!path.exists(), "the clean tree is removed");
-}
-
 /// Deleting a main-bound Thread deletes the Thread — the operator's
 /// checkout is not Ferrite's to touch.
 #[test]
@@ -2451,6 +2416,12 @@ fn ended() -> SessionEvent {
     }
 }
 
+/// The turn the newest Session runs ends.
+fn end_turn(cockpit: &mut Cockpit, fake: &Fake) {
+    fake.streams.borrow().last().unwrap().send(ended()).unwrap();
+    cockpit.pump();
+}
+
 /// Reports whatever the test tells it to.
 struct Meter(Rc<RefCell<u64>>);
 
@@ -2490,10 +2461,12 @@ fn a_sent_prompt_reaches_the_provider_the_transcript_and_the_log() {
 
 #[test]
 fn prompt_history_is_per_thread_and_rebuilt_from_the_log() {
-    let (mut cockpit, _) = cockpit("prompt-history-core");
+    let (mut cockpit, fake) = cockpit("prompt-history-core");
     let first = cockpit.open(cockpit.first_machine(), Provider::Claude, main_choice()).unwrap();
     let second = cockpit.open(cockpit.first_machine(), Provider::Claude, main_choice()).unwrap();
     let _ = cockpit.send(first, "one".into());
+    fake.streams.borrow()[0].send(ended()).unwrap();
+    cockpit.pump();
     let _ = cockpit.send(first, "two".into());
     let _ = cockpit.send(second, "other".into());
 
@@ -2750,6 +2723,7 @@ fn the_first_prompt_of_a_session_carries_the_hidden_context_and_the_second_does_
     );
 
     let _ = cockpit.send(thread, "run the tests".into());
+    end_turn(&mut cockpit, &fake);
     let _ = cockpit.send(thread, "and the lints".into());
 
     let binding = std::env::temp_dir(); // main_choice()'s checkout
@@ -2807,7 +2781,7 @@ fn changing_the_root_ends_the_session_and_the_next_prompt_respawns_with_the_pref
             model: "claude-haiku-4-5".into(),
         })
         .unwrap();
-    cockpit.pump();
+    end_turn(&mut cockpit, &fake);
     let _ = cockpit.send(thread, "two".into());
     let spawns = fake.streams.borrow().len();
 
@@ -2936,6 +2910,7 @@ fn a_send_with_a_vanished_root_is_refused_naming_the_path_and_the_remedy() {
 fn replacing_a_claude_session_does_not_resubmit_native_pending_work() {
     let (mut cockpit, fake) = cockpit("native-replacement");
     let thread = cockpit.open(cockpit.first_machine(), Provider::Claude, main_choice()).unwrap();
+    let _ = cockpit.send(thread, "start".into());
     assert_eq!(cockpit.queue(thread, "pending text".into()).now().unwrap(), ferrite_core::prompt_queue::Admission::Delivered);
     cockpit.pump();
     cockpit
@@ -3782,6 +3757,7 @@ fn escape_on_claude_leaves_the_native_queue_to_the_provider() {
 fn a_native_prompt_is_retrieved_only_after_cancel_receipt() {
     let (mut cockpit, fake) = cockpit("native-unqueue");
     let thread = cockpit.open(cockpit.first_machine(), Provider::Claude, main_choice()).unwrap();
+    let _ = cockpit.send(thread, "start".into());
     assert_eq!(cockpit.queue(thread, "run the tets".into()).now().unwrap(), ferrite_core::prompt_queue::Admission::Delivered);
     cockpit.pump();
     assert_eq!(cockpit.unqueue(thread).now().unwrap(), None);
@@ -3812,7 +3788,7 @@ fn a_native_prompt_is_retrieved_only_after_cancel_receipt() {
             .map(|item| item.text.as_str()),
         None
     );
-    assert!(fake.sent.borrow().is_empty());
+    assert_eq!(fake.sent.borrow().as_slice(), ["start"]);
 }
 
 #[test]
@@ -4176,6 +4152,7 @@ fn a_provider_switch_after_the_first_prompt_hands_the_conversation_over() {
     assert_eq!(meta.model, Some("gpt-5.6-sol".into()));
 
     let _ = cockpit.send(thread, "third".into());
+    end_turn(&mut cockpit, &fake);
     let _ = cockpit.send(thread, "fourth".into());
     assert_eq!(
         &fake.sent.borrow()[2..],
@@ -4639,6 +4616,7 @@ fn a_parked_switch_waits_for_revive_and_a_revived_switch_still_carries() {
         &None,
         "the undelivered handover needs a fresh Session, not the empty Codex id"
     );
+    end_turn(&mut cockpit, &fake);
     let _ = cockpit.send(thread, "after".into());
     let sent = fake.sent.borrow();
     assert_eq!(

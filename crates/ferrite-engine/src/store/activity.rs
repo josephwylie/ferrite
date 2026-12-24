@@ -58,6 +58,7 @@ pub(super) fn read_agent_inputs(
     through: u64,
     limits: ferrite_core::activity::ActivityLimits,
 ) -> Result<Vec<ferrite_core::activity::ActivityInput>, ferrite_core::header::LoadError> {
+    ferrite_core::disk::pump::waits();
     use std::io::Seek;
     if file.metadata()?.len() < through {
         return Err(ferrite_core::header::LoadError::Corrupt {

@@ -400,6 +400,7 @@ fn failed_handover_rewrite_leaves_no_durable_handover_and_keeps_serving() {
     assert_eq!(snapshot.provider(), Provider::Claude);
     assert!(snapshot.last_handover().is_none());
     assert_eq!(original.dropped.load(Ordering::SeqCst), 0);
+    cockpit.engine().store().faults().fail_commit.store(false, Ordering::SeqCst);
     let _ = cockpit.send(thread, "still old".into());
     assert_eq!(original.sent(), ["before", "still old"]);
 }

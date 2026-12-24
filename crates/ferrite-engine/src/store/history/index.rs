@@ -99,7 +99,7 @@ impl Index {
         let place = Place::at(line.at);
         line.spoken = Exchanges::hears(record.as_ref());
         self.bases.observe(line, record.as_ref());
-        self.resumption.observe(place, record.as_ref());
+        self.resumption.observe(line, record.as_ref());
         let Some(input) = record.input() else {
             return Ok(());
         };

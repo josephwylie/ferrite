@@ -20,10 +20,12 @@
 //!    and a command whose location is unknown (Claude's Bash reports no
 //!    cwd) breaks the run: it may well have run at home.
 //!
-//! Nothing here runs git or parses shell: the listing is handed in, and the
-//! only text check is whether a command mentions a worktree's name. A
-//! listing carries when it was taken, so one read before a creation
-//! finished can never stand in for the one that would have named it.
+//! Nothing here runs git or parses shell, but paths are compared as the disk
+//! spells them, so the pump leaves the judging to a thread of its own
+//! (`engine::following`): the listing is handed in, and the only text check
+//! is whether a command mentions a worktree's name. A listing carries when
+//! it was taken, so one read before a creation finished can never stand in
+//! for the one that would have named it.
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -126,8 +128,8 @@ impl Follow {
         }
     }
 
-    /// A Main tool call finished.
-    pub fn observe_completed(&mut self, id: &str, is_error: bool) -> Option<Move> {
+    /// A Main tool call finished, at `at`.
+    pub fn observe_completed(&mut self, id: &str, is_error: bool, at: Instant) -> Option<Move> {
         let index = self.watched.iter().position(|(watched, _)| watched == id)?;
         if is_error {
             self.watched.remove(index);
@@ -144,7 +146,7 @@ impl Follow {
                 entered_from,
                 ..
             } => {
-                *completed = Some(Instant::now());
+                *completed = Some(at);
                 if let Some(from) = entered_from.take() {
                     self.origin = Some(from);
                 }
@@ -269,6 +271,19 @@ impl Follow {
     }
 }
 
+/// What of a tool call's `input` a move is judged by: the rest of an edit,
+/// its text, can be long.
+pub fn judged_by(input: &Value) -> Value {
+    let mut kept: serde_json::Map<String, Value> = ["command", "cwd", "file_path", "notebook_path", "path", "name"]
+        .into_iter()
+        .filter_map(|key| Some((key.to_string(), input.get(key)?.clone())))
+        .collect();
+    if let Some(path) = input["changes"][0].get("path") {
+        kept.insert("changes".into(), serde_json::json!([{ "path": path }]));
+    }
+    Value::Object(kept)
+}
+
 /// A command tool's text: Claude's `command` string, or Codex's argv.
 fn command_text(input: &Value) -> Option<String> {
     match &input["command"] {
@@ -335,7 +350,7 @@ mod tests {
             !follow.wants_listing(),
             "nothing to list until the command finishes"
         );
-        assert_eq!(follow.observe_completed("t1", false), None);
+        assert_eq!(follow.observe_completed("t1", false, Instant::now()), None);
         assert!(follow.wants_listing());
 
         let (_, after) = layout("creation", &["feat-a"]);
@@ -357,7 +372,7 @@ mod tests {
             &json!({ "command": "git worktree add .worktrees/mine -b mine" }),
             &main,
         );
-        follow.observe_completed("t1", false);
+        follow.observe_completed("t1", false, Instant::now());
 
         // Only somebody else's appeared: this Thread's own must have failed
         // silently or landed elsewhere — either way, stay.
@@ -376,7 +391,7 @@ mod tests {
             &json!({ "command": "git worktree add .worktrees/a && git worktree add .worktrees/b" }),
             &main,
         );
-        follow.observe_completed("t1", false);
+        follow.observe_completed("t1", false, Instant::now());
         let (_, after) = layout("ambiguous", &["a", "b"]);
         assert_eq!(follow.observe_listing(after, Instant::now(), None), None);
     }
@@ -392,7 +407,7 @@ mod tests {
             &json!({ "command": "git worktree add .worktrees/x" }),
             &main,
         );
-        assert_eq!(follow.observe_completed("t1", true), None);
+        assert_eq!(follow.observe_completed("t1", true, Instant::now()), None);
         assert!(!follow.wants_listing());
         let (_, after) = layout("failed", &["x"]);
         assert_eq!(follow.observe_listing(after, Instant::now(), None), None);
@@ -409,7 +424,7 @@ mod tests {
             &json!({ "command": ["git", "worktree", "add", ".worktrees/argv-wt"], "cwd": main }),
             &main,
         );
-        follow.observe_completed("c1", false);
+        follow.observe_completed("c1", false, Instant::now());
         let (_, after) = layout("argv", &["argv-wt"]);
         assert_eq!(
             follow.observe_listing(after.clone(), Instant::now(), None),
@@ -423,7 +438,7 @@ mod tests {
         let mut follow = Follow::default();
         follow.observe_listing(before, Instant::now(), None);
         follow.observe_started("e1", "EnterWorktree", &json!({ "name": "spike" }), &main);
-        follow.observe_completed("e1", false);
+        follow.observe_completed("e1", false, Instant::now());
         let (_, after) = layout("enter", &["spike"]);
         assert_eq!(
             follow.observe_listing(after.clone(), Instant::now(), None),
@@ -438,7 +453,7 @@ mod tests {
         let mut follow = Follow::default();
         follow.observe_listing(listed, Instant::now(), None);
         follow.observe_started("e1", "EnterWorktree", &json!({ "name": "spike" }), &home);
-        follow.observe_completed("e1", false);
+        follow.observe_completed("e1", false, Instant::now());
         let (_, after) = layout("exit", &["home", "spike"]);
         assert_eq!(
             follow.observe_listing(after.clone(), Instant::now(), None),
@@ -451,7 +466,7 @@ mod tests {
             None
         );
         assert_eq!(
-            follow.observe_completed("x1", false),
+            follow.observe_completed("x1", false, Instant::now()),
             Some(Move::Into(home))
         );
     }
@@ -461,7 +476,7 @@ mod tests {
         let mut follow = Follow::default();
         let main = scratch("exit-cold");
         follow.observe_started("x1", "ExitWorktree", &json!({}), &main);
-        assert_eq!(follow.observe_completed("x1", false), Some(Move::ToMain));
+        assert_eq!(follow.observe_completed("x1", false, Instant::now()), Some(Move::ToMain));
     }
 
     #[test]
@@ -585,7 +600,7 @@ mod tests {
         // A sweep read git while the command was still running…
         let stale = Instant::now();
         std::thread::sleep(std::time::Duration::from_millis(2));
-        follow.observe_completed("t1", false);
+        follow.observe_completed("t1", false, Instant::now());
         // …and its answer lands after the finish: it cannot name the
         // worktree, and must not spend the finished creation.
         let (_, after) = layout("stale-listing", &["late"]);
@@ -638,7 +653,7 @@ mod tests {
         let mut follow = Follow::default();
         follow.observe_listing(before, Instant::now(), None);
         follow.observe_started("e1", "EnterWorktree", &json!({ "name": "alpha" }), &main);
-        follow.observe_completed("e1", false);
+        follow.observe_completed("e1", false, Instant::now());
         let (_, after) = layout("failed-entry", &["alpha"]);
         let alpha = after[1].clone();
         assert_eq!(
@@ -650,11 +665,11 @@ mod tests {
         // A second entry, from alpha, that fails: Main is still in alpha,
         // and it still got there from main.
         follow.observe_started("e2", "EnterWorktree", &json!({ "name": "beta" }), &alpha);
-        assert_eq!(follow.observe_completed("e2", true), None);
+        assert_eq!(follow.observe_completed("e2", true, Instant::now()), None);
 
         follow.observe_started("x1", "ExitWorktree", &json!({}), &alpha);
         assert_eq!(
-            follow.observe_completed("x1", false),
+            follow.observe_completed("x1", false, Instant::now()),
             Some(Move::Into(main))
         );
     }

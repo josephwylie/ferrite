@@ -8,7 +8,7 @@ use ferrite_core::thread_log::page::{Answer, Place};
 use ferrite_core::transcript::Block;
 
 use super::*;
-use crate::store::Unread;
+use crate::store::{NextLine, Unread};
 
 /// How long a log that could not be read is left alone.
 const UNREAD_FOR: Duration = Duration::from_secs(5);
@@ -72,7 +72,16 @@ impl Journaled {
     }
 
     /// Hear `input` as it happens: `log`, its Thread's, says so.
-    pub(super) fn hear(&mut self, mut input: ActivityInput, log: &mut ThreadWriter) -> ActivityUpdate {
+    pub(super) fn hear(&mut self, input: ActivityInput, log: &mut ThreadWriter) -> ActivityUpdate {
+        self.hear_as(input, log.next_line())
+    }
+
+    /// Hear `prompt`, which is the one held under `id`: an agent has it.
+    pub(super) fn hear_sent(&mut self, id: &str, prompt: ActivityInput, log: &mut ThreadWriter) -> ActivityUpdate {
+        self.hear_as(prompt, log.next_line().sends(id))
+    }
+
+    fn hear_as(&mut self, mut input: ActivityInput, line: NextLine) -> ActivityUpdate {
         if let ActivityInput::Main { at, .. }
         | ActivityInput::Observe { at, .. }
         | ActivityInput::Connect { at, .. }
@@ -81,7 +90,6 @@ impl Journaled {
         {
             *at = instant_at(ms_since(*at, self.boot), self.boot);
         }
-        let line = log.next_line();
         let end = line.place();
         let logged = |input, applied: &ActivityUpdate| line.log(input, applied);
         let (heard, update) = self.reader.happen(input, end, logged);

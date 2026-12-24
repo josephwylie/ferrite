@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ferrite_core::provider::Provider;
+use ferrite_core::session_file;
 use ferrite_core::usage_history::{prices, Kind, Speed, Spent, Tokens, UsageHistory};
 use serde::{Deserialize, Serialize};
 
@@ -106,15 +107,10 @@ struct HistoryFile {
 /// Where this computer's Claude and Codex keep their history: a session
 /// Codex archives leaves the one folder for the other.
 pub fn roots() -> Vec<(Provider, PathBuf)> {
-    let var = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from);
-    let home = var("HOME").or_else(|| var("USERPROFILE")).unwrap_or_else(|| ".".into());
-    let claude = var("CLAUDE_CONFIG_DIR").unwrap_or_else(|| home.join(".claude"));
-    let codex = var("CODEX_HOME").unwrap_or_else(|| home.join(".codex"));
-    vec![
-        (Provider::Claude, claude.join("projects")),
-        (Provider::Codex, codex.join("sessions")),
-        (Provider::Codex, codex.join("archived_sessions")),
-    ]
+    let archived = session_file::vendor_dir("CODEX_HOME", ".codex").join("archived_sessions");
+    let mut roots = session_file::default_roots();
+    roots.push((Provider::Codex, archived));
+    roots
 }
 
 /// The Server's count, read by a thread that lives as long as a read.
@@ -195,6 +191,7 @@ impl History {
 /// Server that counts them reads too, whatever path it has them at. 0 where
 /// there is none.
 fn origin(roots: &[(Provider, PathBuf)]) -> u64 {
+    ferrite_core::disk::pump::waits();
     let made = |root: &PathBuf| Some(millis(std::fs::metadata(root).ok()?.created().ok()?).to_le_bytes());
     let made: Vec<_> = roots.iter().filter_map(|(_, root)| made(root)).collect();
     if made.is_empty() {
@@ -269,6 +266,7 @@ fn millis(at: SystemTime) -> u64 {
 /// The history files under `dir` written since `since_ms`. A folder that
 /// cannot be read has none: that CLI was never run here.
 fn list(provider: Provider, dir: &Path, since_ms: u64, into: &mut Vec<HistoryFile>) {
+    ferrite_core::disk::pump::waits();
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -296,6 +294,7 @@ fn list(provider: Provider, dir: &Path, since_ms: u64, into: &mut Vec<HistoryFil
 /// Read what `file` holds past `place`, or all of it when what came before
 /// is not what was read.
 fn read_file(file: &HistoryFile, place: Option<&Place>) -> io::Result<Found> {
+    ferrite_core::disk::pump::waits();
     let mut source = File::open(&file.path)?;
     let going_on = match place {
         Some(Place { end, .. }) if end.read_to <= file.size && guard(&mut source, end.read_to)? == end.guard => place,

@@ -4,7 +4,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::*;
-use crate::keep_awake::{Hold, KeepAwake, GRACE, RETRY};
+use crate::keep_awake::{Hold, KeepAwake, Standing, GRACE, RETRY};
 use ferrite_core::activity::{ActivityEvent, AgentInfo, AgentKey, AgentStatus, Subject};
 use ferrite_core::progress::{ProgressEvent, TaskStatus};
 
@@ -17,13 +17,19 @@ pub(super) struct System {
     asked: AtomicUsize,
     refuses: std::sync::atomic::AtomicBool,
     ended: std::sync::atomic::AtomicBool,
+    /// A hold asked for is not given yet.
+    starts: std::sync::atomic::AtomicBool,
 }
 
 struct Held(Arc<System>);
 
 impl Hold for Held {
-    fn stands(&mut self) -> bool {
-        !self.0.ended.load(Ordering::SeqCst)
+    fn standing(&mut self) -> Standing {
+        match (self.0.ended.load(Ordering::SeqCst), self.0.starts.load(Ordering::SeqCst)) {
+            (true, _) => Standing::Over("no logind".into()),
+            (false, true) => Standing::Starting,
+            (false, false) => Standing::Stands,
+        }
     }
 }
 
@@ -129,6 +135,36 @@ fn a_refused_or_ended_hold_is_asked_for_again_less_and_less_often() {
     clock.advance(Duration::from_secs(10 * 60));
     awake.step(true);
     assert_eq!(system.standing(), 1);
+}
+
+/// A hold that is still starting may never stand: the log says that it does
+/// once it does, and why not where it never did.
+#[test]
+fn the_log_says_the_computer_is_kept_awake_only_once_it_is() {
+    let dir = scratch("awake-log");
+    ferrite_core::diagnostics::open_server(&dir);
+    let logged = |words: &str| {
+        let log = std::fs::read_to_string(ferrite_core::diagnostics::logs(&dir).join("server.log"));
+        log.unwrap_or_default().contains(words)
+    };
+    let clock = frozen();
+    let system = Arc::new(System::default());
+    let mut awake = system.keeper();
+    system.starts.store(true, Ordering::SeqCst);
+    awake.step(true);
+    awake.step(true);
+    system.ended.store(true, Ordering::SeqCst);
+    awake.step(true);
+    assert!(!logged("keeping the computer awake"), "it never was");
+    assert!(logged("cannot keep the computer awake: no logind"));
+
+    system.ended.store(false, Ordering::SeqCst);
+    clock.advance(RETRY);
+    awake.step(true);
+    assert!(!logged("keeping the computer awake"), "it is not yet");
+    system.starts.store(false, Ordering::SeqCst);
+    awake.step(true);
+    assert!(logged("keeping the computer awake"));
 }
 
 fn turn_ended() -> SessionEvent {
@@ -251,12 +287,12 @@ fn a_subagents_decision_stops_a_turn_only_in_the_foreground() {
     pump_engine_until(&mut engine, "only the Subagent waits", |engine| {
         !engine.agents_at_work() && engine.thread(thread).unwrap().working()
     });
-    let _ = engine.send(thread, "meanwhile".into());
+    let sent = "0f8e2c1a-5b7d-4e3f-9a10-2c4b6d8e0f12";
+    let _ = engine.send_as(thread, "meanwhile".into(), Some(sent));
+    reads_queued(&agent, sent.into());
     agent.send(started("shell", "Bash")).unwrap();
-    pump_engine_until(&mut engine, "the next turn runs", |engine| {
-        engine.thread(thread).unwrap().working()
-    });
-    assert!(engine.decision_pending(thread) && engine.agents_at_work());
+    pump_engine_until(&mut engine, "the next turn runs", Engine::agents_at_work);
+    assert!(engine.decision_pending(thread));
 }
 
 /// A Decision waiting beside a command of Main's that runs is work until the

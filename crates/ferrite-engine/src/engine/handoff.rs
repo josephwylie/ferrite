@@ -36,6 +36,8 @@ use crate::providers::handoff::{Held, ProcessHandoff, SessionHandoff, Transferre
 use crate::store::{LogPages, Reopening, ResumePoint};
 use ferrite_core::activity::{ActivityRuntime, Live};
 use ferrite_core::endpoint::GivenBack;
+use ferrite_core::thread_log::Went;
+use std::collections::VecDeque;
 use std::thread::JoinHandle;
 
 /// What a restart that is pending refuses with (`hold_for_restart`).
@@ -123,8 +125,9 @@ pub struct ThreadHandoff<H = Held> {
     /// Its `Carried`, written down as it froze: a Thread holding anything
     /// with no JSON is left out of the hand-off, and no other.
     carried: serde_json::Value,
-    /// Its turn ended while it was frozen, with prompts held over an
-    /// interrupt: they go out once its Session runs again (`resend_held`).
+    /// Said by a Server up to schema 20: its turn was stopped while it was
+    /// frozen, and what Codex had queued is still to go out again.
+    #[serde(default, skip_serializing)]
     resend: bool,
     session: Option<SessionHandoff<H>>,
     /// Each managed Subagent's Session, by the Subagent's id.
@@ -157,7 +160,9 @@ struct ThreadLive {
     resume_lost: bool,
     history_errors: HashMap<AgentKey, String>,
     wake_waiting: bool,
-    awaiting: VecDeque<queue::Held>,
+    /// What a Server up to schema 20 kept beside its queue.
+    #[serde(default, skip_serializing)]
+    awaiting: Vec<queue::Held>,
     woken: bool,
     #[serde(with = "ferrite_core::clock::carried::option")]
     settled_at: Option<Instant>,
@@ -165,15 +170,17 @@ struct ThreadLive {
     held: bool,
     #[serde(with = "ferrite_core::clock::carried::option")]
     read_back_at: Option<Instant>,
-    native_queue: queue::Queue,
-    resend_held_on_turn_end: bool,
+    native_queue: queue::Carried,
     resume: Option<String>,
+    /// An earlier Server does not say.
+    #[serde(default)]
+    resume_said: bool,
     /// Its log says it too, but only one read whole. Absent from a Server
     /// that kept its Threads whole.
     #[serde(default)]
     recalled: Option<Recalled>,
     branch: Option<String>,
-    follow: Follow,
+    follow: Following,
     preface_pending: bool,
     carry: Option<String>,
     first_prompt_sent: bool,
@@ -201,6 +208,8 @@ struct Recalled {
     /// The operator's prompts.
     prompts: Vec<String>,
     resume_at: Option<ResumePoint>,
+    /// Which prompts the log holds, and where it says each is.
+    held: Vec<(String, Went)>,
 }
 
 /// Why an open Thread cannot be frozen now. Each passes (`passes`) but a
@@ -276,13 +285,11 @@ pub struct ThawFailure {
     pub error: io::Error,
 }
 
-/// A Thread's Sessions as a freeze took them: each one's hand-off, and
-/// whether held prompts are owed (`ThreadHandoff::resend`).
+/// A Thread's Sessions as a freeze took them: each one's hand-off.
 #[derive(Default)]
 struct Taken {
     main: Option<SessionHandoff>,
     subagents: Vec<(String, SessionHandoff)>,
-    resend: bool,
 }
 
 impl Taken {
@@ -318,6 +325,8 @@ impl Refused {
 /// A hand-off whose log is being opened (`ThreadHandoff::open_log`).
 struct OpenedHandoff {
     thread: ThreadId,
+    /// `ThreadHandoff::resend`.
+    resend: bool,
     taken: Taken,
     read: Result<(Carried, JoinHandle<Result<OpenedLog, LoadError>>), LoadError>,
 }
@@ -334,14 +343,14 @@ struct OpenedLog {
 impl ThreadHandoff {
     fn open_log(self, store: &Store) -> OpenedHandoff {
         let Self { thread, carried, resend, session, subagents } = self;
-        let taken = Taken { main: session, subagents, resend };
+        let taken = Taken { main: session, subagents };
         let store = store.clone();
         let read = serde_json::from_value(carried).map_err(unread).map(|mut carried: Carried| {
             let (runtime, recalled) = (carried.runtime.take(), carried.live.recalled.take());
             let log = std::thread::spawn(move || OpenedLog::read(&store, thread, runtime, recalled));
             (carried, log)
         });
-        OpenedHandoff { thread, taken, read }
+        OpenedHandoff { thread, resend, taken, read }
     }
 }
 
@@ -358,8 +367,9 @@ impl OpenedLog {
         let recalled = match recalled {
             Some(recalled) => recalled,
             None => {
-                let Reopening { prompts, resume_at, .. } = pages.reopening()?;
-                Recalled { prompts, resume_at }
+                let Reopening { prompts, resume_at, held, .. } = pages.reopening()?;
+                let held = held.into_iter().map(|held| (held.id, held.went)).collect();
+                Recalled { prompts, resume_at, held }
             }
         };
         let end = writer.end();
@@ -646,9 +656,6 @@ impl Engine {
         for (_, session) in ended {
             self.given.end(session);
         }
-        if heard.turn_ended && std::mem::take(&mut thread.resend_held_on_turn_end) {
-            taken.resend = true;
-        }
         if heard.closed {
             thread.session_closed(&mut update);
             if let Some(main) = taken.main.take() {
@@ -710,6 +717,7 @@ impl Engine {
         taken: Taken,
     ) -> Result<ThreadHandoff, (Taken, Unfreezable)> {
         let thread = self.threads.get_mut(&id).expect("an open Thread");
+        thread.native_queue.log(&mut thread.writer);
         // It may wait for the disk: no window is served any more.
         if let Err(error) = thread.writer.write_now() {
             thread.heed_store();
@@ -730,7 +738,7 @@ impl Engine {
             Ok(carried) => Ok(ThreadHandoff {
                 thread: id,
                 carried,
-                resend: taken.resend,
+                resend: false,
                 session: taken.main,
                 subagents: taken.subagents,
             }),
@@ -746,18 +754,19 @@ impl Engine {
             resume_lost: thread.resume_lost,
             history_errors: thread.history_errors.clone(),
             wake_waiting: thread.wake_waiting,
-            awaiting: thread.native_queue.awaiting().clone(),
+            awaiting: Vec::new(),
             woken: thread.woken,
             settled_at: thread.settled_at,
             scheduled_work: thread.scheduled_work,
             held: thread.held,
             read_back_at: thread.read_back_at,
-            native_queue: thread.native_queue.clone(),
-            resend_held_on_turn_end: thread.resend_held_on_turn_end,
+            native_queue: queue::Carried::Now(thread.native_queue.clone()),
             resume: thread.resume.clone(),
+            resume_said: thread.resume_said,
             recalled: Some(Recalled {
                 prompts: thread.prompt_history.entries().to_vec(),
                 resume_at: thread.resume_at.clone(),
+                held: thread.native_queue.held_in_the_log(),
             }),
             branch: thread.branch.clone(),
             follow: thread.follow.clone(),
@@ -786,7 +795,6 @@ impl Engine {
             let taken = Taken {
                 main: thread.session,
                 subagents: thread.subagents,
-                resend: thread.resend,
             };
             failures.extend(self.take_back(thread.thread, taken));
         }
@@ -873,7 +881,7 @@ impl Engine {
     /// then what it held beside it. Answers its Sessions, to thaw; refused,
     /// their processes are ended.
     fn take_over(&mut self, handoff: OpenedHandoff) -> Result<Taken, LoadError> {
-        let OpenedHandoff { thread: id, taken, read } = handoff;
+        let OpenedHandoff { thread: id, resend, taken, read } = handoff;
         let read = read.and_then(|(Carried { generation, published, mut live, .. }, log)| {
             self.published.insert(id, published);
             let managed = std::mem::take(&mut live.managed_subagents);
@@ -893,12 +901,17 @@ impl Engine {
         activity.reset = false;
         // The windows go on from what they have, which nothing here says.
         activity.told_from = writer.end();
+        let to = Handed { provider: writer.facts().provider, session: live.resume.clone() };
+        let mut native_queue = live.native_queue.open(live.awaiting, to, recalled.held);
+        if resend {
+            native_queue.turn_ended(true);
+        }
         let start = Start {
             generation,
             activity,
             writer,
             desk: Desk::new(pages),
-            native_queue: live.native_queue.with_awaiting(live.awaiting),
+            native_queue,
             announced: announced::Announced::open(&self.store, id),
         };
         let mut state = Thread::fresh(start, None, live.resume);
@@ -913,12 +926,12 @@ impl Engine {
         state.scheduled_work = live.scheduled_work;
         state.held = live.held;
         state.read_back_at = live.read_back_at;
-        state.resend_held_on_turn_end = live.resend_held_on_turn_end;
         state.branch = live.branch;
         state.follow = live.follow;
         state.preface_pending = live.preface_pending;
         state.carry = live.carry;
         state.first_prompt_sent = live.first_prompt_sent;
+        state.resume_said = live.resume_said;
         // A title being written there is asked again here: the answer
         // would come back to a process that is gone.
         state.titling = match live.titling {
@@ -934,6 +947,10 @@ impl Engine {
         // What the Server holds of it, as its Activity told it there.
         if state.held {
             state.sync_server_holds();
+        }
+        // What the Server before was still finding out.
+        if state.native_queue.unsettled() {
+            state.ask_what_was_read();
         }
         if state.at_rest() {
             // Its log was read to open it. One that works is soon asked for
@@ -956,18 +973,14 @@ impl Engine {
     /// none started; a managed Subagent's on another machine, by whoever
     /// gave it (`given`). One that will not thaw ends as a Session whose
     /// provider died; one with no Thread or managed Subagent to go to has
-    /// its process ended. Held prompts owed go out once its Session runs.
+    /// its process ended.
     fn take_back(&mut self, id: ThreadId, taken: Taken) -> Vec<ThawFailure> {
         let project = self.project_id(id);
         let Some(thread) = self.threads.get_mut(&id) else {
             taken.end(&mut *self.given);
             return Vec::new();
         };
-        let Taken {
-            main,
-            subagents,
-            resend,
-        } = taken;
+        let Taken { main, subagents } = taken;
         let mut failures = Vec::new();
         if let Some(handoff) = main {
             let cwd = checkout::effective_cwd(
@@ -1046,13 +1059,6 @@ impl Engine {
         }
         for failure in &failures {
             self.end_session_frozen(id, failure.subagent.as_deref(), &failure.error);
-        }
-        if resend {
-            // Thawed, or never frozen: a Session that refused runs on.
-            let running = self.threads.get_mut(&id).filter(|thread| thread.session.is_some());
-            if let Some(thread) = running {
-                resend_held(thread, self.suggestions_enabled);
-            }
         }
         failures
     }

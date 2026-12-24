@@ -63,8 +63,8 @@ pub(super) const CUTS: Cuts = Cuts {
 
 /// One line of a log, or several with nothing between.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct Run {
-    at: u64,
+pub(super) struct Run {
+    pub(super) at: u64,
     len: u32,
     /// Whether a provider switch carries what it says (`Exchanges`).
     spoken: bool,

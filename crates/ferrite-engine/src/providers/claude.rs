@@ -25,7 +25,7 @@ pub(super) mod wire;
 
 use ferrite_core::spawn::{AgentEnvironment, NoConsoleWindow};
 use std::collections::HashMap;
-use std::io::{self, Write};
+use std::io;
 use std::path::PathBuf;
 use std::process::{ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender};
@@ -42,6 +42,7 @@ use ferrite_core::{ControlKind, DecisionAnswer, PermissionModeChoice, SessionCon
 
 use super::handoff::{self, CliHandoff, Held};
 use super::lines::{Lines, Next};
+use super::outbox::{names_files, write_line, Outbox};
 use super::process::{self, Process};
 use super::readers::{self, send, settled_stderr, Gone, Owing, Readers, Reading, Stderr, StderrTail};
 use super::{FileSearchReply, ForkAck, ForkRequest, RewindAck, RewindRequest, SettingAck};
@@ -437,11 +438,9 @@ pub struct ClaudeCapabilities {
 }
 
 /// `super::prompts_read`, of Claude's own session file.
-pub(super) fn prompts_read(session: &str, ids: &[String]) -> std::collections::HashSet<String> {
-    queue::read_in(&rewind::projects_root(), session, ids).unwrap_or_else(|error| {
-        ferrite_core::log!("claude: what session {session} read is not known: {error}");
-        Default::default()
-    })
+pub(super) fn prompts_read(session: &str, ids: &[String]) -> io::Result<queue::FileRead> {
+    queue::read_in(&rewind::projects_root(), session, ids)
+        .inspect_err(|error| ferrite_core::log!("claude: what session {session} read is not known: {error}"))
 }
 
 /// `get_usage` reads the CLI sign-in's windows with no model call. Where it
@@ -492,6 +491,8 @@ struct Shared {
     /// Held open for the life of the Session: closing it ends the Session,
     /// so multi-turn depends on this staying alive.
     stdin: Arc<Mutex<ChildStdin>>,
+    /// What the Session itself writes there.
+    outbox: Outbox<ChildStdin>,
     stderr_tail: Arc<Mutex<StderrTail>>,
     setting_reply: SettingReply,
     control_replies: ControlReplies,
@@ -522,6 +523,8 @@ impl Shared {
             "a rewind"
         } else if self.owed.any() {
             "a tool's answer"
+        } else if self.outbox.busy() {
+            "a prompt's file"
         } else {
             return Ok(());
         };
@@ -570,6 +573,7 @@ pub(super) fn carried(adapter: &serde_json::Value) -> io::Result<Carried> {
 impl ClaudeSession {
     /// Version-check the CLI, then spawn it in stream-json mode.
     pub fn spawn(config: ClaudeConfig) -> Result<Self, ClaudeSpawnError> {
+        ferrite_core::disk::pump::waits();
         // On Windows an npm install is a `claude.cmd` shim a bare name
         // cannot exec; everything spawns through the resolved answer.
         let program = ferrite_core::spawn::spawnable_program(&config.program);
@@ -722,9 +726,11 @@ impl ClaudeSession {
         let stdout = Lines::new(stdout, unread)?;
         let stderr_tail = Arc::new(Mutex::new(carried.stderr));
         let stderr = Stderr::new(stderr, carried.stderr_unread, Arc::clone(&stderr_tail))?;
+        let stdin = Arc::new(Mutex::new(stdin));
         let shared = Shared {
             process,
-            stdin: Arc::new(Mutex::new(stdin)),
+            outbox: Outbox::new(Arc::clone(&stdin)),
+            stdin,
             stderr_tail,
             setting_reply: Arc::default(),
             control_replies: Arc::new(Mutex::new(carried.control_replies)),
@@ -1099,10 +1105,7 @@ impl ClaudeSession {
             queue.submitted.insert(client_id.into(), text.into());
         }
         lock(&self.shared.suggestions).sent();
-        self.write_line(&serde_json::json!({
-            "type":"user", "uuid":client_id, "isAsync":true,
-            "message":{"role":"user","content":wire::input_content(text,&lock(&self.shared.skills),self.cwd.as_deref())}
-        }))
+        self.write_prompt(text, serde_json::json!({"type":"user", "uuid":client_id, "isAsync":true}))
     }
 
     pub fn cancel_queued(&mut self, id: &str) -> io::Result<()> {
@@ -1118,27 +1121,14 @@ impl ClaudeSession {
 
     pub fn send(&mut self, text: &str) -> io::Result<()> {
         lock(&self.shared.suggestions).sent();
-        self.write_line(&serde_json::json!({
-            "type": "user",
-            "message": {
-                "role": "user",
-                "content": wire::input_content(text, &lock(&self.shared.skills), self.cwd.as_deref()),
-            },
-        }))
+        self.write_prompt(text, serde_json::json!({"type": "user"}))
     }
 
     /// Send one prompt under `uuid`, which the CLI keeps as its message's
     /// own: what a rewind or a fork names the prompt by.
     pub fn send_as(&mut self, uuid: &str, text: &str) -> io::Result<()> {
         lock(&self.shared.suggestions).sent();
-        self.write_line(&serde_json::json!({
-            "type": "user",
-            "uuid": uuid,
-            "message": {
-                "role": "user",
-                "content": wire::input_content(text, &lock(&self.shared.skills), self.cwd.as_deref()),
-            },
-        }))
+        self.write_prompt(text, serde_json::json!({"type": "user", "uuid": uuid}))
     }
 
     /// Cut the conversation back to before the prompt `request` names,
@@ -1152,11 +1142,13 @@ impl ClaudeSession {
     }
 
     /// Where a fork starts: its session resumed at the entry before the
-    /// prompt `request` names, or at its end, forked; answered at once.
+    /// prompt `request` names, or at its end, forked; answered once its
+    /// session's file has been read.
     pub fn fork(&mut self, request: ForkRequest) -> io::Result<ForkAck> {
-        let forked = rewind::fork(&request)?;
         let (reply, ack) = sync_channel(1);
-        let _ = reply.send(Ok(forked));
+        thread::Builder::new().name("ferrite-claude-fork".into()).spawn(move || {
+            let _ = reply.send(rewind::fork(&request));
+        })?;
         Ok(ack)
     }
 
@@ -1239,14 +1231,30 @@ impl ClaudeSession {
         id
     }
 
+    /// Write `text` as the message of `line`.
+    fn write_prompt(&mut self, text: &str, mut line: serde_json::Value) -> io::Result<()> {
+        self.running()?;
+        let (shared, cwd, text) = (self.shared.clone(), self.cwd.clone(), text.to_owned());
+        self.shared.outbox.write_made(names_files(&text, cwd.as_deref()), move || {
+            let content = wire::input_content(&text, &lock(&shared.skills), cwd.as_deref());
+            line["message"] = serde_json::json!({"role": "user", "content": content});
+            line
+        })
+    }
+
     fn write_line(&mut self, value: &serde_json::Value) -> io::Result<()> {
+        self.running()?;
+        self.shared.outbox.write(value)
+    }
+
+    fn running(&self) -> io::Result<()> {
         if self.frozen {
             return Err(io::Error::new(
                 io::ErrorKind::BrokenPipe,
                 "this Session was handed over",
             ));
         }
-        write_stdin_line(&self.shared.stdin, value)
+        Ok(())
     }
 }
 
@@ -1367,7 +1375,7 @@ impl Reader {
         }
         if let Some(refusal) = wire::refusal(&value) {
             // A failed write means the CLI is gone, which EOF reports.
-            let _ = write_stdin_line(stdin, &refusal);
+            let _ = write_line(stdin, &refusal);
             return Ok(());
         }
         let queue_events = lock(&shared.queue).observe(&value);
@@ -1458,7 +1466,7 @@ impl Reader {
                     "request_id": id,
                     "request": {"subtype": "mcp_status"},
                 });
-                if let Err(error) = write_stdin_line(stdin, &request) {
+                if let Err(error) = write_line(stdin, &request) {
                     lock(&shared.control_replies)
                         .remove(request["request_id"].as_str().unwrap_or_default());
                     let _ = sender.send(SessionEvent::Activity(
@@ -1623,14 +1631,6 @@ fn control_events(action: &SessionControl, response: &serde_json::Value) -> Vec<
     }
 }
 
-fn write_stdin_line(stdin: &Mutex<ChildStdin>, value: &serde_json::Value) -> io::Result<()> {
-    let mut line = serde_json::to_string(value).map_err(io::Error::other)?;
-    line.push('\n');
-    let mut stdin = lock(stdin);
-    stdin.write_all(line.as_bytes())?;
-    stdin.flush()
-}
-
 fn closed_event(child: &Mutex<Process>, stderr_tail: &Mutex<StderrTail>) -> SessionEvent {
     SessionEvent::Closed {
         reason: exit_reason(child, stderr_tail),
@@ -1691,6 +1691,7 @@ fn spawn_error(program: &str, e: io::Error) -> ClaudeSpawnError {
 }
 
 fn check_version(program: &str) -> Result<(), ClaudeSpawnError> {
+    ferrite_core::disk::pump::waits();
     let output = Command::new(program)
         .arg("--version")
         .no_console_window()
@@ -1812,6 +1813,30 @@ pub mod title {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::providers::line_probe;
+
+    #[test]
+    fn a_prompt_with_a_picture_is_sent_without_waiting_for_the_disk() {
+        let dir = std::env::temp_dir().join(format!("ferrite-claude-prompt-files-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let picture = dir.join("a.png");
+        std::fs::write(&picture, b"a picture").unwrap();
+        let (process, pipes, echo) = line_probe::echoing_cli();
+        let (mut session, ..) =
+            ClaudeSession::open(process, pipes, Vec::new(), Carried::default(), ClaudeConfig::default(), None).unwrap();
+        let text = ferrite_core::prompt_files::compose("look", &[picture]);
+        {
+            let _pump = ferrite_core::disk::pump::serving();
+            session.send_as("one", &text).unwrap();
+            session.send_as("two", "and this").unwrap();
+            session.interrupt().unwrap();
+        }
+        drop(session);
+        let said = line_probe::told(echo);
+        assert_eq!((&said[0]["uuid"], &said[0]["message"]["content"][0]["type"]), (&"one".into(), &"image".into()));
+        assert_eq!(said[1]["uuid"], "two");
+        assert_eq!(said[2]["request"]["subtype"], "interrupt");
+    }
 
     /// A held account's CLI gets its token, and loses whatever would have
     /// outranked it; nothing it prints shows the token.

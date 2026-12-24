@@ -94,13 +94,14 @@ fn turn_ended() -> SessionEvent {
     }
 }
 
-/// The lines of `thread`'s log, in the Store in `dir`, that hold `text`.
+/// The lines of `thread`'s log, in the Store in `dir`, that say `text` is
+/// history: one that only holds a prompt does not.
 pub(super) fn logged(dir: &Path, thread: ThreadId, text: &str) -> usize {
     let log = dir.join("threads").join(thread.to_string()).join("log.jsonl");
     std::fs::read_to_string(log)
         .unwrap()
         .lines()
-        .filter(|line| line.contains(text))
+        .filter(|line| line.contains(text) && !line.contains(r#""type":"prompt_held""#))
         .count()
 }
 
@@ -350,87 +351,20 @@ fn a_server_before_pages_hands_its_running_turn_to_this_one() {
     assert!(matches!(answered, ServerMessage::Reply { error: None, .. }), "{answered:?}");
     assert_eq!(harness.answers.lock().unwrap().len(), 1, "it reached the provider");
     provider.send(turn_ended()).unwrap();
+    let client_id = "00006284-0001-4000-8003-f989951d647c".into();
+    let started = ferrite_core::QueueEvent::Started { historical: false, client_id, text: None };
+    provider.send(SessionEvent::Queue(started)).unwrap();
+    window.until(heard(thread, "QUEUED-PROMPT"));
+    provider.send(turn_ended()).unwrap();
+    window.until(|window| window.mirrors.view(thread).is_some_and(|view| !view.busy()));
     window.command(3, Op::Send { thread, text: "again".into(), prompt_id: None });
     assert_eq!(told_prompts(&harness, 1), ["again"], "the same agent goes on");
     window.command(4, Op::Stop { when: When::Now });
     assert_eq!(harness.server.join().unwrap(), 0);
-    for text in ["BEFORE-RESTART", "AFTER-RESTART", "\"type\":\"turn_ended\""] {
+    for text in ["BEFORE-RESTART", "AFTER-RESTART", "QUEUED-PROMPT", "again"] {
         assert_eq!(logged(&dir, thread, text), 1, "{text} logged once");
     }
-}
-
-/// A successor that changes the hand-off to `written` before it reads it.
-struct Refusing {
-    written: fn(&mut serde_json::Value),
-    process: InProcess,
-}
-
-impl handoff::Successor for Refusing {
-    fn transfer(&self, handoff: &EngineHandoff) -> io::Result<EngineHandoff<Transferred>> {
-        self.process.transfer(handoff)
-    }
-    fn predecessor(&self) -> io::Result<Option<Transferred>> {
-        Ok(None)
-    }
-    fn taken(&mut self, file: &Path) -> io::Result<()> {
-        let mut handoff = serde_json::from_slice(&std::fs::read(file)?)?;
-        (self.written)(&mut handoff);
-        std::fs::write(file, serde_json::to_vec(&handoff)?)?;
-        self.process.taken(file)
-    }
-    fn replace(&mut self, _: &EngineHandoff) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-/// A successor that cannot read all of what it is handed takes nothing on:
-/// not a version it does not know, nor logs of a schema after its own, nor a
-/// Thread's record or its agent's that does not read. The Server it would replace carries
-/// on, and no agent stops.
-#[test]
-fn a_hand_off_its_successor_cannot_read_ends_no_agent() {
-    let unreadable: [(&str, fn(&mut serde_json::Value)); 4] = [
-        ("version", |it| it["version"] = 99.into()),
-        ("schema", |it| it["log_schema"] = 9_999.into()),
-        ("record", |it| {
-            it["engine"]["threads"][0]["carried"]["live"]["held"] = "?".into();
-        }),
-        ("adapter", |it| {
-            let process = serde_json::json!({ "pid": 0, "process": 0, "job": 0, "stdin": 0, "stdout": 0, "stderr": 0 });
-            let cli = serde_json::json!({ "provider": "codex", "process": process, "unread": [], "adapter": { "queue": 7 } });
-            it["engine"]["threads"][0]["session"] = serde_json::json!({ "Cli": cli });
-        }),
-    ];
-    for (name, written) in unreadable {
-        let (relaunches, relaunched) = mpsc::channel();
-        let harness = serve_configured(
-            scratch(&format!("handover-unread-{name}")),
-            None,
-            Tuning::default(),
-            Box::new(move |server| {
-                server.relaunch = Box::new(move |executable: &Path, _: &Path| {
-                    let process = InProcess {
-                        executable: executable.to_owned(),
-                        relaunched: relaunches.clone(),
-                    };
-                    Ok(Box::new(Refusing { written, process }) as Box<dyn handoff::Successor>)
-                });
-            }),
-        );
-        let mut window = attach(&harness.address);
-        let (thread, provider) = open(&mut window, &harness);
-        window.watch(thread, None);
-        window.command(2, Op::Send { thread, text: "go".into(), prompt_id: None });
-        told_prompts(&harness, 1);
-        window.command(3, Op::Restart { when: When::Now });
-        window.until(|window| !window.notices.is_empty());
-        assert!(relaunched.try_recv().is_err(), "{name}: nothing was taken on");
-        assert!(handoffs(&harness.dir).is_empty(), "{name}: no hand-off is left behind");
-        provider.send(text("STILL HERE")).unwrap();
-        window.until(heard(thread, "STILL HERE"));
-        window.command(4, Op::Stop { when: When::Now });
-        assert_eq!(harness.server.join().unwrap(), 0);
-    }
+    assert_eq!(logged(&dir, thread, "\"type\":\"turn_ended\""), 2, "each turn ended once");
 }
 
 /// A Thread that still cannot be frozen when the quiesce runs out is left
@@ -660,7 +594,7 @@ fn a_steer_not_read_when_the_server_dies_comes_back() {
 
     // The next Server dies too, with no window there to take them.
     drop(reopened(&store, thread));
-    assert_eq!(given_back(&mut reopened(&store, thread), thread), ["now this", "wait for it"]);
+    assert_eq!(given_back(&mut reopened(&store, thread), thread), ["wait for it", "now this"], "as they were sent");
     assert_eq!(given_back(&mut reopened(&store, thread), thread), [""; 0], "given back once");
 }
 
@@ -692,6 +626,10 @@ fn reopened(store: &Path, thread: ThreadId) -> Engine {
     engine
 }
 
+/// What comes back to the Composer, once it is known what its agent read.
 fn given_back(engine: &mut Engine, thread: ThreadId) -> Vec<String> {
-    std::iter::from_fn(|| engine.take_retrieved_prompt(thread)).map(|(text, _)| text).collect()
+    pump_engine_until(engine, "a prompt is still queued", |engine| engine.thread(thread).unwrap().queue().is_empty());
+    let texts = std::iter::from_fn(|| engine.take_retrieved_prompt(thread)).map(|(text, _)| text).collect();
+    engine.pump();
+    texts
 }

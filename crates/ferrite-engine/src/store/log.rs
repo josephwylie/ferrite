@@ -10,14 +10,14 @@
 use super::documents::Document;
 use super::lanes::{caught, BEHIND};
 use super::receipt::{wait_all, Receipt, Settles};
-use super::waiting::{Entry, Line, Next, Unwritten, Waiting};
+use super::waiting::{Entry, Line, Next, Settled, Unwritten, Waiting};
 use super::worker::lock;
 use super::{Shared, Store, SyncLevel, Tail, OPEN_MARKER, OPEN_STATE_MARKER};
 use ferrite_core::activity::{ActivityInput, ActivityUpdate};
 use ferrite_core::disk::pump;
 use ferrite_core::thread_log::heard::{self, Heard};
 use ferrite_core::thread_log::page::Place;
-use ferrite_core::thread_log::{handover_notice, Facts, LogRecord, Record, Summary};
+use ferrite_core::thread_log::{handover_notice, Facts, Handed, LogRecord, Record, Summary};
 use ferrite_core::transcript::Input;
 use ferrite_core::SessionEvent;
 use std::fs::{File, OpenOptions};
@@ -119,6 +119,8 @@ pub(super) struct Disk {
     /// full sync.
     released: bool,
     finishing: Vec<Settles>,
+    /// Who waits for a sync to cover the log this far.
+    saving: Vec<(u64, Settles)>,
     /// The open marker a park removes, and the store's open-state marker.
     unmark: Option<(PathBuf, PathBuf)>,
     #[cfg(any(test, feature = "test-support"))]
@@ -136,7 +138,7 @@ impl ThreadWriter {
     /// held.
     pub fn next_line(&mut self) -> NextLine<'_> {
         let pending = lock(&self.log.pending);
-        NextLine { log: &self.log, pending }
+        NextLine { log: &self.log, pending, sent: None }
     }
 
     /// Where the next line will stand, and so where the log ends now.
@@ -171,6 +173,53 @@ impl ThreadWriter {
         self.record_input(&Input::Prompt(text.into()))
     }
 
+    /// Hold a prompt the operator sent, in place of the held ones `replaces`
+    /// names, for `to` if it goes there at once. The receipt is settled once
+    /// a power cut cannot lose it: no agent is handed it, and no window told
+    /// it is taken, before that.
+    pub fn hold_prompt(
+        &mut self,
+        id: &str,
+        text: &str,
+        replaces: Vec<String>,
+        to: Option<Handed>,
+    ) -> io::Result<Receipt> {
+        self.log.commit(
+            Record::PromptHeld {
+                id: id.into(),
+                text: text.into(),
+                replaces,
+                to,
+            },
+            Settled::Synced,
+        )
+    }
+
+    /// Say that the prompt held under `id` goes to `to`: it is handed over
+    /// once the receipt is settled, so no crash finds an agent with a prompt
+    /// its log calls unread by any.
+    pub fn hand_prompt(&mut self, id: &str, to: Handed) -> io::Result<Receipt> {
+        self.log.commit(Record::PromptHanded { id: id.into(), to }, Settled::Synced)
+    }
+
+    /// Accept that an agent has the prompt held under `id`: it is history,
+    /// and held no longer.
+    #[cfg(test)]
+    pub fn record_sent(&mut self, id: &str, text: &str) -> Option<Place> {
+        self.log.accept(Record::Prompt {
+            text: text.into(),
+            id: Some(id.into()),
+        })
+    }
+
+    /// Accept that the held prompts `ids` go to no agent, and that `from` may
+    /// have them queued all the same. Nobody waits for it: lost, they come
+    /// back to the Composer once more, and it is ahead of whatever the
+    /// operator sends next.
+    pub fn let_go_prompts(&mut self, ids: Vec<String>, from: Option<Handed>) {
+        self.log.accept(Record::PromptsLetGo { ids, from });
+    }
+
     /// Accept when the prompt just recorded was sent (`7:31 pm`), and the id
     /// it was sent under when its provider took one.
     pub fn record_prompt_observation(
@@ -194,7 +243,7 @@ impl ThreadWriter {
     }
 
     pub fn record_resume_at(&mut self, point: &super::ResumePoint) -> io::Result<Receipt> {
-        self.log.commit(point.record())
+        self.log.commit(point.record(), Settled::Written)
     }
 
     /// Record a provider switch after the first prompt the old way: a
@@ -376,9 +425,17 @@ impl ThreadWriter {
 pub struct NextLine<'a> {
     log: &'a Arc<Log>,
     pending: MutexGuard<'a, Pending>,
+    /// The held prompt that the prompt it logs is.
+    sent: Option<&'a str>,
 }
 
-impl NextLine<'_> {
+impl<'a> NextLine<'a> {
+    /// What it logs is that an agent has the prompt held under `id`: it is
+    /// history, and held no longer.
+    pub fn sends(self, id: &'a str) -> Self {
+        Self { sent: Some(id), ..self }
+    }
+
     pub fn place(&self) -> Place {
         self.pending.end()
     }
@@ -388,8 +445,12 @@ impl NextLine<'_> {
     pub fn log(mut self, input: ActivityInput, applied: &ActivityUpdate) -> Heard {
         let (mut place, mut due) = (None, false);
         for line in heard::lines(&input, applied) {
+            let mut record = line.into();
+            if let Record::Prompt { id, .. } = &mut record {
+                *id = self.sent.map(str::to_owned);
+            }
             place = Some(self.pending.end());
-            due |= self.pending.accept(line.into());
+            due |= self.pending.accept(record);
         }
         drop(self.pending);
         if due {
@@ -488,6 +549,7 @@ impl Log {
     }
 
     fn place(&self, disk: &mut Option<Disk>, store: &Store, file: File, tail: Tail) -> io::Result<()> {
+        pump::waits();
         let synced_through = Arc::new(OpenOptions::new().write(true).open(&self.path)?);
         {
             let mut pending = lock(&self.pending);
@@ -519,6 +581,7 @@ impl Log {
             full_synced: tail.len,
             released: false,
             finishing: Vec::new(),
+            saving: Vec::new(),
             unmark: None,
             #[cfg(any(test, feature = "test-support"))]
             shared: self.shared.clone(),
@@ -663,12 +726,12 @@ impl Log {
         for (_, told) in unread {
             told.settle(Err(why.into()));
         }
-        let finishing = disk.take().map(|disk| disk.finishing).unwrap_or_default();
+        let waiting_for_it = disk.take().map(Disk::into_waiting).unwrap_or_default();
         drop(disk);
         for entry in waiting {
             entry.refuse(why);
         }
-        for told in finishing {
+        for told in waiting_for_it {
             told.settle(Err(why.into()));
         }
     }
@@ -687,7 +750,7 @@ impl Log {
         place
     }
 
-    fn commit(self: &Arc<Self>, record: Record) -> io::Result<Receipt> {
+    fn commit(self: &Arc<Self>, record: Record, settled: Settled) -> io::Result<Receipt> {
         self.shared.writable()?;
         lock(&self.pending).takes_commit()?;
         let (told, receipt) = Settles::pending();
@@ -695,6 +758,7 @@ impl Log {
             line: Line::refusable(record),
             after: Vec::new(),
             told,
+            settled,
         });
         Ok(receipt)
     }
@@ -735,7 +799,13 @@ impl Log {
     /// it. A write the disk refuses keeps the records for the next try and
     /// refuses every commit behind them.
     pub(super) fn write(&self) -> io::Result<()> {
-        self.write_to(self.disk().as_mut())
+        let written = self.write_to(self.disk().as_mut());
+        if written.is_ok() {
+            // Once the log is let go of: the worker passes over one that is
+            // held, and would sync this only on its next sweep.
+            self.shared.worker().poke();
+        }
+        written
     }
 
     fn write_to(&self, disk: Option<&mut Disk>) -> io::Result<()> {
@@ -746,9 +816,6 @@ impl Log {
         // No commit may land later than whoever asked for it was told it did
         // not.
         let written = caught(|| self.write_entries(disk)).inspect_err(|error| self.refuse_commits(error));
-        if written.is_ok() {
-            self.shared.worker().poke();
-        }
         let mut pending = lock(&self.pending);
         heard(&mut pending.unwritable, &written);
         written
@@ -801,18 +868,23 @@ impl Log {
         let told = {
             let mut pending = lock(&self.pending);
             match &saved {
-                Ok(()) => pending.waiting.committed().map(|(line, told)| {
+                Ok(()) => pending.waiting.committed().and_then(|(line, told, settled)| {
                     disk.took(&line);
-                    told
+                    if settled == Settled::Synced {
+                        disk.saving.push((disk.len, told));
+                        return None;
+                    }
+                    Some(told)
                 }),
                 Err(_) => pending.waiting.refuse_first(),
             }
         };
+        let Some(told) = told else {
+            return;
+        };
         #[cfg(any(test, feature = "test-support"))]
         ferrite_core::disk::slow::step();
-        if let Some(told) = told {
-            told.settle(saved);
-        }
+        told.settle(saved);
     }
 
     /// Append a mark that vouches for all there is, which is synced. Not
@@ -934,15 +1006,15 @@ impl Log {
             }
         };
         self.shared.sync_in_worker(&file, level)?;
-        let ended = {
+        let settled = {
             let mut slot = self.disk();
             let Some(disk) = slot.as_mut() else {
                 return Ok(false);
             };
             disk.synced(len, level);
-            disk.ended()
+            disk.settled()
         };
-        for told in ended {
+        for told in settled {
             #[cfg(any(test, feature = "test-support"))]
             ferrite_core::disk::slow::step();
             told.settle(Ok(()));
@@ -964,6 +1036,7 @@ impl Log {
     /// Parked: the operator's choice is durable first, and the next launch
     /// reopens nothing it should not.
     fn unmark(&self) -> io::Result<()> {
+        pump::waits();
         let unmark = self.disk().as_ref().and_then(|disk| disk.unmark.clone());
         let Some((marker, state_marker)) = unmark else {
             return Ok(());
@@ -1112,7 +1185,7 @@ impl Pending {
             .read()
             .expect("the caller read them")
             .change(facts, |after| {
-                waiting.push(Entry::Commit { line, after, told });
+                waiting.push(Entry::Commit { line, after, told, settled: Settled::Written });
                 Ok(receipt)
             })
             .expect("it is only handed over");
@@ -1191,6 +1264,27 @@ pub(super) fn write_on(file: &mut impl Write, lines: &[u8], landed: &mut usize) 
     Ok(())
 }
 
+/// A file that takes half of the first write, and nothing after it.
+#[cfg(any(test, feature = "test-support"))]
+struct Torn<'a> {
+    file: &'a mut File,
+    wrote: bool,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Write for Torn<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if std::mem::replace(&mut self.wrote, true) {
+            return Err(io::Error::other("injected failure half-way through a write"));
+        }
+        self.file.write(&bytes[..bytes.len().div_ceil(2)])
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 impl Disk {
     fn note_subagents(&mut self, count: usize) {
         if let Some(summary) = self.summary.as_mut() {
@@ -1228,6 +1322,10 @@ impl Disk {
         self.keeping_modified(quiet, |log| {
             #[cfg(any(test, feature = "test-support"))]
             let _writing = ferrite_core::disk::slow::log(&log.file);
+            #[cfg(any(test, feature = "test-support"))]
+            if log.shared.faults.tear_flush.load(Ordering::Relaxed) {
+                return write_on(&mut Torn { file: &mut log.file, wrote: false }, lines, &mut log.landed);
+            }
             write_on(&mut log.file, lines, &mut log.landed)
         })?;
         self.len += lines.len() as u64;
@@ -1271,7 +1369,7 @@ impl Disk {
         self.synced == self.len && (self.mark_due() || self.ending() && !self.marked())
     }
 
-    fn next_sync(&self) -> Option<(Arc<File>, u64, SyncLevel)> {
+    pub(super) fn next_sync(&self) -> Option<(Arc<File>, u64, SyncLevel)> {
         // An ended log has one full sync, after its mark: barrier first.
         let full_due = self.full_synced < self.len
             && (self.ending() && self.marked()
@@ -1303,13 +1401,20 @@ impl Disk {
         }
     }
 
-    /// Whoever waits for the log to be ended, once it is.
-    fn ended(&mut self) -> Vec<Settles> {
+    /// Whoever waits for what is synced now, and for the log to be ended
+    /// once it is.
+    fn settled(&mut self) -> Vec<Settles> {
+        let covered = self.saving.partition_point(|(end, _)| *end <= self.synced);
+        let mut settled: Vec<Settles> = self.saving.drain(..covered).map(|(_, told)| told).collect();
         if self.finished() {
-            std::mem::take(&mut self.finishing)
-        } else {
-            Vec::new()
+            settled.append(&mut self.finishing);
         }
+        settled
+    }
+
+    fn into_waiting(self) -> Vec<Settles> {
+        let covered = self.saving.into_iter().map(|(_, told)| told);
+        covered.chain(self.finishing).collect()
     }
 
     fn finished(&self) -> bool {
@@ -1371,6 +1476,7 @@ impl Disk {
 
     /// Write `bytes` at the end of the log now, or not at all.
     fn append_now(&mut self, bytes: &[u8]) -> io::Result<()> {
+        pump::waits();
         self.usable()?;
         let before = self.len;
         #[cfg(any(test, feature = "test-support"))]
@@ -1420,6 +1526,7 @@ impl Disk {
     /// `lines`, which it cannot write, kept beside the log for the next revive
     /// to report (`Store::quit`): whether they are.
     fn keep_pending(&mut self, lines: &[u8]) -> bool {
+        pump::waits();
         if lines.is_empty() {
             return true;
         }

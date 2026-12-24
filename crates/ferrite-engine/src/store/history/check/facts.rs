@@ -80,6 +80,8 @@ impl LogPages {
             format!("{:?}", owed.map(owes)),
             format!("{:?}", snapshot.prompt_texts()),
             format!("{:?}", snapshot.prompted()),
+            format!("{:?}", snapshot.held_prompts()),
+            format!("{:?}", snapshot.prompt_ids()),
         ];
         let paged = [
             format!("{:?}", read.resume.as_deref()),
@@ -87,6 +89,8 @@ impl LogPages {
             format!("{:?}", read.owed.map(owes)),
             format!("{:?}", read.prompts),
             format!("{:?}", read.prompted),
+            format!("{:?}", read.held),
+            format!("{:?}", read.sent),
         ];
         let names = [
             "the conversation to resume",
@@ -94,6 +98,8 @@ impl LogPages {
             "the switch it owes",
             "the prompts to recall",
             "whether it was prompted",
+            "the prompts it holds",
+            "the ids it was prompted by",
         ];
         for ((what, all), paged) in names.into_iter().zip(all).zip(paged) {
             if all != paged {

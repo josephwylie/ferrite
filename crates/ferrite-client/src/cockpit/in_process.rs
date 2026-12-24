@@ -24,8 +24,8 @@ use ferrite_core::local_server::LocalServer;
 use ferrite_core::machine::Bridge;
 use ferrite_core::machine_load::MachineLoad;
 use ferrite_core::protocol::{
-    CliAction, ClientMessage, Command, Done, ErrorCode, GitHubAsk, Op, ReviewPullRequest, ReviewPullRequests,
-    ServerMessage, WireError, WirePrFilter,
+    CliAction, ClientMessage, Command, Done, GitHubAsk, Op, ReviewPullRequest, ReviewPullRequests,
+    ServerMessage, WirePrFilter,
 };
 use ferrite_core::provider::Provider;
 use ferrite_core::pull_request::PrWrite;
@@ -105,6 +105,7 @@ impl InProcess {
     fn await_changes(&mut self) {
         while self.engine.saves_a_change() || self.engine.reads_a_log() {
             std::thread::sleep(std::time::Duration::from_millis(1));
+            self.engine.settle_saves();
             self.engine.pump();
         }
     }
@@ -245,8 +246,7 @@ impl Link for InProcess {
     }
 
     fn execute(&mut self, op: Op) -> Executed {
-        let refusal = |message| WireError { code: ErrorCode::Failed, message };
-        let executed = self.engine.saved(refusal, |engine| engine.execute(&commanded(op)));
+        let executed = self.engine.execute_saved(&commanded(op));
         self.await_changes();
         replied(executed)
     }
@@ -300,11 +300,16 @@ impl Link for InProcess {
     }
 
     fn bootstrap(&mut self, draft: DraftId, _: &str, op: Op) -> io::Result<Option<ThreadId>> {
-        let started = self
-            .engine
-            .bootstrap_command(draft, &commanded(op))
-            .map(|thread| thread.map(|thread| Done::Thread { thread }));
-        started_now(replied(started))
+        let started = self.engine.bootstrap_command(draft, &commanded(op));
+        if let Ok(thread) = &started {
+            self.engine.await_first_prompt(*thread);
+        }
+        if let Err(error) = replied(started.map(|_| None)) {
+            return Err(error.into());
+        }
+        // Ready at once, it is answered now, not told of at the next poll.
+        let settled = self.engine.take_bootstrap_result(draft);
+        settled.map(|settled| Ok(settled.result?.thread)).transpose()
     }
 
     fn draft_starting(&self, draft: DraftId) -> bool {
@@ -787,14 +792,6 @@ impl HeldWrite {
     /// Done, or refused in the forge's words.
     pub fn answer(self, done: Result<(), &str>) {
         let _ = self.answer.send(done.map_err(|why| io::Error::other(why.to_string())));
-    }
-}
-
-/// A first send's reply: the Thread it became, or `None` while it starts.
-fn started_now(executed: Executed) -> io::Result<Option<ThreadId>> {
-    match executed.map_err(io::Error::from)? {
-        Some(Done::Thread { thread }) => Ok(Some(thread)),
-        _ => Ok(None),
     }
 }
 

@@ -663,6 +663,7 @@ fn lost(error: io::Error) -> ApiError {
 /// Install the skill where Claude Code and Codex look for the operator's
 /// own skills.
 fn install_skill() -> i32 {
+    ferrite_core::disk::pump::waits();
     let Some(home) = std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from)

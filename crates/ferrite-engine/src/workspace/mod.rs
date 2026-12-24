@@ -13,6 +13,7 @@
 //! until `git worktree prune` (which `ensure_worktree` runs before creating,
 //! so Ferrite's own paths self-heal). Documented, not built for.
 
+use ferrite_core::disk;
 use ferrite_core::folder::{expand_home, DirEntry, Listing};
 use ferrite_core::git_read::{git, GitError};
 use ferrite_core::pull_request::{parse_pr_json, PullRequest};
@@ -23,7 +24,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 pub mod follow;
+mod looked;
 pub mod registry;
+
+pub use looked::Looked;
 
 #[cfg(test)]
 mod draft_tests;
@@ -65,6 +69,7 @@ pub fn nested_repositories(root: &Path) -> Vec<PathBuf> {
 }
 
 fn scan(dir: &Path, depth: usize, found: &mut Vec<PathBuf>) {
+    ferrite_core::disk::pump::waits();
     let git = dir.join(".git");
     if depth > 0 && (git.is_dir() || git.is_file()) {
         found.push(dir.to_path_buf());
@@ -93,6 +98,7 @@ fn scan(dir: &Path, depth: usize, found: &mut Vec<PathBuf>) {
 /// the machine's folders through its Server (ADR 0026). A name that is not
 /// UTF-8 is left out: it could not be typed back.
 pub fn list_dir(path: &Path) -> io::Result<Listing> {
+    ferrite_core::disk::pump::waits();
     let path = expand_home(path);
     let mut entries: Vec<DirEntry> = fs::read_dir(&path)?
         .flatten()
@@ -117,6 +123,7 @@ pub const WORKTREES: &str = ".worktrees";
 /// tracks. A worktree outside the repo needs nothing. The repo may be
 /// spelled through a symlink its registered root was resolved from.
 fn exclude_inside(repo: &Path, path: &Path) -> Result<(), GitError> {
+    ferrite_core::disk::pump::waits();
     let inside = path.strip_prefix(repo).ok().map(Path::to_path_buf).or_else(|| {
         let canonical = dunce::canonicalize(repo).ok()?;
         path.strip_prefix(&canonical).ok().map(Path::to_path_buf)
@@ -152,6 +159,7 @@ fn exclude_inside(repo: &Path, path: &Path) -> Result<(), GitError> {
 /// Make sure the worktree at `path` exists, on its own branch named
 /// `branch` — creating either or both on demand.
 pub fn ensure_worktree(repo: &Path, path: &Path, branch: &str) -> Result<(), GitError> {
+    ferrite_core::disk::pump::waits();
     if path.join(".git").exists() {
         return Ok(());
     }
@@ -205,6 +213,7 @@ pub fn add_worktree(
 /// `commondir` it shares with the main checkout. `None` outside git. A
 /// submodule's `.git` file has no `commondir`: it is a checkout of its own.
 pub fn checkout_of(root: &Path) -> Option<Checkout> {
+    ferrite_core::disk::asks();
     let dot_git = root.join(".git");
     if dot_git.is_dir() {
         return Some(Checkout {
@@ -220,7 +229,7 @@ pub fn checkout_of(root: &Path) -> Option<Checkout> {
             linked: false,
         });
     };
-    let common = dunce::canonicalize(admin.join(common.trim())).ok()?;
+    let common = disk::canonicalize(&admin.join(common.trim())).ok()?;
     Some(Checkout {
         repo: common.parent()?.to_path_buf(),
         linked: true,
@@ -232,7 +241,7 @@ pub fn checkout_of(root: &Path) -> Option<Checkout> {
 pub fn same_dir(a: &Path, b: &Path) -> bool {
     a == b
         || matches!(
-            (dunce::canonicalize(a), dunce::canonicalize(b)),
+            (disk::canonicalize(a), disk::canonicalize(b)),
             (Ok(a), Ok(b)) if a == b
         )
 }
@@ -291,6 +300,7 @@ fn no_pr(said: &str) -> bool {
 /// Run one `gh` command in `cwd` as the PR reads do, answering all it
 /// said: what a Factory's GitHub start reads through as well.
 pub(crate) fn gh_output(cwd: &Path, args: &[&str]) -> io::Result<std::process::Output> {
+    ferrite_core::disk::pump::waits();
     Command::new("gh")
         .args(args)
         .current_dir(cwd)
@@ -302,6 +312,7 @@ pub(crate) fn gh_output(cwd: &Path, args: &[&str]) -> io::Result<std::process::O
 /// Whether the tree at `cwd` is clean exactly as `git status` defines it:
 /// nothing modified, nothing untracked — an empty porcelain listing.
 pub fn is_clean(cwd: &Path) -> Result<bool, GitError> {
+    ferrite_core::disk::pump::waits();
     Ok(git(cwd, &["status", "--porcelain"])?.trim().is_empty())
 }
 
@@ -310,6 +321,7 @@ pub fn is_clean(cwd: &Path) -> Result<bool, GitError> {
 /// worktree's branch survives removal — a clean tree can still hold
 /// unmerged commits, and the branch is what keeps them reachable.
 pub fn remove_worktree(repo: &Path, path: &Path) -> Result<(), GitError> {
+    ferrite_core::disk::pump::waits();
     git(repo, &["worktree", "remove", path_str(path)?])?;
     Ok(())
 }

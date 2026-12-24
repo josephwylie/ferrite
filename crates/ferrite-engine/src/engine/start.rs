@@ -3,8 +3,8 @@
 use super::*;
 
 /// What a Thread starts from, before anything runs in it: its log and what
-/// reads it, its Activity at a new generation, and the queue and
-/// announcements its directory keeps. Unlike a Thread it holds no Session,
+/// reads it, its Activity at a new generation, the queue the log holds and
+/// the announcements its directory keeps. Unlike a Thread it holds no Session,
 /// so a reopening makes it on any thread (`Reopen::read`).
 pub(super) struct Start {
     pub(super) generation: u64,
@@ -18,19 +18,13 @@ pub(super) struct Start {
 impl Start {
     /// A new Thread's, whose log says nothing yet and whose directory keeps
     /// nothing.
-    pub(super) fn new(
-        boot: Instant,
-        store: &Store,
-        thread: ThreadId,
-        writer: ThreadWriter,
-        making: Receipt,
-    ) -> Self {
+    pub(super) fn new(boot: Instant, store: &Store, thread: ThreadId, writer: ThreadWriter) -> Self {
         let mut start = Self {
             generation: next_generation(),
             activity: Journaled::new(Reader::starting(writer.end()), boot),
             desk: Desk::new(store.log_pages(thread, &writer)),
             writer,
-            native_queue: queue::Queue::new(queue_path(store, thread), making),
+            native_queue: queue::Queue::default(),
             announced: announced::Announced::new(store, thread),
         };
         start.take(ActivityInput::connect(start.generation));
@@ -53,8 +47,4 @@ impl Start {
             });
         }
     }
-}
-
-pub(super) fn queue_path(store: &Store, thread: ThreadId) -> PathBuf {
-    store.dir().join(thread.to_string()).join("queue.json")
 }

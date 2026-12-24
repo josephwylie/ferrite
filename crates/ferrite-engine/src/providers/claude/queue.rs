@@ -104,22 +104,51 @@ impl Queue {
 /// Which of the prompts handed over under `ids` session `session`'s file
 /// under `root` says the agent read: each is there as a turn's prompt, or as
 /// one folded into a running turn (`queued_command`), only once it was.
-/// Reads the whole file.
-pub(super) fn read_in(root: &Path, session: &str, ids: &[String]) -> io::Result<HashSet<String>> {
-    let file = io::BufReader::new(std::fs::File::open(super::rewind::session_file(root, session)?)?);
-    let mut read = HashSet::new();
-    for line in file.lines() {
-        let line = line?;
-        for id in ids.iter().filter(|id| line.contains(id.as_str())) {
-            let Ok(entry) = serde_json::from_str::<Value>(&line) else {
-                continue;
-            };
-            if entry["uuid"] == **id || entry["attachment"]["source_uuid"] == **id {
-                read.insert(id.clone());
-            }
-        }
+/// Reads the whole file, past what of it cannot be read.
+pub(super) fn read_in(root: &Path, session: &str, ids: &[String]) -> io::Result<FileRead> {
+    ferrite_core::disk::pump::waits();
+    #[cfg(any(test, feature = "test-support"))]
+    ferrite_core::disk::slow::read();
+    let mut file = io::BufReader::new(std::fs::File::open(super::rewind::session_file(root, session)?)?);
+    let mut found = FileRead::default();
+    let mut line = Vec::new();
+    while file.read_until(b'\n', &mut line)? > 0 {
+        let entry = line.trim_ascii();
+        // Only what names a prompt is parsed: the file is large, and what a
+        // power cut leaves of a line is seldom an object still.
+        let whole = entry.is_empty() || entry.starts_with(b"{") && entry.ends_with(b"}");
+        found.damaged |= match std::str::from_utf8(entry) {
+            Ok(entry) if whole => !found.name(entry, ids),
+            _ => true,
+        };
+        line.clear();
     }
-    Ok(read)
+    Ok(found)
+}
+
+/// What a session file says its agent read (`read_in`).
+#[derive(Debug, Default)]
+pub(in crate::providers) struct FileRead {
+    pub read: HashSet<String>,
+    /// Part of the file cannot be read, and may have named others.
+    pub damaged: bool,
+}
+
+impl FileRead {
+    /// Take in one `entry`: false where it names one of `ids` and cannot be
+    /// read.
+    fn name(&mut self, entry: &str, ids: &[String]) -> bool {
+        let named: Vec<&String> = ids.iter().filter(|id| entry.contains(id.as_str())).collect();
+        if named.is_empty() {
+            return true;
+        }
+        let Ok(entry) = serde_json::from_str::<Value>(entry) else {
+            return false;
+        };
+        let is = |id: &&&String| entry["uuid"] == ***id || entry["attachment"]["source_uuid"] == ***id;
+        self.read.extend(named.iter().filter(is).map(|id| id.to_string()));
+        true
+    }
 }
 
 #[cfg(test)]
@@ -143,8 +172,20 @@ mod tests {
         std::fs::write(project.join("sess.jsonl"), lines.join("\n")).unwrap();
         let ids = ["folded", "turned", "unread"].map(String::from);
         let read = read_in(&root, "sess", &ids).unwrap();
-        assert_eq!(read, HashSet::from(["folded".into(), "turned".into()]));
+        assert_eq!(read.read, HashSet::from(["folded".into(), "turned".into()]));
+        assert!(!read.damaged);
         assert!(read_in(&root, "gone", &ids).is_err());
+
+        // A power cut leaves lines of no text and halves of others: what the
+        // rest says still stands, and that there is a rest is said.
+        let mut torn = b"\xff\xfe\x00garbage\n".to_vec();
+        torn.extend(lines.join("\n").bytes());
+        torn.extend(br#"
+{"type":"user","uuid":"unr"#);
+        std::fs::write(project.join("sess.jsonl"), torn).unwrap();
+        let read = read_in(&root, "sess", &ids).unwrap();
+        assert_eq!(read.read, HashSet::from(["folded".into(), "turned".into()]));
+        assert!(read.damaged);
         let _ = std::fs::remove_dir_all(root);
     }
 

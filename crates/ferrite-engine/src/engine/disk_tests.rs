@@ -43,7 +43,8 @@ pub(super) struct Talkers(pub(super) mpsc::Sender<mpsc::Sender<SessionEvent>>);
 impl Spawner for Talkers {
     fn spawn(&mut self, _: SpawnRequest) -> io::Result<Box<dyn Session>> {
         let (said, events) = mpsc::channel();
-        self.0.send(said).unwrap();
+        // A test that ends a Session may not want the next.
+        let _ = self.0.send(said);
         Ok(Box::new(Talker(events)))
     }
 }
@@ -135,6 +136,41 @@ fn a_thread_renamed_while_it_opens_keeps_its_name() {
     assert!(said.snooze.is_some());
 }
 
+/// What waits for a prompt's root waits until the pump has heard of it: an
+/// act in between, a Stop, would go ahead of the prompt.
+#[test]
+fn an_act_waits_behind_a_prompt_whose_root_was_just_looked_at() {
+    let dir = scratch("root");
+    let root = dir.join("root");
+    fs::create_dir(&root).unwrap();
+    let (mut engine, thread, _said) = talking(Store::open(dir.join("store")).unwrap());
+    engine.saved(|why| LoadError::Io(io::Error::other(why)), |engine| engine.set_session_project_root(thread, Some(root.clone()))).unwrap();
+
+    let turn = engine.ready_for_prompt(thread).expect("the disk is asked");
+    // Long enough for the disk to answer.
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(turn.poll().is_none() && engine.waits_for(thread).is_some(), "an act goes ahead of the prompt");
+    let heard = |engine: &mut Engine| {
+        engine.settle_saves();
+        engine.waits_for(thread).is_none()
+    };
+    until(|| heard(&mut engine), "the root was never heard of");
+    assert!(turn.poll().is_some());
+
+    // Sent again under its id it changes nothing, and leaves no old answer
+    // for the prompt after it.
+    let id = "0f8e2c1a-5b7d-4e3f-9a10-2c4b6d8e0f12";
+    let sent = |admission| !matches!(admission, Admission::Refused(_) | Admission::NotSent(_));
+    assert!(sent(engine.send_as(thread, "go".into(), Some(id))));
+    engine.ready_for_prompt(thread);
+    until(|| heard(&mut engine), "the root was never heard of");
+    engine.send_as(thread, "go".into(), Some(id));
+    fs::remove_dir(&root).unwrap();
+    engine.ready_for_prompt(thread);
+    until(|| heard(&mut engine), "the root was never heard of");
+    assert!(!sent(engine.send_as(thread, "again".into(), None)), "its root is gone");
+}
+
 /// A fork ends where the agent forked: what the turn says while the disk
 /// is slow to write the fork is the source's alone.
 #[test]
@@ -214,7 +250,7 @@ fn a_thread_that_is_open_is_not_taken_in_again() {
 fn what_is_said_after_a_rewind_outlives_it() {
     const PROMPT: &str = "3f2b8c1e-5d4a-4c6b-9e7f-0a1b2c3d4e5f";
     let (mut engine, thread, said) = talking(Store::open(scratch("rewind-said")).unwrap());
-    let _ = engine.send_as(thread, "go".into(), Some(PROMPT));
+    engine.saved(|_| (), |engine| Ok(engine.send_as(thread, "go".into(), Some(PROMPT)))).unwrap();
     let done = SessionEvent::TurnEnded { outcome: ferrite_core::TurnOutcome::Completed, cost_usd: None };
     said.send(done).unwrap();
     until(

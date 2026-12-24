@@ -84,6 +84,7 @@ impl Engine {
                 && current
                 && thread.session.is_none()
                 && thread.replacement.is_none()
+                && thread.unread.is_none()
                 && thread
                     .read_back_at
                     .is_none_or(|at| now.saturating_duration_since(at) >= HOLD_AT_LEAST)

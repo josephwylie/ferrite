@@ -47,6 +47,7 @@ fn name(path: &Path) -> u64 {
 
 impl Ledger {
     pub(super) fn open(path: &Path, since: i64) -> io::Result<Self> {
+        ferrite_core::disk::pump::waits();
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
@@ -101,6 +102,7 @@ impl Ledger {
 
     /// Write the ledger anew once half of it counts for nothing.
     pub(super) fn close(&mut self) -> io::Result<()> {
+        ferrite_core::disk::pump::waits();
         if self.dead * 2 <= self.lines {
             return Ok(());
         }

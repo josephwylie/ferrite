@@ -1,11 +1,14 @@
 //! What of a log says how its Thread goes on with its provider: which
-//! conversation the next Session resumes, where in it, and what of a provider
-//! switch the next prompt still owes.
+//! conversation the next Session resumes, where in it, what of a provider
+//! switch the next prompt still owes, and the prompts no agent is known to
+//! have read.
 
 use ferrite_core::provider::Provider;
 use ferrite_core::thread_log::activity::{Execution as PersistedExecution, PersistedActivity};
 use ferrite_core::thread_log::page::Place;
-use ferrite_core::thread_log::Record;
+use ferrite_core::thread_log::{HeldPrompts, Record};
+
+use super::history::Run;
 
 /// A log followed line by line, as far as it says how its Thread goes on.
 #[derive(Debug, Default)]
@@ -16,6 +19,10 @@ pub(super) struct Resumption {
     switched: Option<Switch>,
     /// Whether a prompt was ever sent: what locks the provider choice.
     pub prompted: bool,
+    /// The lines of the prompts it holds, whatever a rewind or a reset takes.
+    pub held: HeldPrompts<Run>,
+    /// The ids an agent was sent prompts under, whatever of them is left.
+    pub sent: Vec<String>,
 }
 
 /// The last provider switch of the conversation.
@@ -28,8 +35,9 @@ pub(super) struct Switch {
 }
 
 impl Resumption {
-    /// `record`, the line at `at`, comes next.
-    pub fn observe(&mut self, at: Place, record: &Record) {
+    /// `record`, at `line`, comes next.
+    pub fn observe(&mut self, line: Run, record: &Record) {
+        self.held.observe(record, line);
         match record {
             Record::Init { session_id, .. } => {
                 self.session = Some(session_id.clone());
@@ -62,7 +70,7 @@ impl Resumption {
                 self.point = None;
                 self.switched = Some(Switch {
                     from: *from,
-                    at,
+                    at: Place::at(line.at),
                     delivered: false,
                 });
             }
@@ -73,6 +81,7 @@ impl Resumption {
                     switched.delivered = true;
                 }
             }
+            Record::PromptObservation { prompt_id, .. } => self.sent.extend(prompt_id.clone()),
             _ => {}
         }
     }
@@ -255,7 +264,7 @@ impl Exchanges {
         match record {
             Record::ConversationReset { .. } => *self = Self::default(),
             // A wake is said to the agent as a prompt is, and answered.
-            Record::Prompt { text } | Record::Wake { text, .. } => {
+            Record::Prompt { text, .. } | Record::Wake { text, .. } => {
                 self.ids.prompt();
                 self.exchanges.push((text.clone(), AnswerText::default()))
             }

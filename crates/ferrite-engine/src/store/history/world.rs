@@ -6,6 +6,7 @@ use ferrite_core::activity::{
 use ferrite_core::checkout::WorkspaceBinding;
 use ferrite_core::progress::{Phase, ProgressEvent};
 use ferrite_core::provider::Provider;
+use ferrite_core::thread_log::Handed;
 use ferrite_core::transcript::{Compacted, Input};
 use ferrite_core::wake::{Outcome, Source, Wake};
 use crate::store::ResumePoint;
@@ -34,6 +35,8 @@ pub(crate) struct World {
     main: Speaker,
     agents: Vec<Speaker>,
     prompts: Vec<String>,
+    /// The prompts no agent has read, each with its id.
+    held: Vec<(String, String)>,
 }
 
 impl World {
@@ -49,6 +52,7 @@ impl World {
             main: Speaker::default(),
             agents: Vec::new(),
             prompts: Vec::new(),
+            held: Vec::new(),
         };
         world.event(SessionEvent::Init {
             session_id: "s-0".into(),
@@ -110,6 +114,13 @@ impl World {
             let at = format!("7:{:02} pm", self.rng.below(60));
             self.input(Input::ClockObservation { at });
         }
+        if !self.held.is_empty() && self.chance(60) {
+            let at = self.rng.below(self.held.len() as u64) as usize;
+            let (id, text) = self.held.remove(at);
+            self.writer.record_sent(&id, &text).unwrap();
+            self.observed(id);
+            return;
+        }
         let text = self.rng.text(40);
         if self.chance(15) {
             let wake = Wake {
@@ -124,10 +135,43 @@ impl World {
         }
         if self.chance(90) {
             let id = self.mint("prompt");
-            self.writer
-                .record_prompt_observation("7:31 pm", Some(&id))
-                .unwrap();
-            self.prompts.push(id);
+            self.observed(id);
+        }
+    }
+
+    fn observed(&mut self, id: String) {
+        self.writer
+            .record_prompt_observation("7:31 pm", Some(&id))
+            .unwrap();
+        self.prompts.push(id);
+    }
+
+    /// A prompt is accepted, or something becomes of one no agent has read.
+    fn queue(&mut self) {
+        let to = Handed {
+            provider: [Provider::Claude, Provider::Codex][self.rng.below(2) as usize],
+            session: self.chance(50).then(|| "s-0".into()),
+        };
+        let what = self.rng.below(6);
+        if self.held.is_empty() || what < 3 {
+            let (id, text) = (self.mint("held"), self.rng.text(20));
+            let last = self.held.len().saturating_sub(self.rng.below(3) as usize);
+            let replaced = if self.chance(20) { self.held.split_off(last) } else { Vec::new() };
+            let replaces = replaced.into_iter().map(|(id, _)| id).collect();
+            let to = self.chance(40).then_some(to);
+            self.writer.hold_prompt(&id, &text, replaces, to).unwrap();
+            self.held.push((id, text));
+            return;
+        }
+        let at = self.rng.below(self.held.len() as u64) as usize;
+        let id = self.held[at].0.clone();
+        match what {
+            3 => drop(self.writer.hand_prompt(&id, to).unwrap()),
+            4 => self.writer.let_go_prompts(vec![id], Some(to)),
+            _ => {
+                self.held.remove(at);
+                self.writer.let_go_prompts(vec![id], None);
+            }
         }
     }
 
@@ -228,6 +272,9 @@ impl World {
     }
 
     fn step(&mut self) {
+        if self.chance(10) {
+            self.queue();
+        }
         let agents = !self.agents.is_empty() && self.chance(40);
         self.step_of(agents);
     }
