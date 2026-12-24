@@ -33,7 +33,7 @@ use serde::{Deserialize, Serialize};
 
 use super::*;
 use crate::providers::handoff::{Held, ProcessHandoff, SessionHandoff, Transferred};
-use crate::store::{LogPages, Reopening, ResumePoint};
+use crate::store::{Reopening, ResumePoint};
 use ferrite_core::activity::{ActivityRuntime, Live};
 use ferrite_core::endpoint::GivenBack;
 use ferrite_core::thread_log::Went;
@@ -335,7 +335,7 @@ struct OpenedHandoff {
 /// ended when it froze.
 struct OpenedLog {
     writer: ThreadWriter,
-    pages: LogPages,
+    desk: Desk,
     reader: Reader,
     recalled: Recalled,
 }
@@ -377,7 +377,7 @@ impl OpenedLog {
             Some(runtime) => Reader::open(pages.opening(Some(Live::new(runtime, end)))?),
             None => Reader::starting(end),
         };
-        Ok(Self { writer, pages, reader, recalled })
+        Ok(Self { writer, desk: Desk::new(pages), reader, recalled })
     }
 }
 
@@ -896,7 +896,7 @@ impl Engine {
                 return Err(error);
             }
         };
-        let OpenedLog { writer, pages, reader, recalled } = log;
+        let OpenedLog { writer, desk, reader, recalled } = log;
         let mut activity = Journaled::new(reader, self.boot);
         activity.reset = false;
         // The windows go on from what they have, which nothing here says.
@@ -910,7 +910,7 @@ impl Engine {
             generation,
             activity,
             writer,
-            desk: Desk::new(pages),
+            desk,
             native_queue,
             announced: announced::Announced::open(&self.store, id),
         };

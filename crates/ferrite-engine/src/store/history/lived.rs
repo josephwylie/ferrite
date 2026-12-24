@@ -604,16 +604,6 @@ fn first(report: Report, whence: &str, way: &str) -> Result<(), Differs> {
     }
 }
 
-impl ThreadWriter {
-    /// Have its disk take no more, or take all again.
-    pub(crate) fn stick(&self, stuck: bool) {
-        let mut log = std::fs::OpenOptions::new();
-        let log = if stuck { log.read(true) } else { log.append(true) };
-        let log = log.open(self.log.path()).unwrap();
-        self.disk(|disk| disk.file = log);
-    }
-}
-
 /// `input` as the Session connected first says it.
 pub(super) fn as_heard(input: Input) -> ActivityInput {
     let at = clock::instant();

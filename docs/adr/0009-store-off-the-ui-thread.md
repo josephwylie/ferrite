@@ -56,8 +56,10 @@ it.
 file, so words go on being written while the drive works. On NTFS a write
 beside a sync did not wait for it through a second handle (0 of 32), and did
 through a clone of the first (32 of 32). ReFS gave both answers in two runs,
-so it is not settled. The `ferrite-store` thread says when a sync is due and
-tries again what failed.
+so it is not settled. Both handles are open only from a write until a sync
+covers it: a process may hold only so many (macOS 256, unless it asks for
+more), so a Thread that says nothing holds none. The `ferrite-store` thread
+says when a sync is due and tries again what failed.
 
 **One log for each Thread** (`store/log.rs`). Whoever opens or changes a
 Thread is given the same `Log`, parked or not, until all of it is on disk. So

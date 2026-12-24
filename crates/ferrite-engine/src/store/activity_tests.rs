@@ -553,11 +553,7 @@ fn a_line_that_could_not_be_written_stays_and_lands_where_it_was_said_to() {
         None,
     );
     assert!(writer.write_now().is_err());
-    let log = OpenOptions::new()
-        .append(true)
-        .open(store.log_path(thread))
-        .unwrap();
-    writer.disk(|disk| disk.file = log);
+    writer.stick(false);
     writer.write_now().unwrap();
     assert_eq!(
         store.load(thread).unwrap().inputs(),

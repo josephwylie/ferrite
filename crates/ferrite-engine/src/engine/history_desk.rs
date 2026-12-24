@@ -11,8 +11,9 @@ use super::*;
 use crate::store::LogPages;
 
 /// The reads of one Thread's log, made in the order they were asked for, on
-/// a thread that lasts while there are any. A read of the log waits for
-/// nothing its writer does, nor its writer for a read.
+/// a thread that lasts while there are any. The log's file is open as long. A
+/// read of it waits for nothing its writer does but, on Windows, a sync; its
+/// writer never waits for a read.
 #[derive(Clone)]
 pub(super) struct Desk(Arc<Mutex<Reads>>);
 
@@ -29,7 +30,8 @@ struct Reads {
 type Read = Box<dyn FnOnce(&mut LogPages) + Send>;
 
 impl Desk {
-    pub(super) fn new(pages: LogPages) -> Self {
+    pub(super) fn new(mut pages: LogPages) -> Self {
+        pages.rest();
         Self(Arc::new(Mutex::new(Reads {
             pages: Some(pages),
             asked: VecDeque::new(),
@@ -98,6 +100,7 @@ impl Desk {
                 match reads.asked.pop_front() {
                     Some(read) => read,
                     None => {
+                        pages.rest();
                         reads.pages = Some(pages);
                         return;
                     }
