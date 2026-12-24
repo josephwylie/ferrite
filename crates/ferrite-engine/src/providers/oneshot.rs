@@ -56,6 +56,7 @@ fn predict_using(provider: Provider, program: &str, system: &str, context: &str)
 /// Raw stdout on success. No provider interpretation or feature-specific
 /// cleaning belongs here. A timeout covers the child AND its pipe readers.
 pub(crate) fn run(form: &Form, input: Option<&str>, timeout: Duration) -> Option<String> {
+    ferrite_core::disk::pump::waits();
     let scratch = Scratch::new().ok()?;
     let mut child = ferrite_core::spawn::agent(spawnable_program(&form.program))
         .args(&form.args)
@@ -119,6 +120,7 @@ struct Scratch(std::path::PathBuf);
 
 impl Scratch {
     fn new() -> std::io::Result<Self> {
+        ferrite_core::disk::pump::waits();
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let dir = std::env::temp_dir().join(format!(
             "ferrite-oneshot-{}-{}",
@@ -132,6 +134,7 @@ impl Scratch {
 
 impl Drop for Scratch {
     fn drop(&mut self) {
+        ferrite_core::disk::pump::waits();
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }

@@ -31,7 +31,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use super::{wire, write_stdin_line};
+use super::{wire, write_line};
 use ferrite_core::{SessionCommand, SessionEvent};
 
 /// How long the servers get: one `mcp_status` a second, this many times.
@@ -187,7 +187,7 @@ impl McpMenu {
             let thread = thread::spawn(move || {
                 match stopped.recv_timeout(SETTLE_INTERVAL) {
                     Err(RecvTimeoutError::Timeout) => {
-                        let _ = write_stdin_line(&stdin, &request);
+                        let _ = write_line(&stdin, &request);
                         true
                     }
                     _ => false,
@@ -195,7 +195,7 @@ impl McpMenu {
             });
             self.sleeper = Some(Sleeper { id, stop, thread });
         } else {
-            let _ = write_stdin_line(stdin, &request);
+            let _ = write_line(stdin, &request);
         }
     }
 
@@ -208,7 +208,7 @@ impl McpMenu {
             "request_id": id,
             "request": {"subtype": "initialize"},
         });
-        if write_stdin_line(stdin, &request).is_err() {
+        if write_line(stdin, &request).is_err() {
             self.initializing = false;
             self.pending.remove(&id);
         }

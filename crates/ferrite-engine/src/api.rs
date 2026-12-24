@@ -29,7 +29,7 @@ use ferrite_core::checkout::WorkspaceBinding;
 use crate::connection;
 use crate::engine::Engine;
 use ferrite_core::link::{self, TryClone};
-use ferrite_core::project::ProjectId;
+use ferrite_core::project::{Project, ProjectId};
 use ferrite_core::protocol::{
     self, ClosedBy, ErrorCode, PendingEntry, ServerMessage, WireError, WireHandle,
 };
@@ -395,38 +395,49 @@ pub struct ProjectCheckout {
     pub repository: Option<String>,
 }
 
-/// Every Project, as `project.list` answers. Each open Thread's Project is
-/// read once.
+/// Every Project, as `project.list` answers: `project_info` of each. Each
+/// open Thread's Project is read once.
 pub fn project_infos(engine: &Engine) -> Vec<ProjectInfo> {
+    let threads = threads_by_project(engine);
+    engine.registry().projects().iter().map(|project| info(engine, project, &threads)).collect()
+}
+
+/// One Project, as every operation on it answers. Its folder is looked at
+/// first (`Looked`).
+pub fn project_info(engine: &Engine, project: ProjectId) -> Option<ProjectInfo> {
+    let project = engine.registry().project(project)?;
+    Some(info(engine, project, &threads_by_project(engine)))
+}
+
+/// How many open Threads each Project has.
+fn threads_by_project(engine: &Engine) -> BTreeMap<ProjectId, usize> {
     let mut threads: BTreeMap<ProjectId, usize> = BTreeMap::new();
     for thread in engine.open_threads() {
         if let Some(project) = engine.project_id(*thread) {
             *threads.entry(project).or_default() += 1;
         }
     }
+    threads
+}
+
+fn info(engine: &Engine, project: &Project, threads: &BTreeMap<ProjectId, usize>) -> ProjectInfo {
     let focused = engine
         .focused_thread()
         .and_then(|thread| engine.project_id(thread));
-    engine
-        .registry()
-        .projects()
-        .iter()
-        .map(|project| ProjectInfo {
-            id: project_id(project.id),
-            label: project.title.clone(),
-            focused: focused == Some(project.id),
-            thread_count: threads.get(&project.id).copied().unwrap_or(0),
-            directory: project.root.clone(),
-            worktree: crate::workspace::checkout_of(&project.root).map(|checkout| {
-                ProjectCheckout {
-                    repo_key: checkout.repo,
-                    checkout_path: project.root.clone(),
-                    is_linked_worktree: checkout.linked,
-                    repository: ferrite_core::repository::repository_key(&project.root),
-                }
-            }),
-        })
-        .collect()
+    let looked = engine.registry().looked();
+    ProjectInfo {
+        id: project_id(project.id),
+        label: project.title.clone(),
+        focused: focused == Some(project.id),
+        thread_count: threads.get(&project.id).copied().unwrap_or(0),
+        directory: project.root.clone(),
+        worktree: looked.checkout_of(&project.root).map(|checkout| ProjectCheckout {
+            repo_key: checkout.repo,
+            checkout_path: project.root.clone(),
+            is_linked_worktree: checkout.linked,
+            repository: looked.repository_key(&project.root),
+        }),
+    }
 }
 
 /// `{"thread": …}`: what every operation on one Thread answers.

@@ -209,6 +209,7 @@ pub fn worktree_paths(repo: &Path) -> Result<Vec<PathBuf>, GitError> {
 /// root git cannot answer for lists nothing, and the chip offers the
 /// fresh starts alone.
 pub fn repo_listing(root: &Path) -> RepoListing {
+    crate::disk::pump::waits();
     let checkout = canonical(root);
     let (main, worktrees): (Vec<_>, Vec<_>) = worktrees(root)
         .unwrap_or_default()
@@ -226,7 +227,7 @@ pub fn repo_listing(root: &Path) -> RepoListing {
 /// not exist yet resolves through its nearest standing ancestor, so a file
 /// about to be written still names its checkout.
 pub fn canonical(path: &Path) -> PathBuf {
-    if let Ok(resolved) = dunce::canonicalize(path) {
+    if let Ok(resolved) = crate::disk::canonicalize(path) {
         return resolved;
     }
     match (path.parent(), path.file_name()) {
@@ -255,6 +256,7 @@ pub fn git_spawns_on_this_thread() -> u64 {
 /// ones its agents are writing, and a read that refreshed the index on the
 /// side would take `index.lock` from under the agent's own `git`.
 pub fn git(repo: &Path, args: &[&str]) -> Result<String, GitError> {
+    crate::disk::pump::waits();
     GIT_SPAWNS.with(|spawns| spawns.set(spawns.get() + 1));
     let output = Command::new("git")
         .arg("-C")

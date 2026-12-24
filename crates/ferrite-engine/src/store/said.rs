@@ -183,6 +183,7 @@ impl SaidLog {
     /// no longer the log that was read. Answers the file it now knows: an
     /// upgrade may put another in its place at any moment.
     fn read_on(&mut self, store: &Store, id: ThreadId) -> io::Result<LogRead> {
+        ferrite_core::disk::pump::waits();
         let mut log = store.read_log(id)?;
         let file = log.file.metadata()?;
         let stat = (file.len(), file.modified()?);

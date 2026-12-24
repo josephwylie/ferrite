@@ -291,7 +291,9 @@ impl Spawner for Spawn {
         request: SpawnRequest,
         handoff: crate::providers::handoff::SessionHandoff,
     ) -> io::Result<Box<dyn Session>> {
-        self.config(request)?.thaw(handoff)
+        let mut config = self.config(request)?;
+        config.leave_out_cwd();
+        config.thaw(handoff)
     }
 
     fn default_effort(&self, provider: Provider) -> Option<String> {
@@ -309,9 +311,10 @@ impl Spawner for Spawn {
         prepare: Preparation,
         request: SpawnRequest,
     ) -> io::Result<SessionLifecycle> {
-        let config = self.config(request)?;
+        let mut config = self.config(request)?;
         SessionLifecycle::background(move |starting| {
             prepare()?;
+            config.leave_out_cwd();
             config.spawn(starting)
         })
     }
@@ -328,6 +331,22 @@ enum SessionConfig {
 }
 
 impl SessionConfig {
+    /// Leave out of the Session's additional directories those its cwd is
+    /// in, however it is spelled: the disk says which.
+    fn leave_out_cwd(&mut self) {
+        let (cwd, directories) = match self {
+            SessionConfig::Claude(config, _) => (&config.cwd, &mut config.additional_directories),
+            SessionConfig::Codex(config) => (&config.cwd, &mut config.additional_directories),
+            SessionConfig::Acp(config) => (&config.cwd, &mut config.additional_directories),
+        };
+        if directories.is_empty() {
+            return;
+        }
+        if let Some(cwd) = cwd.as_deref().and_then(|cwd| ferrite_core::disk::canonicalize(cwd).ok()) {
+            directories.retain(|directory| !cwd.starts_with(directory));
+        }
+    }
+
     /// Start it, telling `starting` what it waits on first. A served
     /// model's Session takes its place on its server, which may wait for a
     /// slot or for the server to wake, then asks the server through the
@@ -644,6 +663,7 @@ mod tests {
     use super::*;
     use ferrite_core::settings::Settings;
     use std::collections::BTreeMap;
+    use std::path::Path;
 
     /// A Worker's and a Coordinator's Session are bound to their Factory
     /// tools; an ordinary Thread's is offered the PR watch, and the
@@ -829,6 +849,61 @@ mod tests {
         assert!(reads(thread, Some(&worker), None), "a Worker");
         assert!(!reads(None, None, None), "a thread-less subagent");
         assert!(!reads(thread, None, Some(&delegator)), "a delegated Thread");
+    }
+
+    /// The Engine compares a Project's directories with the cwd as they are
+    /// spelled. A cwd reached through a link, as all of `/tmp` is on a Mac,
+    /// still leaves out the directory it is in.
+    #[test]
+    fn a_session_in_a_linked_folder_is_not_given_that_folder_again() {
+        let dir = std::env::temp_dir().join(format!("ferrite-linked-cwd-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (primary, extra, linked) = (dir.join("primary"), dir.join("extra"), dir.join("linked"));
+        std::fs::create_dir_all(&primary).unwrap();
+        std::fs::create_dir_all(&extra).unwrap();
+        link(&primary, &linked);
+        let kept = |path: &Path| dunce::canonicalize(path).unwrap();
+        for provider in [Provider::Claude, Provider::Codex, Provider::Gemini] {
+            let mut config = Spawn::new(Arc::default(), None)
+                .config(SpawnRequest {
+                    thread: None,
+                    provider,
+                    account: ferrite_core::account::Account::Cli,
+                    model: None,
+                    effort: None,
+                    resume: None,
+                    resume_at: None,
+                    permission_mode: None,
+                    name: None,
+                    cwd: Some(&linked),
+                    additional_directories: vec![kept(&primary), kept(&extra)],
+                    launch: Default::default(),
+                    owner: None,
+                    cap: None,
+                    delegated_from: None,
+                })
+                .unwrap();
+            config.leave_out_cwd();
+            let directories = match config {
+                SessionConfig::Claude(config, _) => config.additional_directories,
+                SessionConfig::Codex(config) => config.additional_directories,
+                SessionConfig::Acp(config) => config.additional_directories,
+            };
+            assert_eq!(directories, [kept(&extra)], "{provider}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A folder link at `at`: a junction on Windows, which needs no
+    /// privilege.
+    fn link(target: &Path, at: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, at).unwrap();
+        #[cfg(windows)]
+        {
+            let made = std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(at).arg(target).output().unwrap();
+            assert!(made.status.success(), "mklink /J: {made:?}");
+        }
     }
 
     /// Every agent knows its own Thread; one the Server runs also knows

@@ -204,6 +204,9 @@ struct Shared {
     summaries: std::sync::Mutex<Option<BTreeMap<u64, CachedSummary>>>,
     /// The id the next Thread takes, or why it could not be read.
     next_id: std::sync::Mutex<Result<u64, String>>,
+    /// The Threads whose directories are here, or why they could not be
+    /// listed. Read once: only the one that may write makes or deletes any.
+    held: std::sync::Mutex<Result<std::collections::BTreeSet<ThreadId>, String>>,
     /// The Threads being deleted: listed no more, their files still going.
     going: std::sync::Mutex<std::collections::BTreeSet<ThreadId>>,
     /// Saves what is handed over, file by file.
@@ -262,6 +265,7 @@ impl Shared {
     /// can: nothing is written or synced for it. So one whose sync failed
     /// is taken away again, and nobody finds it before that is known.
     fn place_marker(&self, path: &Path) -> io::Result<()> {
+        pump::waits();
         let _placing = worker::lock(&self.placing);
         match File::create_new(path) {
             Ok(marker) => self.sync_marker(&marker).inspect_err(|_| {
@@ -414,6 +418,7 @@ impl Pinned {
 #[cfg(all(unix, any(test, feature = "test-support")))]
 impl Drop for Pinned {
     fn drop(&mut self) {
+        pump::waits();
         use std::os::unix::fs::PermissionsExt;
         let _ = fs::set_permissions(&self.dir, fs::Permissions::from_mode(0o755));
     }
@@ -424,6 +429,7 @@ impl Drop for Pinned {
 /// the last handle dropped, a reopen racing that drop (or a second Ferrite)
 /// could find it taken, or take it, in between.
 fn claim(dir: &Path, key: &DirKey) -> io::Result<Option<String>> {
+    pump::waits();
     use std::sync::{Mutex, PoisonError};
     static CLAIMED: Mutex<BTreeMap<DirKey, File>> = Mutex::new(BTreeMap::new());
     let mut claimed = CLAIMED.lock().unwrap_or_else(PoisonError::into_inner);
@@ -456,6 +462,7 @@ impl Shared {
             read_only,
             summaries: std::sync::Mutex::new(None),
             next_id: std::sync::Mutex::new(next_id(dir).map_err(|error| error.to_string())),
+            held: std::sync::Mutex::new(list(dir).map_err(|error| error.to_string())),
             going: Default::default(),
             requests: Default::default(),
             placing: Default::default(),
@@ -534,6 +541,7 @@ type DirKey = (u64, u64);
 /// A directory's device and inode: the same for every path that names it.
 #[cfg(unix)]
 fn dir_key(dir: &Path) -> io::Result<DirKey> {
+    pump::waits();
     use std::os::unix::fs::MetadataExt;
     let meta = fs::metadata(dir)?;
     Ok((meta.dev(), meta.ino()))
@@ -544,12 +552,26 @@ type DirKey = PathBuf;
 
 #[cfg(not(unix))]
 fn dir_key(dir: &Path) -> io::Result<DirKey> {
+    pump::waits();
     dunce::canonicalize(dir)
+}
+
+/// The Threads whose directories are in `dir`.
+fn list(dir: &Path) -> io::Result<std::collections::BTreeSet<ThreadId>> {
+    ferrite_core::disk::asks();
+    let mut held = std::collections::BTreeSet::new();
+    for entry in fs::read_dir(dir)? {
+        if let Ok(number) = entry?.file_name().to_string_lossy().parse::<u64>() {
+            held.insert(ThreadId::new(number));
+        }
+    }
+    Ok(held)
 }
 
 /// The id the next Thread in `dir` takes: the high-water mark, or one past
 /// the Threads it holds where that is higher.
 fn next_id(dir: &Path) -> io::Result<u64> {
+    pump::waits();
     let path = dir.join(NEXT_ID);
     let marked = match fs::read_to_string(&path) {
         Ok(text) => text.trim().parse::<u64>().map_err(|error| {
@@ -584,6 +606,7 @@ struct CachedSummary {
 /// What identifies a log's contents cheaply: its length and modification
 /// time in nanoseconds.
 fn log_stamp(path: &Path) -> Option<(u64, u128)> {
+    pump::waits();
     let meta = fs::metadata(path).ok()?;
     let modified = meta
         .modified()
@@ -842,6 +865,7 @@ impl Store {
         dir: impl AsRef<Path>,
         flush_interval: std::time::Duration,
     ) -> io::Result<Self> {
+        pump::waits();
         let dir = dir.as_ref().to_path_buf();
         fs::create_dir_all(&dir)?;
         let shared = Shared::of(&dir)?;
@@ -1083,6 +1107,7 @@ impl Store {
     /// Records a writer could not write before Ferrite last quit, kept
     /// beside this Thread's log (`quit`).
     pub fn pending_records(&self, id: ThreadId) -> Vec<PathBuf> {
+        pump::waits();
         let Ok(entries) = fs::read_dir(self.dir.join(id.to_string())) else {
             return Vec::new();
         };
@@ -1164,6 +1189,7 @@ impl Store {
     /// How long one Thread's log is and when it was last written: the same
     /// while nothing was added to it.
     fn log_stat(&self, id: ThreadId) -> io::Result<(u64, SystemTime)> {
+        pump::waits();
         let log = fs::metadata(self.log_path(id))?;
         Ok((log.len(), log.modified()?))
     }
@@ -1248,6 +1274,7 @@ impl Store {
 
     /// Make the directory and the log of a new Thread, synced, or neither.
     fn make(&self, id: ThreadId, facts: Facts, open: bool, log: &Log) -> io::Result<()> {
+        pump::waits();
         let dir = self.dir.join(id.to_string());
         fs::create_dir(&dir)?;
         let make = || {
@@ -1276,9 +1303,11 @@ impl Store {
                 },
             )
         };
-        make().inspect_err(|_| {
-            let _ = fs::remove_dir_all(&dir);
-        })
+        make()
+            .inspect(|()| self.holds(id, true))
+            .inspect_err(|_| {
+                let _ = fs::remove_dir_all(&dir);
+            })
     }
 
     /// A new parked Thread holding `history`, written on its own lane once
@@ -1318,6 +1347,7 @@ impl Store {
 
     /// Write the log of a new Thread holding `history`, ending in a mark.
     fn write_whole(&self, id: ThreadId, facts: Facts, history: &[Record]) -> io::Result<()> {
+        pump::waits();
         let mut log = line(&Header::of(facts.clone()))?;
         let mut summary = Summary::default();
         let mut tracker = Tracker::new(self.base_cost());
@@ -1334,9 +1364,21 @@ impl Store {
         })?);
         let dir = self.dir.join(id.to_string());
         fs::create_dir(&dir)?;
-        self.replace(id, log.as_bytes()).map(drop).inspect_err(|_| {
-            let _ = fs::remove_dir_all(&dir);
-        })
+        self.replace(id, log.as_bytes())
+            .map(|_| self.holds(id, true))
+            .inspect_err(|_| {
+                let _ = fs::remove_dir_all(&dir);
+            })
+    }
+
+    /// Thread `id`'s directory is made, or gone.
+    fn holds(&self, id: ThreadId, held: bool) {
+        if let Ok(threads) = &mut *worker::lock(&self.shared.held) {
+            match held {
+                true => threads.insert(id),
+                false => threads.remove(&id),
+            };
+        }
     }
 
     /// `write_fork`, as a Thread minted here.
@@ -1478,6 +1520,7 @@ impl Store {
                 if let Some(worker) = shared.worker.get() {
                     worker.forget(&path);
                 }
+                pump::waits();
                 let gone = match fs::remove_dir_all(&dir) {
                     // Its creation was refused, or never came to its turn.
                     Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -1485,6 +1528,7 @@ impl Store {
                 };
                 if gone.is_ok() {
                     store.forget_request(id);
+                    store.holds(id, false);
                 }
                 worker::lock(&shared.going).remove(&id);
                 gone
@@ -1496,16 +1540,12 @@ impl Store {
     pub fn thread_ids(&self) -> io::Result<Vec<ThreadId>> {
         // Asked first: one whose files go meanwhile is not listed.
         let going = worker::lock(&self.shared.going).clone();
-        let mut ids = Vec::new();
-        for entry in fs::read_dir(&self.dir)? {
-            let entry = entry?;
-            if let Ok(number) = entry.file_name().to_string_lossy().parse::<u64>() {
-                ids.push(ThreadId::new(number));
-            }
-        }
-        ids.retain(|id| !going.contains(id));
-        ids.sort_unstable();
-        Ok(ids)
+        let held = match self.read_only() {
+            // Whoever writes here is another process.
+            Some(_) => list(&self.dir)?,
+            None => worker::lock(&self.shared.held).clone().map_err(io::Error::other)?,
+        };
+        Ok(held.into_iter().filter(|id| !going.contains(id)).collect())
     }
 
     /// The Thread the `thread.start` keyed `request` made, open or parked,
@@ -1517,6 +1557,7 @@ impl Store {
 
     /// Learn which Thread each keyed start made, off every log, once.
     pub fn read_requests(&self) -> io::Result<()> {
+        pump::waits();
         if worker::lock(&self.shared.requests).read {
             return Ok(());
         }
@@ -1565,6 +1606,7 @@ impl Store {
 
     /// Threads whose Panes were open when the previous process ended.
     pub fn open_threads(&self) -> io::Result<Vec<ThreadId>> {
+        pump::waits();
         self.settle_markers();
         Ok(self
             .thread_ids()?
@@ -1574,6 +1616,7 @@ impl Store {
     }
 
     pub fn tracks_open_state(&self) -> bool {
+        pump::waits();
         self.settle_markers();
         self.dir.join(OPEN_STATE_MARKER).is_file()
     }
@@ -1599,6 +1642,7 @@ impl Store {
     /// time in its tail (one from before they were dated kept `4:22 pm`) has
     /// no known activity: `None`, so never listed as recent.
     pub fn last_activity(&self, id: ThreadId) -> Option<SystemTime> {
+        pump::waits();
         let touched = self.last_used(id)?;
         let lines = self.backwards(id, 0).ok()?;
         let end = fs::metadata(self.log_path(id)).map_or(0, |meta| meta.len());
@@ -1772,6 +1816,7 @@ impl Store {
     }
 
     fn prompted_on_disk(&self, id: ThreadId) -> Result<bool, LoadError> {
+        pump::waits();
         if let (_, Some(summary)) = self.read_facts(id)? {
             return Ok(summary.prompted);
         }
@@ -1826,6 +1871,7 @@ impl Store {
 
     /// The summary cache, loaded on first use.
     fn summaries(&self) -> std::sync::MutexGuard<'_, Option<BTreeMap<u64, CachedSummary>>> {
+        pump::waits();
         let mut cache = self
             .shared
             .summaries
@@ -1846,6 +1892,7 @@ impl Store {
     /// newest first, each with its offset. What a peek or a reopen reads
     /// instead of the whole log: it stops as soon as its caller does.
     fn backwards(&self, id: ThreadId, floor: u64) -> io::Result<Backwards> {
+        pump::waits();
         let mut file = self.read_log(id)?;
         let len = file.file.metadata()?.len();
         let mut end = len;
@@ -2039,6 +2086,7 @@ impl Store {
     /// to the end. Every line in that stretch must parse; the first that
     /// does not, and everything after it, is repaired away (`repair`).
     fn reopen(&self, id: ThreadId, first: &[u8]) -> Result<(File, Tail), LoadError> {
+        pump::waits();
         let header_end = first.len() as u64;
         let header: Header = serde_json::from_slice(first).map_err(|_| LoadError::Corrupt {
             detail: format!("thread {id} has no readable header"),
@@ -2120,6 +2168,7 @@ impl Store {
         bytes: &[u8],
         parsed: Parsed,
     ) -> Result<(File, Tail), LoadError> {
+        pump::waits();
         let facts = parsed.snapshot.facts();
         let mut summary = Summary::default();
         for record in &parsed.snapshot.records {
@@ -2185,6 +2234,7 @@ impl Store {
     /// process writes the store (its claim), and it is not mid-rewrite of a
     /// Thread it is opening, so every one of them is stale.
     fn sweep_temps(&self, id: ThreadId) {
+        pump::waits();
         let Ok(entries) = fs::read_dir(self.dir.join(id.to_string())) else {
             return;
         };
@@ -2202,6 +2252,7 @@ impl Store {
     /// Keep every byte past `readable` in `log.damaged-<readable>.jsonl`,
     /// synced, before anything cuts it off the log.
     fn keep_damage(&self, id: ThreadId, at: u64, damaged: &[u8]) -> io::Result<()> {
+        pump::waits();
         let kept = self
             .log_path(id)
             .with_file_name(format!("log.damaged-{at}.jsonl"));
@@ -2225,6 +2276,7 @@ impl Store {
     /// `tail` is the log from byte `from` on; `readable` is where, within
     /// it, the readable records end.
     fn repair_tail(&self, id: ThreadId, from: u64, tail: &[u8], readable: usize) -> io::Result<()> {
+        pump::waits();
         let path = self.log_path(id);
         if readable == tail.len() {
             if !tail.is_empty() && !tail.ends_with(b"\n") {
@@ -2312,6 +2364,7 @@ impl Store {
         thread: ThreadId,
         key: &ferrite_core::activity::AgentKey,
     ) -> Result<Vec<ferrite_core::activity::ActivityInput>, LoadError> {
+        pump::waits();
         let file = File::open(self.log_path(thread))?;
         let through = file.metadata()?.len();
         activity::read_agent_inputs(file, thread, key, through, self.activity_limits)
@@ -2326,6 +2379,7 @@ impl Store {
         log: LogAt,
         key: &ferrite_core::activity::AgentKey,
     ) -> Result<Vec<ferrite_core::activity::ActivityInput>, LoadError> {
+        pump::waits();
         let through = written(&log.through)?.len;
         activity::read_agent_inputs(
             File::open(self.log_path(log.thread))?,
@@ -2431,6 +2485,7 @@ impl Store {
     /// the new file before the rename, so every failure here happens while
     /// the original log (and every handle on it) is still the real one.
     fn replace(&self, id: ThreadId, contents: &[u8]) -> io::Result<File> {
+        pump::waits();
         let path = self.log_path(id);
         let tmp = temp_beside(&path);
         let mut file = File::create(&tmp)?;

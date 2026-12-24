@@ -90,6 +90,7 @@ pub struct Imported {
 
 /// Read the session file at `path`. It may be large: never on the pump.
 pub fn read(path: &Path) -> Result<Imported, ImportError> {
+    ferrite_core::disk::pump::waits();
     let parsed = parse(&std::fs::read(path)?)?;
     // The session file knows where it was working; the Thread binds to that
     // checkout. A file recording none is the degenerate case — every

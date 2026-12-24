@@ -54,6 +54,10 @@ impl ParkedListing {
         self.in_place = true;
     }
 
+    pub(super) fn in_place(&self) -> bool {
+        self.in_place
+    }
+
     /// The parked set may have moved: a Thread parked, revived, imported
     /// or deleted. A row already read stays as it is.
     pub(super) fn moved(&mut self) {

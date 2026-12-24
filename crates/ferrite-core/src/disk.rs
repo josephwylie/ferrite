@@ -21,6 +21,30 @@ pub const SHORT: u64 = 5 * GB;
 /// A gigabyte as disks are sold and said.
 pub const GB: u64 = 1_000_000_000;
 
+/// The caller is about to ask the disk something of a path. A folder can be
+/// on a drive that sleeps or a share that is gone, and then the answer takes
+/// as long as a sync, so it is one more wait the pump may not make.
+#[track_caller]
+pub fn asks() {
+    pump::waits();
+    #[cfg(any(test, feature = "test-support"))]
+    slow::look();
+}
+
+/// Whether anything is at `path`.
+#[track_caller]
+pub fn exists(path: &Path) -> bool {
+    asks();
+    path.exists()
+}
+
+/// `path` as the disk spells it, every link on it followed.
+#[track_caller]
+pub fn canonicalize(path: &Path) -> io::Result<PathBuf> {
+    asks();
+    dunce::canonicalize(path)
+}
+
 /// What a volume holds and has left, in bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Space {

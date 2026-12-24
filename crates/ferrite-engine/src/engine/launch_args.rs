@@ -157,6 +157,7 @@ pub(super) fn change(saved: Option<&LaunchArgs>) -> io::Result<Change> {
 /// why they could not be read otherwise. Those an earlier Ferrite saved
 /// whole are read as a later Session's (`LaunchArgs::later`).
 pub(super) fn load(path: &Path) -> Result<Option<LaunchArgs>, String> {
+    ferrite_core::disk::pump::waits();
     match std::fs::read(path) {
         Ok(bytes) => serde_json::from_slice::<LaunchArgs>(&bytes)
             .map(LaunchArgs::later)

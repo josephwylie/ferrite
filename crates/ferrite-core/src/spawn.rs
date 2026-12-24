@@ -67,6 +67,7 @@ pub fn detach(command: &mut Command) -> &mut Command {
 /// (Windows) keeps the child in it: it then lives as long as this process
 /// would have.
 pub fn spawn_detached(command: &mut Command) -> io::Result<Child> {
+    crate::disk::pump::waits();
     #[cfg(windows)]
     match command.spawn() {
         Err(error) if refused_by_job(&error) => {
@@ -259,6 +260,7 @@ pub fn spawnable_program(program: &str) -> String {
 /// order, and within one, `.exe` (which needs no help) before `.cmd` and
 /// `.bat`. Compiled everywhere so the walk is testable off Windows.
 fn cmd_shim(program: &str, path: Option<&OsStr>) -> Option<PathBuf> {
+    crate::disk::pump::waits();
     if program.contains(['/', '\\']) || program.contains('.') {
         return None;
     }

@@ -5,7 +5,7 @@
 
 use super::*;
 use ferrite_core::protocol::{
-    Done, ErrorCode, NoticeAction, Op, ProjectAction, WireAnswer, WireDirection, WireError,
+    Done, ErrorCode, NoticeAction, Op, ProjectAction, WireAnswer, WireChoice, WireDirection, WireError,
     WireHandle,
 };
 
@@ -48,6 +48,28 @@ fn is_routine(op: &Op) -> bool {
     )
 }
 
+/// The folders `op` names that are looked at before it is carried out
+/// (`Looked`): the roots it may register.
+pub fn folders(op: &Op) -> Vec<PathBuf> {
+    match op {
+        Op::Open { workspace, .. } | Op::Bootstrap { workspace, .. } => match workspace {
+            WireChoice::Main { checkout } | WireChoice::Branch { checkout, .. } | WireChoice::NewBranch { checkout } => {
+                vec![checkout.clone()]
+            }
+            WireChoice::NewWorktree { repo }
+            | WireChoice::ExistingWorktree { repo, .. }
+            | WireChoice::NamedWorktree { repo, .. } => vec![repo.clone()],
+            WireChoice::Unknown => Vec::new(),
+        },
+        Op::Project { action } => match action {
+            ProjectAction::Register { roots } | ProjectAction::AddDirectories { roots, .. } => roots.clone(),
+            ProjectAction::ReplaceDirectory { root, .. } => vec![root.clone()],
+            _ => Vec::new(),
+        },
+        _ => Vec::new(),
+    }
+}
+
 /// The prompt an act sends, if it sends one, for the answer once the act's
 /// saves are over.
 pub struct Sent(Option<(ThreadId, Option<String>)>);
@@ -78,6 +100,8 @@ impl Engine {
             true => self.waits_for(thread),
             false => self.ready(thread),
         });
+        let prompts = matches!(op, Op::Send { .. } | Op::Queue { .. });
+        let turn = turn.or_else(|| op.thread().filter(|_| prompts).and_then(|thread| self.ready_for_prompt(thread)));
         let starts = matches!(op, Op::Open { .. } | Op::Bootstrap { .. } | Op::Fork { .. } | Op::Import { .. });
         turn.or_else(|| self.start_waits_for().filter(|_| starts))
     }
@@ -86,7 +110,9 @@ impl Engine {
     /// serve.
     pub fn execute_saved(&mut self, op: &Op) -> Executed {
         let sent = Sent::of(op);
+        let before = self.know(Looked::at(folders(op)));
         let executed = self.saved(failed, |engine| engine.execute(op));
+        self.know(before);
         sent.answer(self, executed)
     }
 

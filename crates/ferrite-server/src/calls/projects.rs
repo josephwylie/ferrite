@@ -35,10 +35,7 @@ impl Server {
 
     /// `{"project": …}`: what every operation on one Project answers.
     pub(super) fn project_result(&self, project: ProjectId) -> Result<Value, ApiError> {
-        let id = api::project_id(project);
-        api::project_infos(&self.engine)
-            .into_iter()
-            .find(|info| info.id == id)
+        api::project_info(&self.engine, project)
             .map(|info| json!({ "project": info }))
             .ok_or_else(|| ApiError::new(Code::ProjectNotFound, "no Project has that id"))
     }
@@ -59,7 +56,7 @@ impl Server {
         {
             return Ok(directory.to_path_buf());
         }
-        let worktree_of_project = workspace::checkout_of(cwd).is_some_and(|checkout| {
+        let worktree_of_project = self.engine.registry().looked().checkout_of(cwd).is_some_and(|checkout| {
             checkout.linked
                 && entry
                     .directories()
@@ -77,13 +74,8 @@ impl Server {
     /// The Project holding `cwd` — or, for a linked worktree, holding its
     /// repository — else `cwd` registered as one, with `label`.
     pub(super) fn open_project(&mut self, params: ProjectOpenParams) -> Result<Value, ApiError> {
-        let cwd = dunce::canonicalize(&params.cwd).map_err(failed)?;
-        let registry = self.engine.registry();
-        let found = registry.containing(&cwd).or_else(|| {
-            let checkout = workspace::checkout_of(&cwd).filter(|checkout| checkout.linked)?;
-            registry.containing(&checkout.repo)
-        });
-        let project = match found {
+        let cwd = self.engine.registry().looked().resolve(&params.cwd).map_err(failed)?;
+        let project = match self.holding(&cwd) {
             Some(project) => project,
             None => {
                 let Some(Done::Project { project }) = self.execute(Op::Project {
@@ -104,6 +96,16 @@ impl Server {
             self.focus_project(project);
         }
         self.project_result(project)
+    }
+
+    /// The Project whose directories hold the canonical `cwd`: for a linked
+    /// worktree in none of them, the one holding its repository.
+    pub(crate) fn holding(&self, cwd: &Path) -> Option<ProjectId> {
+        let registry = self.engine.registry();
+        registry.containing(cwd).or_else(|| {
+            let checkout = registry.looked().checkout_of(cwd).filter(|checkout| checkout.linked)?;
+            registry.containing(&checkout.repo)
+        })
     }
 
     /// Land every window on `project`'s first open Thread (Herdr's
@@ -145,12 +147,14 @@ impl Server {
         then: impl FnOnce(&mut Server, Owing<Result<Value, ApiError>>) + 'static,
     ) {
         let WorktreeCreateParams { cwd, branch, base } = params;
-        let look = move || {
-            workspace::checkout_of(&cwd)
+        self.knowing(vec![cwd.clone()], move |server| {
+            let repo = server
+                .engine
+                .registry()
+                .looked()
+                .checkout_of(&cwd)
                 .map(|checkout| checkout.repo)
-                .ok_or_else(|| ApiError::new(Code::InvalidRequest, "cwd is not in a git checkout"))
-        };
-        self.apart(look, move |server, repo| {
+                .ok_or_else(|| ApiError::new(Code::InvalidRequest, "cwd is not in a git checkout"));
             let placed = repo.and_then(|repo| {
                 let (project, path) = server.engine.place_worktree(&repo, &branch).map_err(failed)?;
                 Ok((repo, project, path))

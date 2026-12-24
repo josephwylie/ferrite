@@ -113,7 +113,7 @@ impl Host for Arc<Stub> {
         Ok(())
     }
 
-    fn trim(&self, _: &[EndpointName]) {}
+    fn trim(&self, _: &dyn Fn(&EndpointName) -> bool) {}
 }
 
 struct World {
@@ -729,9 +729,9 @@ fn start_output_is_let_go_once_its_server_answers() {
     let small = host.log(&EndpointName::parse("small").unwrap());
     std::fs::write(&small, "no GPU").unwrap();
 
-    host.trim(&[gpu()]);
+    host.trim(&|name| *name == gpu());
     assert_eq!(std::fs::metadata(&path).unwrap().len(), TAIL + 1, "a wake may still read it");
-    host.trim(&[]);
+    host.trim(&|_| false);
     assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
     writing.write_all(b"next\n").unwrap();
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "next\n", "written on from its start");

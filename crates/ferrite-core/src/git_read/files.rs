@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 /// The checkout `cwd` is in: its top directory and its git dir.
 pub(super) fn checkout_dirs(cwd: &Path) -> Option<(&Path, PathBuf)> {
+    crate::disk::pump::waits();
     let root = cwd.ancestors().find(|dir| dir.join(".git").exists())?;
     let dot_git = root.join(".git");
     if dot_git.is_dir() {
@@ -43,6 +44,7 @@ fn search_moved(var: impl Fn(&str) -> Option<OsString>) -> bool {
 }
 
 fn outside_any_repository_given(cwd: &Path, var: impl Fn(&str) -> Option<OsString>) -> bool {
+    crate::disk::pump::waits();
     if search_moved(var) {
         return false;
     }
@@ -58,6 +60,7 @@ fn outside_any_repository_given(cwd: &Path, var: impl Fn(&str) -> Option<OsStrin
 
 /// What the `HEAD` in git dir `admin` says.
 pub(super) fn head_said(admin: &Path) -> Option<String> {
+    crate::disk::pump::waits();
     let mut said = fs::read_to_string(admin.join("HEAD")).ok()?.trim().to_string();
     // A reftable repository's `HEAD` is a placeholder: its table list moves.
     if let Ok(tables) = fs::read_to_string(admin.join("reftable").join("tables.list")) {
@@ -78,6 +81,7 @@ pub fn head_of(cwd: &Path) -> Option<String> {
 /// that file cannot say, so git must: a detached `HEAD`, a reftable
 /// repository, a git search some variable moves, no checkout at all.
 pub(super) fn head_branch(cwd: &Path) -> Option<String> {
+    crate::disk::pump::waits();
     if search_moved(|name| std::env::var_os(name)) {
         return None;
     }
@@ -92,6 +96,7 @@ pub(super) fn head_branch(cwd: &Path) -> Option<String> {
 
 /// The git dir a checkout's worktrees share, from the checkout's own.
 pub(super) fn common_dir(admin: &Path) -> PathBuf {
+    crate::disk::pump::waits();
     fs::read_to_string(admin.join("commondir"))
         .map_or_else(|_| admin.to_path_buf(), |dir| admin.join(dir.trim()))
 }
@@ -107,6 +112,7 @@ pub(super) struct Submodule {
 /// The submodules checked out under `root`, those of a submodule included,
 /// by the `.gitmodules` of each.
 pub(super) fn submodules(root: &Path) -> Vec<Submodule> {
+    crate::disk::pump::waits();
     // Made absolute first: a drive that resolves no path keeps a `..`.
     let resolved = |path: PathBuf| super::canonical(&std::path::absolute(&path).unwrap_or(path));
     let mut found = Vec::new();
@@ -141,6 +147,7 @@ pub(super) fn submodules(root: &Path) -> Vec<Submodule> {
 /// they stay, so does what `worktree_paths` lists. `None` outside a
 /// checkout.
 pub fn worktree_names(repo: &Path) -> Option<Vec<OsString>> {
+    crate::disk::pump::waits();
     let (_, admin) = checkout_dirs(repo)?;
     let mut names: Vec<_> = fs::read_dir(common_dir(&admin).join("worktrees"))
         .into_iter()

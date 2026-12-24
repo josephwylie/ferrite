@@ -50,7 +50,8 @@ pub(crate) struct Process {
     /// How it exited, once reaped. Unix: a reaped pid may be another
     /// process's, so this one is never signalled again.
     status: Option<ExitStatus>,
-    /// Given up to a hand-off (`release`): dropping this ends nothing.
+    /// Given up to a hand-off (`release`): ending or dropping this ends
+    /// nothing.
     released: bool,
 }
 
@@ -91,7 +92,8 @@ impl Process {
     }
 
     /// No process at all, for a Session whose lines are given by hand
-    /// (`line_probe`). Dropping it ends nothing.
+    /// (`line_probe`). Ending or dropping it ends nothing: on Unix a signal
+    /// to its pid, 0, would reach this process and its whole group.
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn none(#[cfg(windows)] handle: OwnedHandle) -> Self {
         Self {
@@ -111,6 +113,7 @@ impl Process {
     /// own on Unix, in a job on Windows when one can be had. Its pipes are
     /// taken, for the caller.
     pub(crate) fn tree(mut command: Command) -> io::Result<(Self, Pipes)> {
+        ferrite_core::disk::pump::waits();
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(&mut command, 0);
         let mut child = command.spawn()?;
@@ -239,8 +242,12 @@ impl Process {
     /// End the process, with all it started, and wait for it. On Windows
     /// the job takes the whole tree down first: killing only a `.cmd`
     /// shim's wrapper would orphan the CLI beneath it. Failures are
-    /// ignored: closing the job is the backstop.
+    /// ignored: closing the job is the backstop. One given up (`release`) is
+    /// another's to end.
     pub(crate) fn end(&mut self) {
+        if self.released {
+            return;
+        }
         let _ = self.kill();
         let _ = self.wait();
     }
@@ -391,7 +398,7 @@ impl Process {
 
 impl Drop for Process {
     fn drop(&mut self) {
-        if !self.released && self.status.is_none() {
+        if self.status.is_none() {
             self.end();
         }
     }
@@ -485,5 +492,20 @@ mod tests {
         echo.args(if cfg!(windows) { ["/C", "echo said"] } else { ["-c", "echo said"] });
         let output = within(echo, Duration::from_secs(30)).unwrap();
         assert!(output.status.success() && String::from_utf8_lossy(&output.stdout).trim() == "said", "{output:?}");
+    }
+
+    /// Whoever gave a process up may still be told to end it: it is another's
+    /// by then.
+    #[test]
+    fn a_process_given_up_is_not_ended_by_whoever_gave_it_up() {
+        let mut command = never_ending();
+        command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let (mut process, (stdin, stdout, stderr)) = Process::tree(command).unwrap();
+        let handoff = process
+            .release(stdin.unwrap().into(), stdout.unwrap().into(), stderr.unwrap().into())
+            .unwrap();
+        process.end();
+        let (mut taken, _stdin, _stdout, _stderr) = Process::adopt(handoff);
+        assert!(matches!(taken.try_wait(), Ok(None)), "it was ended");
     }
 }

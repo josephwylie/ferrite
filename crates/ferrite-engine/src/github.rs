@@ -166,6 +166,7 @@ fn gh(args: &[&str]) -> Result<std::process::Output, String> {
 
 /// Somewhere to run `gh` from that is not a checkout.
 fn dirs_home() -> std::path::PathBuf {
+    ferrite_core::disk::pump::waits();
     std::env::var_os("HOME")
         .map(Into::into)
         .filter(|home: &std::path::PathBuf| home.is_dir())
@@ -198,6 +199,7 @@ fn rest(path: &str) -> Result<serde_json::Value, ReadError> {
 
 /// `gh`'s JSON answer, or why there is none, as the watcher treats it.
 fn gh_json(args: &[&str], input: Option<String>) -> Result<serde_json::Value, ReadError> {
+    ferrite_core::disk::pump::waits();
     use ferrite_core::spawn::NoConsoleWindow;
     use std::io::Write;
     use std::process::{Command, Stdio};

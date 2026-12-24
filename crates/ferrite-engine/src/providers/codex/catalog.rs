@@ -25,6 +25,7 @@ pub(super) fn request_only<T: Send + 'static>(
     timeout: Duration,
     query: impl FnOnce(ChildStdin, BufReader<ChildStdout>) -> io::Result<T> + Send + 'static,
 ) -> io::Result<T> {
+    ferrite_core::disk::pump::waits();
     let program = ferrite_core::spawn::spawnable_program(program);
     super::check_version(&program).map_err(io::Error::other)?;
     let mut child = ferrite_core::spawn::agent(program)

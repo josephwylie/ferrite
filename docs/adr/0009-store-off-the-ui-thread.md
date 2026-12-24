@@ -116,9 +116,13 @@ refuses the next one.
 pump when it starts to serve. Each function that waits for the disk or for a
 receipt says so (`pump::waits`). Where the two meet, a debug build panics. So
 each test that runs a Server checks the rule on the paths it takes. A release
-build goes on, and logs each such place once. The check sees only waits that go
-through those functions. A bare `std::fs` call on the pump is not caught, so new
-file access belongs in one of them.
+build goes on, and logs each such place once.
+
+A question about a path waits as a sync does: on a disk that sleeps, `exists` can
+take seconds. So a function that asks one, reads a file or starts a process says
+so too (`disk::asks`, or `pump::waits`). `scripts/check_pump_disk.py` finds each
+one in the Engine and the Server that does not, and its unit tests run it in CI. The guard itself
+still speaks only on a path a test takes.
 
 `pump::Excuse` lists what the pump may still wait for:
 
@@ -128,6 +132,33 @@ file access belongs in one of them.
 | `Settings` | reading `settings.json` when a call asks about linked machines | a window writes that file, so memory may be behind it |
 | `Parked` | reading a parked Thread's facts, or whether it was ever prompted, off its log | a bounded read (below), except for a prompt far into a log older than schema 13, which is looked for in all of it |
 | `Scripted` | the start of a scripted agent, in a test or the demo | it is ready when `start_after` returns; a provider's start waits on a thread of its own |
+
+## Questions about a folder
+
+The pump needs answers from the disk too: which repository a folder is in, whether
+a tree still stands. It gets them in one of these ways.
+
+- **An act that names a folder.** `Server::knowing` looks at the folders on a
+  thread of its own, then runs the act with what the disk said (`workspace::Looked`).
+  The code of the act is the same as before: a folder that was looked at is
+  answered from memory, any other from the disk. One window's starts, its Project
+  acts and the cancel of a start keep the order they were asked in. What else
+  the act waits for is asked after the look, since it can begin during one. An act
+  whose window has closed by then is done all the same, unless it is about the
+  window (`Op::outlives_its_window`).
+- **A Session start.** What it asks (the tree, its branch, the root) is asked in
+  its `Preparation`, on the thread that prepares it. A worktree is forgotten after
+  a failed start when that preparation never made it, not when a look says so.
+- **Where an agent works.** Each tool call that names a file is judged on a thread
+  of its own, in order (`engine/following.rs`). A restart carries what is not
+  judged yet. A Thread that parks first opens again once the rest is judged.
+- **A root from before Projects.** It is asked about before the prompt is taken
+  (`Engine::ready_for_prompt`), and again at each Session start.
+- **Which Threads there are.** The Store reads the folder once, when it opens, and
+  keeps the ids in memory.
+- **A prompt's files.** A provider reads them on a thread of its own, and all the
+  Session is told meanwhile goes out behind that prompt (`providers/outbox.rs`). A
+  restart waits for that.
 
 ## A prompt
 

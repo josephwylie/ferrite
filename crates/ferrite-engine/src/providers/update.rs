@@ -68,6 +68,7 @@ pub enum Channel {
 /// The channel behind `found`, whose symlinks resolve to `real`. `None`
 /// when the path says nothing Ferrite can act on.
 pub fn channel(provider: Provider, found: &Path, real: &Path) -> Option<Channel> {
+    ferrite_core::disk::pump::waits();
     let resolved = real.to_string_lossy().replace('\\', "/").to_lowercase();
     let listed = found.to_string_lossy().replace('\\', "/").to_lowercase();
     let bin = found.parent().map(Path::to_path_buf).unwrap_or_default();
@@ -179,6 +180,7 @@ pub fn latest(provider: Provider) -> io::Result<(String, [u64; 3])> {
 /// version probe and the network. Looks for copies afresh, so an upgrade
 /// the operator ran in a terminal counts.
 pub fn check(provider: Provider) -> io::Result<Status> {
+    ferrite_core::disk::pump::waits();
     discover::rediscover();
     let Some(located) = discover::located(provider) else {
         return Ok(Status::Missing);
@@ -208,6 +210,7 @@ pub fn check(provider: Provider) -> io::Result<Status> {
 /// answer is the version now installed. Blocks for as long as the
 /// installer takes.
 pub fn run(provider: Provider, upgrade: &Upgrade) -> Result<String, String> {
+    ferrite_core::disk::pump::waits();
     let mut command = Command::new(&upgrade.program);
     command
         .args(&upgrade.args)

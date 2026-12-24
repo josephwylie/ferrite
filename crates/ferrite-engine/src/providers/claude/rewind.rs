@@ -96,7 +96,7 @@ impl Rewinds {
                     pending.stage = Stage::Conversation;
                     pending.request_id = format!("{}_conversation", pending.request_id);
                     let line = control(&pending.request_id, pending.stage, &pending.request);
-                    match super::write_stdin_line(stdin, &line) {
+                    match super::write_line(stdin, &line) {
                         Ok(()) => {
                             self.pending = Some(pending);
                             return true;
@@ -260,6 +260,7 @@ pub(super) fn session_file(root: &Path, session: &str) -> io::Result<PathBuf> {
 /// (`<root>/<project>/<session>.jsonl`): its `parentUuid`, `None` when it
 /// is the conversation's first.
 pub(super) fn entry_parent(root: &Path, session: &str, uuid: &str) -> io::Result<Option<String>> {
+    ferrite_core::disk::pump::waits();
     let text = std::fs::read_to_string(session_file(root, session)?)?;
     text.lines()
         .filter(|line| line.contains(uuid))

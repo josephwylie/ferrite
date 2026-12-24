@@ -61,6 +61,26 @@ pub(super) fn no_cli() -> io::Result<(Process, (ChildStdin, ChildStdout, ChildSt
     Ok((process, (null()?.into(), null()?.into(), null()?.into())))
 }
 
+/// `no_cli`, but for its stdin, which is a process that says back each line.
+#[cfg(test)]
+pub(super) fn echoing_cli() -> (Process, (ChildStdin, ChildStdout, ChildStderr), std::process::Child) {
+    use std::process::{Command, Stdio};
+    let mut echo = match cfg!(windows) {
+        true => Command::new("findstr"),
+        false => Command::new("grep"),
+    };
+    let mut echo = echo.arg("^").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let (process, (_, stdout, stderr)) = no_cli().unwrap();
+    (process, (echo.stdin.take().unwrap(), stdout, stderr), echo)
+}
+
+/// The lines `echo` was told, once nobody holds its stdin.
+#[cfg(test)]
+pub(super) fn told(echo: std::process::Child) -> Vec<serde_json::Value> {
+    let said = echo.wait_with_output().unwrap().stdout;
+    String::from_utf8(said).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use ferrite_core::SessionEvent;

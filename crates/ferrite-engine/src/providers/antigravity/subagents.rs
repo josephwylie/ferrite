@@ -161,6 +161,7 @@ struct FileStamp {
 
 impl FileStamp {
     fn of(path: &Path) -> Option<Self> {
+        ferrite_core::disk::pump::waits();
         let meta = fs::metadata(path).ok()?;
         Some(Self {
             len: meta.len(),
@@ -280,6 +281,7 @@ impl BrainScanner {
         visited: &mut HashSet<String>,
         events: &mut Vec<ExternalEvent>,
     ) {
+        ferrite_core::disk::pump::waits();
         if !visited.insert(parent_id.to_string()) {
             return;
         }
@@ -545,6 +547,7 @@ impl BrainScanner {
 /// `agy` rewrites trailing `"RUNNING"` lines in place until `"DONE"`, so
 /// `*settled_offset` only advances past leading `"DONE"` lines.
 fn read_lines_from(path: &Path, settled_offset: &mut u64) -> std::io::Result<Vec<Value>> {
+    ferrite_core::disk::pump::waits();
     let mut file = File::open(path)?;
     file.seek(SeekFrom::Start(*settled_offset))?;
     let mut reader = BufReader::new(file);
