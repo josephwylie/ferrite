@@ -62,11 +62,12 @@ pub(super) fn lineage<F: Fn(&ServerId) -> Option<Serving>>(
     // A running agent's clock is the one its card row reads. Its spawning
     // call comes first: a later `SendMessage` to it is named by the agent
     // too, and that call's own time is not the agent's.
+    let timing = |subject: &Subject, call: &str| activity.subject(subject)?.timings().get(call).copied();
     let mut clocks: HashMap<Subject, Option<AgentClock>> = HashMap::new();
     for (call, agent) in activity.invocations() {
         clocks
             .entry(agent.subject())
-            .or_insert_with(|| agent_clock(activity, agent, &call));
+            .or_insert_with(|| agent_clock(timing, agent, &call));
     }
     let mut own: Vec<_> = agents
         .into_iter()

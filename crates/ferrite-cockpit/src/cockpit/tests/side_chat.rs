@@ -682,6 +682,34 @@ fn the_side_chat_row_brings_back_and_deletes(cx: &mut TestAppContext) {
     assert!(side_tabs(&view, owner, cx).is_empty(), "the second press deletes it");
 }
 
+/// A reply longer than the side chat draws is brought back whole, with what
+/// was asked for it.
+#[gpui::test]
+fn a_long_reply_is_brought_back_whole(cx: &mut TestAppContext) {
+    let (view, fake, cx) = answered("side-chat-long-reply", cx);
+    open_chat(&view, cx);
+    let owner = owner(&view, cx);
+    let id = side_tabs(&view, owner, cx)[0];
+    cx.simulate_input("count for me");
+    cx.simulate_keystrokes("enter");
+    tick(cx);
+    let send = |event: SessionEvent| fake.streams.borrow()[1].send(event).unwrap();
+    let rows = ferrite_core::pane_update::DRAWN_ROWS + 40;
+    for at in 0..rows {
+        send(SessionEvent::TextDelta { text: format!("line {at}.\n\n") });
+    }
+    send(SessionEvent::TurnEnded { outcome: ferrite_core::TurnOutcome::Completed, cost_usd: None });
+    tick(cx);
+    assert_eq!(view.read_with(cx, |view, cx| bring_back_blocked(view, owner, id, cx)), None);
+    let back = cx.debug_bounds("side-chat-bring-back").unwrap();
+    cx.simulate_click(back.center(), gpui::Modifiers::none());
+    until(cx, |cx| !composer_text(&view, cx).is_empty());
+    let composer = composer_text(&view, cx);
+    for said in ["count for me", "line 0.", &format!("line {}.", rows - 1)] {
+        assert!(composer.contains(said), "{said}");
+    }
+}
+
 /// A tab pressed in the head row hands its Composer the keyboard, and
 /// closing the tab shown hands it to the tab left.
 #[gpui::test]

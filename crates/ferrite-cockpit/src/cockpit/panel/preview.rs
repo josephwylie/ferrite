@@ -921,15 +921,8 @@ impl CockpitView {
         original: &Path,
         cx: &gpui::App,
     ) -> Option<ferrite_core::browser_annotations::Annotation> {
-        self.cockpit.read(cx).thread(thread)?.last(&ferrite_core::activity::Subject::Main).rows.into_iter().find_map(|block| {
-            let ferrite_core::transcript::Body::Prompt(words) = &block.body else {
-                return None;
-            };
-            ferrite_core::browser_annotations::split(words.clone())
-                .2
-                .into_iter()
-                .find(|annotation| annotation.original() == Some(original))
-        })
+        let rows = self.cockpit.read(cx).thread(thread)?.rows(&ferrite_core::activity::Subject::Main);
+        rows.into_iter().find_map(|row| row.annotation(original))
     }
 
     /// The File Surface's body for Pane `owner`, drawn by its view.

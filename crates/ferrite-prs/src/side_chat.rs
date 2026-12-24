@@ -34,7 +34,7 @@
 
 use std::collections::HashMap;
 
-use ferrite_core::transcript::{Block, BlockId, Body};
+use ferrite_core::transcript::{BlockId, Row};
 use ferrite_core::{Rehold, ThreadId, ThreadKey};
 use ferrite_pane::cell::CellSlot;
 use ferrite_pane::composer::Composer;
@@ -45,44 +45,37 @@ use gpui::{
     SharedString, Window,
 };
 
-/// Where a side chat begins in its fork's transcript: past the last row of
-/// the Thread's.
+/// Where a side chat begins in its fork's history: past the last prompt of the
+/// Thread's, named by its stamp and how many before it share that stamp. It is
+/// read of all the history's prompts, held or not, and names no place in the
+/// log: a place moves when the log is upgraded.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(untagged)]
-pub enum Began {
-    /// As a window kept it before a row had one name for good: past the last
-    /// prompt with this stamp, `same` of which share it.
-    Stamped { sent_at: Option<String>, same: usize },
-    After { row: Option<BlockId> },
+pub struct Began {
+    sent_at: Option<String>,
+    same: usize,
 }
 
 impl Began {
     /// A side chat that begins after all of `rows`.
-    pub fn after(rows: &[&Block]) -> Self {
-        Self::After { row: rows.last().map(|row| row.id) }
-    }
-
-    /// How many of `rows` are the Thread's: all of them until the side chat
-    /// is first asked something.
-    pub fn inherited(&self, rows: &[&Block]) -> usize {
-        let from = match self {
-            Self::After { row } => rows.partition_point(|it| Some(it.id) <= *row),
-            Self::Stamped { sent_at: None, .. } => 0,
-            Self::Stamped { sent_at, same } => {
-                let stamped = rows.iter().enumerate().filter(|(_, row)| is_prompt(row) && row.sent_at == *sent_at);
-                stamped.take(*same).last().map_or(0, |(at, _)| at + 1)
-            }
-        };
-        // The Thread's last row is far above: the side chat was asked much.
-        if let (0, Self::After { row: Some(_) }) = (from, self) {
-            return 0;
+    pub fn after(rows: &[Row]) -> Self {
+        let prompts = || rows.iter().filter(|row| row.is_prompt());
+        let sent_at = prompts().rev().find_map(|row| row.at());
+        Self {
+            same: prompts().filter(|row| row.at() == sent_at).count(),
+            sent_at: sent_at.map(str::to_owned),
         }
-        rows[from..].iter().position(|row| is_prompt(row)).map_or(rows.len(), |at| from + at)
     }
-}
 
-fn is_prompt(block: &Block) -> bool {
-    matches!(block.body, Body::Prompt(_))
+    /// Its first row among `rows`, all of its fork's: the first thing it was
+    /// asked. `None` until it is asked something.
+    pub fn first(&self, rows: &[Row]) -> Option<BlockId> {
+        let mut prompts = rows.iter().filter(|row| row.is_prompt());
+        if let Some(last) = self.same.checked_sub(1) {
+            let stamp = self.sent_at.as_deref();
+            prompts.by_ref().filter(|row| row.at() == stamp).nth(last)?;
+        }
+        prompts.next().map(Row::id)
+    }
 }
 
 /// A side chat as `panel.json` keeps it, on its Thread's Panel.

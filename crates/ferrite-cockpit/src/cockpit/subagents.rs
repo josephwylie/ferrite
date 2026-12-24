@@ -134,8 +134,7 @@ impl CockpitView {
         let Some(thread) = self.panes.get(index).and_then(|pane| pane.thread()) else {
             return;
         };
-        let selected = &self.panes[index].read(cx).selected;
-        if let Some((server, there)) = self.delegate_of_call(thread, selected, &call, cx) {
+        if let Some((server, there)) = self.delegate_of_call(index, &call, cx) {
             return self.open_elsewhere(&server, there, cx);
         }
         if let Some(subject) = self.agent_of_call(thread, &call, cx) {

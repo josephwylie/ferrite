@@ -548,8 +548,7 @@ impl CockpitView {
         let began = self.panel.side_chat.read(cx).began(thread);
         ThreadInputs {
             side_chat_empty: began.zip(open).is_some_and(|(began, open)| {
-                let rows = open.last(&Subject::Main).rows;
-                open.history_loaded() && began.inherited(&rows) == rows.len()
+                open.history_loaded() && began.first(&open.rows(&Subject::Main)).is_none()
             }),
             facts: self
                 .facts

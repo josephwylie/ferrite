@@ -674,13 +674,12 @@ fn an_agent_row_runs_with_its_agent_and_opens_it(cx: &mut TestAppContext) {
         "its time counts on its own while it runs"
     );
     view.read_with(cx, |view, cx| {
-        let activity = view
+        let open = view
             .cockpit
             .read(cx)
             .thread(view.panes[0].thread().unwrap())
-            .unwrap()
-            .activity();
-        let faces = crate::cockpit::transcript_glue::agent_faces(activity);
+            .unwrap();
+        let faces = crate::cockpit::transcript_glue::agent_faces(&open);
         let face = faces.get("Atlas").unwrap();
         assert_eq!(face.run, ferrite_pane::pane::AgentRun::Running);
         assert_eq!(face.summary.as_deref(), Some("Reading nav.rs"));
@@ -780,13 +779,12 @@ fn an_agents_face_reads_its_agents_state_as_t3s(cx: &mut TestAppContext) {
         .unwrap();
     tick(cx);
     view.read_with(cx, |view, cx| {
-        let activity = view
+        let open = view
             .cockpit
             .read(cx)
             .thread(view.panes[0].thread().unwrap())
-            .unwrap()
-            .activity();
-        let faces = crate::cockpit::transcript_glue::agent_faces(activity);
+            .unwrap();
+        let faces = crate::cockpit::transcript_glue::agent_faces(&open);
         let read = |call: &str| {
             let face = faces.get(call).unwrap();
             (face.run, face.summary.clone(), face.result.clone())
@@ -829,13 +827,12 @@ fn a_finished_background_agent_keeps_its_own_time(cx: &mut TestAppContext) {
     }
     tick(cx);
     let clock = view.read_with(cx, |view, cx| {
-        let activity = view
+        let open = view
             .cockpit
             .read(cx)
             .thread(view.panes[0].thread().unwrap())
-            .unwrap()
-            .activity();
-        crate::cockpit::transcript_glue::agent_faces(activity)
+            .unwrap();
+        crate::cockpit::transcript_glue::agent_faces(&open)
             .get("Atlas")
             .unwrap()
             .clock

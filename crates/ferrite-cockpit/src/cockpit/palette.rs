@@ -794,12 +794,7 @@ impl CockpitView {
         let parked = !self.parked_threads_all(cx).is_empty();
         let supports =
             |kind: ferrite_core::ControlKind| open.is_some_and(|open| open.supports_control(kind));
-        let has_prompt = open.is_some_and(|open| {
-            open.last(&ferrite_core::activity::Subject::Main)
-                .rows
-                .iter()
-                .any(|block| matches!(block.body, ferrite_core::transcript::Body::Prompt(_)))
-        });
+        let has_prompt = focused.is_some_and(|thread| self.latest_sent(thread, cx).is_some());
         // Rewind and Fork where the agent can cut now (`rewind_gate`), and
         // a Rewind only to a prompt it knows by id.
         let cuttable = open

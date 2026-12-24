@@ -24,10 +24,10 @@ use gpui::{App, WeakEntity};
 use super::panel::background::{label, output_block};
 use super::*;
 
-use ferrite_core::activity::{AgentKey, ToolTiming};
+use ferrite_core::activity::{AgentKey, Subject, ToolTiming};
 use crate::facts::ThreadFacts;
 use ferrite_core::transcript::tools::{policy, ToolKind};
-use ferrite_core::transcript::{Body, ToolBlock, ToolState};
+use ferrite_core::transcript::{Block, BlockId, Body, Ended, HandedBack, ToolBlock, ToolState};
 use ferrite_core::ThreadKey;
 use ferrite_pane::pane::{BackgroundTask, WorkKind};
 use ferrite_pane::transcript::TranscriptTail;
@@ -233,48 +233,22 @@ fn running_work(open: &ferrite_client::cockpit::ThreadView<'_>, facts: Option<&T
 /// ids), and what it ends.
 type Stop = (ThreadKey, u64, StopTarget);
 
-/// How background work that runs no more came to its end.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Ended {
-    Done,
-    /// With the code it exited with, where the provider said.
-    Failed(Option<i64>),
-    Stopped,
-    /// Its Session ended first, so how it would have ended is not known.
-    CutOff,
+/// The last line of `call`'s output, where its work did not end well; none for
+/// a failure without a code, whose output is the reason.
+pub(super) fn ended_line(call: &ToolBlock) -> Option<SharedString> {
+    Some(match Ended::of(call)? {
+        Ended::Done => return None,
+        Ended::Failed => format!("[exited with code {}]", pane::shell(call).exit?).into(),
+        Ended::Stopped => "[stopped]".into(),
+        Ended::CutOff => "[cut off when the session ended]".into(),
+    })
 }
 
-impl Ended {
-    /// None while it runs.
-    pub(super) fn of(call: &ToolBlock) -> Option<Self> {
-        Some(match &call.state {
-            ToolState::Running => return None,
-            ToolState::Ok => Self::Done,
-            ToolState::Failed(_) => Self::Failed(pane::shell(call).exit),
-            ToolState::Stopped => Self::Stopped,
-            ToolState::Unavailable => Self::CutOff,
-        })
-    }
-
-    /// The last line of a command's output, where it did not end well; none
-    /// for a failure without a code, whose output is the reason.
-    pub(super) fn line(&self) -> Option<SharedString> {
-        Some(match self {
-            Self::Done => return None,
-            Self::Failed(code) => format!("[exited with code {}]", (*code)?).into(),
-            Self::Stopped => "[stopped]".into(),
-            Self::CutOff => "[cut off when the session ended]".into(),
-        })
-    }
-}
-
-/// A call whose background work has ended.
-pub(super) struct Finished {
-    pub(super) call: String,
-    pub(super) title: SharedString,
-    pub(super) ended: Ended,
-    /// How long it ran, where the activity timed it.
-    pub(super) took: Option<String>,
+/// The output of finished work whose row this window does not hold.
+pub(super) enum Output {
+    /// Asked for, and on its way.
+    Reading,
+    Read(ToolBlock),
 }
 
 /// What the background work draws of one Thread, as the window has it this
@@ -290,9 +264,10 @@ pub(crate) struct BackgroundInputs {
     /// What the provider said to the stops of each running command: how
     /// many times it refused, and the last reason.
     refusals: HashMap<String, (u32, String)>,
-    /// Oldest first.
-    pub(super) finished: Vec<Finished>,
-    /// The blocks of the calls above, by call, where they were asked for.
+    /// Oldest first, each by the row of its call.
+    pub(super) finished: Vec<(BlockId, HandedBack)>,
+    /// The blocks of the calls above, by call, where they were asked for and
+    /// this window holds them.
     pub(super) calls: HashMap<String, ToolBlock>,
 }
 
@@ -424,6 +399,8 @@ pub(crate) enum BackgroundEvent {
     StopLine(ThreadKey),
     /// A stop square: `target` of the Thread's Session `generation`.
     Stop { thread: ThreadKey, generation: u64, target: StopTarget },
+    /// The output of the finished `call`, at `row` of the history.
+    Read { thread: ThreadKey, call: String, row: BlockId },
 }
 
 /// Every Thread's background work as the window keeps it: the stops sent,
@@ -441,6 +418,8 @@ pub(crate) struct BackgroundView {
     /// The Background Surface's cards turned from how they start (running
     /// open, finished closed), by call.
     turned: HashMap<ThreadKey, HashSet<String>>,
+    /// What the open cards of finished work show that had to be read, by call.
+    outputs: HashMap<(ThreadKey, String), Output>,
 }
 
 impl EventEmitter<BackgroundEvent> for BackgroundView {}
@@ -452,6 +431,7 @@ impl BackgroundView {
             sends: 0,
             opened: HashMap::new(),
             turned: HashMap::new(),
+            outputs: HashMap::new(),
         }
     }
 
@@ -680,11 +660,54 @@ impl BackgroundView {
         self.turned.get(&thread).is_some_and(|turned| turned.contains(call))
     }
 
+    /// Open the card of finished `call`, at `row`, on its output, which is read
+    /// first unless this window `holds` it; or shut it.
+    pub(super) fn turn_finished(
+        &mut self,
+        thread: ThreadKey,
+        call: String,
+        row: BlockId,
+        holds: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let key = (thread, call.clone());
+        let shows = holds || self.outputs.contains_key(&key);
+        self.outputs.remove(&key);
+        if !(self.is_turned(thread, &call) && shows) {
+            self.turned.entry(thread).or_default().insert(call.clone());
+            if !holds {
+                self.outputs.insert(key, Output::Reading);
+                cx.emit(BackgroundEvent::Read { thread, call, row });
+            }
+            return cx.notify();
+        }
+        self.turn(thread, call, cx);
+    }
+
+    /// `output` of the finished `call` came, or cannot be had: its card shuts.
+    pub(super) fn read(&mut self, thread: ThreadKey, call: String, output: Option<ToolBlock>, cx: &mut Context<Self>) {
+        let key = (thread, call);
+        if self.outputs.remove(&key).is_none() {
+            return;
+        }
+        match output {
+            Some(output) => drop(self.outputs.insert(key, Output::Read(output))),
+            None => self.turn(thread, key.1, cx),
+        }
+        cx.notify();
+    }
+
+    /// What was read of `call`'s output, if its card asked for it.
+    pub(super) fn output(&self, thread: ThreadKey, call: &str) -> Option<&Output> {
+        self.outputs.get(&(thread, call.to_owned()))
+    }
+
     /// Everything of a Thread `keep` refuses goes.
     pub(super) fn retain_threads(&mut self, keep: impl Fn(ThreadKey) -> bool) {
         self.stops.retain(|(thread, _, _), _| keep(*thread));
         self.opened.retain(|thread, _| keep(*thread));
         self.turned.retain(|thread, _| keep(*thread));
+        self.outputs.retain(|(thread, _), _| keep(*thread));
     }
 }
 
@@ -719,29 +742,11 @@ impl CockpitView {
                 _ => None,
             })
             .collect();
-        let timings = open.activity().main().timings();
-        let ended: Vec<(&ToolBlock, Ended)> = transcript
-            .background_calls()
-            .filter_map(|call| Some((call, Ended::of(call)?)))
-            .collect();
-        let finished = ended
-            .iter()
-            .map(|(call, ended)| Finished {
-                call: call.call.clone(),
-                title: label(call),
-                ended: *ended,
-                took: timings
-                    .get(&call.call)
-                    .map(|timing| ferrite_core::progress::settled_duration_label(timing.elapsed())),
-            })
-            .collect();
+        let finished = open.activity().main().handed_back();
         let calls = if outputs {
-            running
-                .iter()
-                .filter_map(|work| work.call.as_deref())
-                .filter_map(|call| Some((call.to_owned(), transcript.tool(call)?.clone())))
-                .chain(ended.iter().map(|(call, _)| (call.call.clone(), (*call).clone())))
-                .collect()
+            let running = running.iter().filter_map(|work| work.call.as_deref());
+            let calls = running.chain(finished.iter().map(|(_, work)| work.call.as_str()));
+            calls.filter_map(|call| Some((call.to_owned(), transcript.tool(call)?.clone()))).collect()
         } else {
             HashMap::new()
         };
@@ -831,7 +836,27 @@ impl CockpitView {
             BackgroundEvent::Stop { thread, generation, target } => {
                 self.send_stop(thread, generation, target, cx)
             }
+            BackgroundEvent::Read { thread, call, row } => self.read_output(thread, call, row, cx),
         }
+    }
+
+    /// Have the output of the finished `call`, at `row` of `thread`'s Main. The
+    /// Thread is told where it cannot be read.
+    fn read_output(&mut self, thread: ThreadKey, call: String, row: BlockId, cx: &mut Context<Self>) {
+        let then = move |view: &mut Self, rows: std::io::Result<Vec<Block>>, cx: &mut Context<Self>| {
+            if let Err(why) = &rows {
+                view.refuse(thread, "reading that output", &why.to_string(), cx);
+            }
+            let output = rows.ok().and_then(|rows| {
+                let mut bodies = rows.into_iter().map(|row| row.body);
+                bodies.find_map(|body| match body {
+                    Body::Tool(tool) if tool.call == call => Some(tool),
+                    _ => None,
+                })
+            });
+            view.background.update(cx, |background, cx| background.read(thread, call, output, cx));
+        };
+        self.read_rows(thread, Subject::Main, row..=row, then, cx);
     }
 
     /// `Stop` on the line: the work it lists that this Session can stop.

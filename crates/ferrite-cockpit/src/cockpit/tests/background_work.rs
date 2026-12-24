@@ -50,7 +50,7 @@ fn press_details(cx: &mut gpui::VisualTestContext) {
     tick(cx);
 }
 
-fn drawn(cx: &mut gpui::VisualTestContext, selector: &str) -> String {
+pub(super) fn drawn(cx: &mut gpui::VisualTestContext, selector: &str) -> String {
     cx.update(|window, _| window.debug_text(selector)).unwrap_or_default().join(" ")
 }
 
@@ -494,7 +494,7 @@ fn stop_that_cannot_reach_an_unknown_agent_names_it(cx: &mut TestAppContext) {
     assert!(debug_bounds(cx, "background-stop-remains-1 agent left running".into()).is_some());
 }
 
-fn open_background_tab(view: &gpui::Entity<CockpitView>, cx: &mut gpui::VisualTestContext) {
+pub(super) fn open_background_tab(view: &gpui::Entity<CockpitView>, cx: &mut gpui::VisualTestContext) {
     cx.simulate_resize(gpui::size(px(1400.), px(800.)));
     view.update(cx, |view, cx| {
         let thread = view.focused_thread(cx).unwrap();
