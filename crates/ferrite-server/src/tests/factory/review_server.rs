@@ -41,7 +41,7 @@ fn ok_call(harness: &Harness, method: &str, params: serde_json::Value) -> serde_
 }
 
 /// A one-off Task started from the CLI: its id, Worker and scripted
-/// Session.
+/// Session, once it was told its prompt: an agent does nothing before.
 fn one_off(
     harness: &Harness,
     caller: &mut Caller,
@@ -59,6 +59,7 @@ fn one_off(
         .recv_timeout(PATIENCE)
         .expect("a Worker started");
     let worker = worker_of(caller, &task);
+    told(caller, worker, instructions);
     (task, worker, agent)
 }
 
@@ -379,6 +380,7 @@ fn hello() -> ClientMessage {
             version: "0".into(),
         },
         capabilities: Vec::new(),
+        history: None,
     }
 }
 
@@ -438,7 +440,10 @@ fn interrogate_a_failed_save_cuts_off_an_attached_window() {
     let (harness, _project, repo) = factory_project("ix-trouble-live");
     let mut caller = call(&harness);
     let mut window = attach(&harness.address);
-    let (task, _worker, agent) = one_off(&harness, &mut caller, &repo, "Fix the flaky test");
+    // Its prompt is still being saved when its Worker is first listed.
+    ferrite_core::disk::slow::delay(Duration::from_millis(100));
+    let (_task, _worker, agent) = one_off(&harness, &mut caller, &repo, "Fix the flaky test");
+    ferrite_core::disk::slow::delay(Duration::ZERO);
     let parts = harness.dir.join("threads").join(ferrite_engine::factory::DIR_NAME);
     std::fs::set_permissions(&parts, std::fs::Permissions::from_mode(0o555)).unwrap();
     // The Worker rests without a report: the step decides a nudge, and
@@ -454,7 +459,6 @@ fn interrogate_a_failed_save_cuts_off_an_attached_window() {
         assert!(Instant::now() < deadline, "the save never failed: {listed}");
         std::thread::sleep(Duration::from_millis(20));
     }
-    let _ = task;
     let replied = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         window.command(
             9,

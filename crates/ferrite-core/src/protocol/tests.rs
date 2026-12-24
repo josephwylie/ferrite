@@ -6,13 +6,15 @@
 //! which never overwrites one.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use serde_json::json;
 
 use super::*;
 use crate::activity::{ActivityInput, AgentKey, ExecutionEvent};
 use crate::prompt_queue::{Delivery, QueueItem};
+use crate::activity::Subject;
+use crate::thread_log::page::Place;
+use crate::transcript::BlockId;
 use crate::pull_request::{MergeMethod, Merging, PrWrite, ReviewThread, Verdict};
 use crate::server::ServerId;
 use crate::usage_history::{Kind, Speed, Spent, Tokens, UsageHistory};
@@ -312,7 +314,6 @@ fn state() -> ThreadState {
         for_draft: false,
         recovered: vec![],
         wants_listing: false,
-        history_errors: vec![],
         titling: false,
         account: WireAccount::Cli,
         pin: None,
@@ -374,10 +375,20 @@ fn held_account() -> WireAccount {
 fn input(seq: u64, input: WireInput) -> Sample {
     Sample::Server(ServerMessage::Input {
         thread: ThreadId::new(4),
-        seq,
-        at_ms: 1_250 + seq,
-        input,
+        heard: WireHeard::new(seq, 1_250 + seq, None, input),
     })
+}
+
+/// Three deltas of one stream, as a window that fell behind is told them.
+fn streamed() -> WireHeard {
+    let delta = |seq, at, text: &str| {
+        let line = record(Input::Event(SessionEvent::TextDelta { text: text.into() }));
+        WireHeard::new(seq, seq * 10, Some(Place::at(at)), WireInput::Record(line))
+    };
+    let mut heard = delta(42, 700, "On");
+    assert!(heard.join(&delta(43, 731, " it")).is_some());
+    assert!(heard.join(&delta(44, 763, ".")).is_some());
+    heard
 }
 
 fn live(seq: u64, live: Live) -> Sample {
@@ -417,6 +428,7 @@ fn samples() -> Vec<(&'static str, Sample)> {
                 generation: 1,
                 client: Peer { name: "ferrite".into(), version: "0.9.0".into() },
                 capabilities: vec![Capability::ConversationBrowser, Capability::BrowserDispatch],
+                history: None,
             }),
         ),
         (
@@ -461,6 +473,7 @@ fn samples() -> Vec<(&'static str, Sample)> {
                     version: "0.9.0".into(),
                 },
                 capabilities: vec![Capability::RenderVisual],
+                history: None,
             }),
         ),
         (
@@ -472,6 +485,7 @@ fn samples() -> Vec<(&'static str, Sample)> {
                     version: "0.9.0".into(),
                 },
                 capabilities: vec![Capability::ParkedThreads],
+                history: None,
             }),
         ),
         (
@@ -521,6 +535,7 @@ fn samples() -> Vec<(&'static str, Sample)> {
                     version: "0.9.0".into(),
                 },
                 capabilities: vec![Capability::ParkedThreads, Capability::Driven],
+                history: None,
             }),
         ),
         (
@@ -795,19 +810,6 @@ fn samples() -> Vec<(&'static str, Sample)> {
                     thread,
                     listed: vec!["/src/ferrite".into(), "/src/ferrite-wt/4".into()],
                     age_ms: 120,
-                },
-            ),
-        ),
-        (
-            "command_load_subject",
-            command(
-                35,
-                Op::LoadSubject {
-                    thread,
-                    subject: WireSubject::Subagent {
-                        key: "claude:root:agent-1".into(),
-                    },
-                    retry: true,
                 },
             ),
         ),
@@ -1604,6 +1606,18 @@ fn samples() -> Vec<(&'static str, Sample)> {
             command(238, Op::ReadTranscript { thread: ThreadId::new(4) }),
         ),
         (
+            "command_read_rows",
+            command(
+                239,
+                Op::ReadRows {
+                    thread: ThreadId::new(4),
+                    subject: Subject::Main,
+                    first: BlockId::first(Place::at(210)),
+                    last: BlockId::first(Place::at(4096)),
+                },
+            ),
+        ),
+        (
             "reply_sessions",
             Sample::Server(ServerMessage::Reply {
                 id: 237,
@@ -2244,6 +2258,7 @@ fn samples() -> Vec<(&'static str, Sample)> {
                 },
                 boot_id: "b-1".into(),
                 capabilities: vec![Capability::BootstrapAccount, Capability::Endpoints],
+                history: None,
                 error: None,
                 uptime_ms: Some(61_000),
                 server_id: Some(ServerId::new("0123456789abcdef0123456789abcdef")),
@@ -2262,6 +2277,7 @@ fn samples() -> Vec<(&'static str, Sample)> {
                 },
                 boot_id: "b-1".into(),
                 capabilities: vec![Capability::Endpoints, Capability::GivesBack],
+                history: None,
                 error: None,
                 uptime_ms: Some(61_000),
                 server_id: Some(ServerId::new("0123456789abcdef0123456789abcdef")),
@@ -2662,6 +2678,7 @@ fn samples() -> Vec<(&'static str, Sample)> {
                 },
                 boot_id: "b-1".into(),
                 capabilities: vec![],
+                history: None,
                 error: None,
                 uptime_ms: None,
                 server_id: None,
@@ -2680,6 +2697,7 @@ fn samples() -> Vec<(&'static str, Sample)> {
                 },
                 boot_id: "b-1".into(),
                 capabilities: vec![],
+                history: None,
                 error: None,
                 uptime_ms: Some(61_000),
                 server_id: None,
@@ -2698,6 +2716,7 @@ fn samples() -> Vec<(&'static str, Sample)> {
                 },
                 boot_id: "b-1".into(),
                 capabilities: vec![],
+                history: None,
                 error: None,
                 uptime_ms: Some(61_000),
                 server_id: Some(ServerId::new("0123456789abcdef0123456789abcdef")),
@@ -2787,31 +2806,22 @@ fn samples() -> Vec<(&'static str, Sample)> {
             })),
         ),
         (
-            "history",
-            Sample::Server(ServerMessage::History {
+            "input_then",
+            Sample::Server(ServerMessage::Input { thread, heard: streamed() }),
+        ),
+        (
+            "unread",
+            Sample::Server(ServerMessage::Unread {
                 thread,
-                after: 0,
-                inputs: vec![
-                    WireInput::Replay(record(Input::Prompt("fix the parser".into()))),
-                    WireInput::Replay(record(Input::Event(SessionEvent::TextDelta {
-                        text: "On it.".into(),
-                    }))),
-                ],
+                number: Some(3),
+                error: Some("the log ends before there".into()),
             }),
         ),
         (
-            "history_end",
-            Sample::Server(ServerMessage::HistoryEnd {
-                thread,
-                seq: 41,
-                live: vec![
-                    WireInput::Live(Live::Connect { generation: 3 }),
-                    WireInput::Live(Live::DecisionRequested {
-                        decision: decision(),
-                    }),
-                ],
-            }),
+            "unread_opening",
+            Sample::Server(ServerMessage::Unread { thread, number: None, error: None }),
         ),
+        ("reset", Sample::Server(ServerMessage::Reset { thread, seq: 41 })),
         (
             "decision",
             Sample::Server(ServerMessage::Decision {
@@ -3438,10 +3448,6 @@ fn samples() -> Vec<(&'static str, Sample)> {
                         prepend: true,
                     }],
                     wants_listing: true,
-                    history_errors: vec![WireHistoryError {
-                        agent: "claude:root:agent-1".into(),
-                        error: "the log is gone".into(),
-                    }],
                     ..state()
                 },
             }),
@@ -3944,6 +3950,7 @@ fn samples() -> Vec<(&'static str, Sample)> {
                 },
                 boot_id: "b-1".into(),
                 capabilities: vec![Capability::BrowserDispatch, Capability::ForkOf],
+                history: None,
                 error: None,
                 uptime_ms: Some(61_000),
                 server_id: None,
@@ -3962,6 +3969,7 @@ fn samples() -> Vec<(&'static str, Sample)> {
                 },
                 boot_id: "b-1".into(),
                 capabilities: vec![Capability::BrowserDispatch, Capability::ForkOf],
+                history: None,
                 error: None,
                 uptime_ms: Some(61_000),
                 server_id: Some(ServerId::new("0123456789abcdef0123456789abcdef")),
@@ -3984,6 +3992,7 @@ fn samples() -> Vec<(&'static str, Sample)> {
                     Capability::ForkOf,
                     Capability::PromptIds,
                 ],
+                history: None,
                 error: None,
                 uptime_ms: Some(61_000),
                 server_id: Some(ServerId::new("0123456789abcdef0123456789abcdef")),
@@ -4002,6 +4011,7 @@ fn samples() -> Vec<(&'static str, Sample)> {
                 },
                 boot_id: "b-1".into(),
                 capabilities: vec![Capability::BrowserDispatch, Capability::ForkOf],
+                history: None,
                 error: None,
                 uptime_ms: Some(61_000),
                 server_id: Some(ServerId::new("0123456789abcdef0123456789abcdef")),
@@ -4193,7 +4203,6 @@ fn samples() -> Vec<(&'static str, Sample)> {
             live(
                 12,
                 Live::Decision {
-                    pending: false,
                     subject: Some(WireSubject::Subagent {
                         key: "[\"codex\",\"root\",\"t2\"]".into(),
                     }),
@@ -4281,45 +4290,6 @@ fn samples() -> Vec<(&'static str, Sample)> {
                 Live::McpAuthorization {
                     server: "github".into(),
                     url: Some("https://example.com/auth".into()),
-                },
-            ),
-        ),
-        (
-            "live_restore_timings",
-            live(
-                21,
-                Live::RestoreTimings {
-                    subject: WireSubject::Main,
-                    timings: [("toolu_01".to_string(), 1234)].into_iter().collect(),
-                },
-            ),
-        ),
-        (
-            "live_prompted",
-            live(
-                24,
-                Live::Prompted {
-                    subject: WireSubject::Main,
-                },
-            ),
-        ),
-        (
-            "live_retain",
-            live(
-                22,
-                Live::Retain {
-                    subject: WireSubject::Main,
-                },
-            ),
-        ),
-        (
-            "live_evict",
-            live(
-                23,
-                Live::Evict {
-                    subject: WireSubject::Subagent {
-                        key: "[\"claude\",\"root\",\"a1\"]".into(),
-                    },
                 },
             ),
         ),
@@ -4859,7 +4829,9 @@ fn a_newer_generation_is_refused_with_unsupported_generation() {
 /// not a reason to drop the connection.
 #[test]
 fn an_unknown_record_kind_decodes_and_is_skipped() {
-    let ServerMessage::Input { input, .. } = decode(&tolerance("unknown_record")).unwrap() else {
+    let ServerMessage::Input { heard: WireHeard { input, .. }, .. } =
+        decode(&tolerance("unknown_record")).unwrap()
+    else {
         panic!("an input");
     };
     assert_eq!(input, WireInput::Record(WireRecord::Unknown));
@@ -4868,11 +4840,13 @@ fn an_unknown_record_kind_decodes_and_is_skipped() {
 
 #[test]
 fn an_unknown_live_kind_decodes_and_is_skipped() {
-    let ServerMessage::HistoryEnd { live, .. } = decode(&tolerance("unknown_live")).unwrap() else {
-        panic!("a history end");
+    let ServerMessage::Input { heard: WireHeard { input, .. }, .. } =
+        decode(&tolerance("unknown_live")).unwrap()
+    else {
+        panic!("an input");
     };
-    assert_eq!(live, vec![WireInput::Live(Live::Unknown)]);
-    assert_eq!(incoming(&live[0], 1, crate::clock::instant()), None);
+    assert_eq!(input, WireInput::Live(Live::Unknown));
+    assert_eq!(incoming(&input, 1, crate::clock::instant()), None);
 }
 
 /// Every input kind the Engine applies comes back out of the wire as the
@@ -4958,7 +4932,6 @@ fn applied_inputs_survive_the_wire() {
         }),
         ActivityInput::Connect { generation: 3, at },
         ActivityInput::Disconnect { at },
-        ActivityInput::Prompted(subject.clone()),
         ActivityInput::AnswerSubmitted {
             handle: (&handle()).into(),
         },
@@ -4967,22 +4940,6 @@ fn applied_inputs_survive_the_wire() {
             allowed: false,
             at,
         },
-        ActivityInput::RestoreTimings {
-            subject: subject.clone(),
-            timings: [("t".to_string(), Duration::from_millis(1500))]
-                .into_iter()
-                .collect(),
-        },
-        ActivityInput::Running {
-            subject: subject.clone(),
-            turn: Some(Duration::from_millis(2500)),
-            calls: [("t".to_string(), Duration::from_millis(1500))]
-                .into_iter()
-                .collect(),
-            at,
-        },
-        ActivityInput::Retain(subject.clone()),
-        ActivityInput::Evict(subject),
     ];
     for case in cases {
         let Outgoing::Input(wire) = outgoing(&case, None) else {

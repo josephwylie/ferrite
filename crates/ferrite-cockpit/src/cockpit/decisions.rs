@@ -619,28 +619,13 @@ impl CockpitView {
             })
             .map(|decision| {
                 // Codex's patch request names no file; its gated call does.
-                let gated_path =
-                    || {
-                        open?.transcript().blocks().iter().rev().find_map(|block| {
-                            match &block.body {
-                                ferrite_core::transcript::Body::Tool(call)
-                                    if !decision.tool_use_id.is_empty()
-                                        && ferrite_pane::transcript::gated(
-                                            &call.call,
-                                            &decision.tool_use_id,
-                                        ) =>
-                                {
-                                    call.diffs
-                                        .first()
-                                        .map(|diff| diff.path.clone())
-                                        .or_else(|| {
-                                            (!call.summary.is_empty()).then(|| call.summary.clone())
-                                        })
-                                }
-                                _ => None,
-                            }
-                        })
-                    };
+                let gated_path = || {
+                    let id = &decision.tool_use_id;
+                    let gated = |call: &str| !id.is_empty() && ferrite_pane::transcript::gated(call, id);
+                    let call = open?.transcript().call(gated)?;
+                    let path = call.diffs.first().map(|diff| diff.path.clone());
+                    path.or_else(|| (!call.summary.is_empty()).then(|| call.summary.clone()))
+                };
                 let cwd = open
                     .and_then(|open| open.workspace())
                     .map(|binding| binding.cwd());

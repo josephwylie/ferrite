@@ -10,14 +10,16 @@
 
 use std::path::PathBuf;
 
-use ferrite_core::activity::{ActivityView, AgentStatus};
-use ferrite_core::transcript::BlockId;
+use ferrite_client::cockpit::ThreadView;
+use ferrite_core::activity::AgentStatus;
+use ferrite_core::transcript::{Block, BlockId, Row};
 use ferrite_core::ThreadKey;
 use ferrite_pane::pane::{AgentClock, AgentFace, AgentFaces, AgentRun};
 use ferrite_pane::transcript::{ScrollTarget, TranscriptTail};
 use gpui::{App, ClipboardItem, Context, ListOffset, ListState, SharedString, Window};
 
 use super::*;
+use ferrite_core::activity::{Subject, ToolTiming};
 
 /// Where a prompt sent again went.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,7 +80,9 @@ pub(super) fn unread(
 /// (its latest progress summary) while it runs or waits; once it has ended,
 /// its last words as its result. Every Subject's transcript reads the same
 /// faces: a subagent's own agent calls open its children.
-pub(super) fn agent_faces(activity: ActivityView<'_>) -> AgentFaces {
+pub(super) fn agent_faces(open: &ferrite_client::cockpit::ThreadView<'_>) -> AgentFaces {
+    let activity = open.activity();
+    let timing = |subject: &_, call: &_| open.timing(subject, call);
     let mut faces = AgentFaces::default();
     for (call, agent) in activity.invocations() {
         let run = agent_run(agent);
@@ -90,8 +94,9 @@ pub(super) fn agent_faces(activity: ActivityView<'_>) -> AgentFaces {
                 (!detail.is_empty()).then(|| detail.to_owned())
             })
             .flatten();
-        let result = (!live).then(|| last_words(transcript.blocks())).flatten();
-        let clock = agent_clock(activity, agent, &call);
+        let said = || activity.subject(&agent.subject())?.last_words();
+        let result = (!live).then(said).flatten();
+        let clock = agent_clock(timing, agent, &call);
         faces.insert(
             call,
             AgentFace {
@@ -118,9 +123,9 @@ fn agent_run(agent: ferrite_core::activity::AgentView<'_>) -> AgentRun {
 
 /// How long an agent has run, as its card row and its Lineage row both read
 /// it: since its turn began while it runs, else its own stored run, else the
-/// time `call` (the one that started it) took.
+/// time `call` (the one that started it) took, as `timing` has it.
 pub(super) fn agent_clock(
-    activity: ActivityView<'_>,
+    timing: impl Fn(&Subject, &str) -> Option<ToolTiming>,
     agent: ferrite_core::activity::AgentView<'_>,
     call: &str,
 ) -> Option<AgentClock> {
@@ -129,7 +134,21 @@ pub(super) fn agent_clock(
         Some(at) if live => Some(AgentClock::Since(at)),
         _ => agent.ran().map(settled_clock),
     }
-    .or_else(|| call_took(activity, agent, call))
+    .or_else(|| match timing(agent.info().parent.as_ref()?, call)? {
+        // No run of its own was observed: a background launch's clock runs on
+        // to its handback, which reports the agent's own duration.
+        ToolTiming::Done(took) => Some(AgentClock::Took(took)),
+        ToolTiming::Running(_) => None,
+    })
+}
+
+/// Every row `pane` draws of `open`: the last of its Subject's, or the passage
+/// it shows in their place.
+pub(super) fn drawn_rows<'a>(pane: &'a PaneView, open: &ThreadView<'a>) -> Vec<&'a Block> {
+    match pane.passage.as_ref().filter(|_| pane.is_main()) {
+        Some(passage) => passage.blocks.iter().collect(),
+        None => open.last(&pane.selected).rows,
+    }
 }
 
 /// A finished run's clock: placed on the wall clock when its end was
@@ -138,42 +157,6 @@ fn settled_clock(ran: ferrite_core::activity::AgentRan) -> AgentClock {
     ran.ended
         .and_then(|to| Some(AgentClock::Ran { from: to.checked_sub(ran.took)?, to }))
         .unwrap_or(AgentClock::Took(ran.took))
-}
-
-/// How long a settled agent ran where no run of its own was observed: the
-/// time its parent's `call` took. A background launch's clock runs on to
-/// its handback, which reports the agent's own duration.
-fn call_took(
-    activity: ActivityView<'_>,
-    agent: ferrite_core::activity::AgentView<'_>,
-    call: &str,
-) -> Option<AgentClock> {
-    let parent = activity.subject(agent.info().parent.as_ref()?)?;
-    match parent.timings().get(call)? {
-        ferrite_core::activity::ToolTiming::Done(took) => Some(AgentClock::Took(*took)),
-        ferrite_core::activity::ToolTiming::Running(_) => None,
-    }
-}
-
-/// What an agent said last: the prose that closes its transcript (its
-/// answer), after whatever it last ran. `SubjectView::last_words` of the rows
-/// held, read from the end alone.
-fn last_words(blocks: &[ferrite_core::transcript::Block]) -> Option<String> {
-    use ferrite_core::transcript::Body;
-    let mut words: Vec<String> = blocks
-        .iter()
-        .rev()
-        .filter(|block| !matches!(block.body, Body::TurnEnd(_) | Body::Meta(_) | Body::NextSteps(_)))
-        .map_while(|block| match &block.body {
-            Body::Paragraph { spans } | Body::Heading { spans, .. } | Body::Bullet { spans } => {
-                Some(spans.iter().map(|span| span.text.as_str()).collect::<String>())
-            }
-            _ => None,
-        })
-        .collect();
-    words.reverse();
-    let words = words.join("\n");
-    (!words.trim().is_empty()).then_some(words)
 }
 
 /// What the failure strip says of a failed turn: the provider's reason,
@@ -191,6 +174,19 @@ fn failure_words(message: &str) -> SharedString {
 }
 
 impl CockpitView {
+    /// The latest prompt the operator sent `thread`, wherever in its history
+    /// that stands. A wake is the Server's.
+    pub(super) fn latest_sent(&self, thread: ThreadKey, cx: &App) -> Option<BlockId> {
+        let rows = self.cockpit.read(cx).thread(thread)?.rows(&Subject::Main);
+        rows.iter().rev().find(|row| row.is_prompt() && !row.is_wake()).map(Row::id)
+    }
+
+    /// `thread`'s latest prompt a rewind can name.
+    pub(super) fn last_prompt(&self, thread: ThreadKey, cx: &App) -> Option<BlockId> {
+        let rows = self.cockpit.read(cx).thread(thread)?.rows(&Subject::Main);
+        rows.iter().rev().find(|row| row.prompt_id().is_some()).map(Row::id)
+    }
+
     /// The row after a transcript's last (`tail_row`). What the operator
     /// answers in it (a Decision's cards, a Retry) keeps where it is drawn
     /// in the Pane's geometry for the kit's toasts to stand clear of
@@ -277,21 +273,19 @@ impl CockpitView {
             return None;
         }
         let words = failure_words(message);
-        let blocks = open.transcript().blocks();
-        let end = blocks
-            .iter()
-            .rposition(|block| matches!(block.body, ferrite_core::transcript::Body::TurnEnd(_)));
+        let rows = open.rows(&Subject::Main);
+        let end = rows.iter().rposition(|row| row.ends_turn());
         let why = end
             .filter(|_| message == ferrite_core::transcript::TurnEnd::UNFINISHED)
-            .and_then(|end| match &blocks.get(end + 1)?.body {
-                ferrite_core::transcript::Body::Notice(reason) => Some(SharedString::from(reason.clone())),
-                _ => None,
-            });
+            .and_then(|end| rows.get(end + 1)?.notice())
+            .map(|reason| SharedString::from(reason.to_owned()));
         let when = end
-            .map(|end| &blocks[end])
-            .and_then(|block| block.at.as_deref())
+            .and_then(|end| rows[end].at())
             .and_then(ferrite_core::clock::parse_local)
             .map(|at| ferrite_core::clock::day_aware_label(at, ferrite_core::clock::now()));
+        // What a wake asked is the Server's to send again.
+        let last = rows.iter().rev().find(|row| row.is_prompt());
+        let retries = last.is_some_and(|row| !row.is_wake());
         let machine = thread.machine();
         let provider = open.provider();
         let sign_in = (self.elsewhere(machine, cx) && ferrite_core::sign_in::signed_out(provider, message))
@@ -299,7 +293,7 @@ impl CockpitView {
         let key = {
             use std::hash::{Hash, Hasher};
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            ("failure", thread, words.as_ref(), why.as_deref(), sign_in.as_deref()).hash(&mut hasher);
+            ("failure", thread, words.as_ref(), why.as_deref(), sign_in.as_deref(), retries).hash(&mut hasher);
             hasher.finish()
         };
         let geometry = pane.read(cx).geometry.clone();
@@ -314,12 +308,12 @@ impl CockpitView {
                         let _ = owner.update(cx, |view, cx| view.sign_in_cli(machine, provider, cx));
                     })
                 });
-                let retry = {
+                let retry = retries.then(|| {
                     let owner = owner.clone();
                     ferrite_pane::pane::strip_button("failure-retry", strip, "Retry", cx).on_click(move |_, _, cx| {
                         let _ = owner.update(cx, |view, cx| view.retry_failed_turn(thread, cx));
                     })
-                };
+                });
                 let presses = {
                     let geometry = geometry.clone();
                     let presses = gpui::div()
@@ -327,7 +321,7 @@ impl CockpitView {
                         .flex_shrink_0()
                         .gap(gpui::px(ferrite_ui::theme::S4))
                         .children(sign_in)
-                        .child(retry);
+                        .children(retry);
                     // The presses are what the operator answers here.
                     ferrite_ui::components::on_bounds(presses, move |at, _, _| {
                         let kept = geometry.get();
@@ -345,28 +339,22 @@ impl CockpitView {
     /// `Retry` on the failure strip: send the failed turn's prompt again,
     /// attachments and all, through the one resend path.
     pub(crate) fn retry_failed_turn(&mut self, thread: ThreadKey, cx: &mut Context<Self>) {
-        let Some(index) = self.pane_for(thread) else {
+        let failed = move |view: &Self, cx: &App| {
+            let rows = view.cockpit.read(cx).thread(thread)?.rows(&Subject::Main);
+            let last = rows.iter().rev().find(|row| row.is_prompt())?;
+            (!last.is_wake()).then(|| last.id())
+        };
+        let Some(prompt) = failed(self, cx) else {
             return;
         };
-        let prompt = self.cockpit.read(cx).thread(thread).and_then(|open| {
-            let main = open
-                .activity()
-                .subject(&ferrite_core::activity::Subject::Main)?;
-            main.transcript()
-                .blocks()
-                .iter()
-                .rev()
-                .find_map(|block| match &block.body {
-                    ferrite_core::transcript::Body::Prompt(line) => Some((line.clone(), block.wake.is_some())),
-                    _ => None,
-                })
-                // A wake's turn is the Server's to send again, not the
-                // operator's.
-                .and_then(|(line, wake)| (!wake).then_some(line))
-        });
-        if let Some(prompt) = prompt {
-            self.send_again(index, thread, prompt, cx);
-        }
+        let retry = move |view: &mut Self, words, cx: &mut Context<Self>| {
+            // Another prompt may have gone while this one was read.
+            let still = failed(view, cx) == Some(prompt);
+            if let Some(index) = view.pane_for(thread).filter(|_| still) {
+                view.send_again(index, thread, words, cx);
+            }
+        };
+        self.with_prompt(thread, prompt, "retry", retry, cx);
     }
 
     /// ⌘-click on a path target: the file in the Thread's preview, in the
@@ -400,24 +388,41 @@ impl CockpitView {
         });
     }
 
-    /// The prompt the operator is reading in Pane `index`: the latest.
-    fn reading_prompt(&self, index: usize, cx: &App) -> Option<String> {
-        self.panes
-            .get(index)?
-            .read(cx).transcript()?
-            .read(cx)
-            .reading_prompt()
+    /// `act` on the prompt the operator is reading in Pane `index`: the latest
+    /// drawn, else, under a longer turn, the latest there is. Whether there was
+    /// one.
+    fn with_reading_prompt(
+        &mut self,
+        index: usize,
+        doing: &'static str,
+        act: impl FnOnce(&mut Self, String, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(pane) = self.panes.get(index).map(|pane| pane.read(cx)) else {
+            return false;
+        };
+        let (thread, main) = (pane.thread(), pane.is_main());
+        let shown = pane.transcript().and_then(|transcript| transcript.read(cx).reading_prompt());
+        if let Some(words) = shown {
+            act(self, words, cx);
+            return true;
+        }
+        let thread = thread.filter(|_| main);
+        let latest = thread.and_then(|thread| Some((thread, self.latest_sent(thread, cx)?)));
+        if let Some((thread, prompt)) = latest {
+            self.with_prompt(thread, prompt, doing, act, cx);
+        }
+        latest.is_some()
     }
 
     /// Copy the prompt being read in Pane `index` (its words, without its
     /// attachments). Whether there was one.
     pub(crate) fn copy_reading_prompt(&mut self, index: usize, cx: &mut Context<Self>) -> bool {
-        let Some(prompt) = self.reading_prompt(index, cx) else {
-            return false;
+        let copy = |_: &mut Self, prompt, cx: &mut Context<Self>| {
+            let (words, _) = ferrite_core::prompt_files::split(prompt);
+            cx.write_to_clipboard(ClipboardItem::new_string(words));
         };
-        let (words, _) = ferrite_core::prompt_files::split(prompt);
-        cx.write_to_clipboard(ClipboardItem::new_string(words));
-        true
+        self.with_reading_prompt(index, "copy", copy, cx)
     }
 
     /// Send the prompt being read in Pane `index` again, attachments and
@@ -430,11 +435,12 @@ impl CockpitView {
         let Some(thread) = self.panes[index].thread() else {
             return false;
         };
-        let Some(prompt) = self.reading_prompt(index, cx) else {
-            return false;
+        let send = move |view: &mut Self, prompt, cx: &mut Context<Self>| {
+            if let Some(index) = view.pane_for(thread) {
+                view.send_again(index, thread, prompt, cx);
+            }
         };
-        self.send_again(index, thread, prompt, cx);
-        true
+        self.with_reading_prompt(index, "resend", send, cx)
     }
 
     /// Take `thread` back to before the prompt Block `block`, its files
@@ -447,23 +453,20 @@ impl CockpitView {
         files: bool,
         cx: &mut Context<Self>,
     ) {
-        let Some(prompt) = self.cockpit.read(cx).thread(thread).and_then(|open| {
-            open.transcript()
-                .blocks()
-                .iter()
-                .find(|shown| shown.id == block)?
-                .prompt_id
-                .clone()
-        }) else {
-            return;
+        let prompt = self.cockpit.read(cx).thread(thread).and_then(|open| {
+            let rows = open.rows(&Subject::Main);
+            let row = rows.iter().find(|row| row.id() == block)?;
+            row.prompt_id().map(str::to_owned)
+        });
+        let Some(prompt) = prompt else {
+            return self.refuse(thread, "rewind", "its history no longer has that prompt", cx);
         };
         let asked = self.cockpit.update(cx, |cockpit, _| cockpit.rewind(thread, &prompt, files, true));
         self.when_answered(
             asked,
             move |view, asked, cx| {
                 if let Err(why) = asked {
-                    view.cockpit
-                        .update(cx, |cockpit, _| cockpit.say(thread, format!("rewind refused: {why}")));
+                    view.refuse(thread, "rewind", &why.to_string(), cx);
                 }
                 cx.notify();
             },
@@ -482,28 +485,13 @@ impl CockpitView {
             move |view, asked, cx| {
                 match asked {
                     Ok(()) => view.panel.side_chat.update(cx, |chat, _| chat.forget_fork(thread)),
-                    Err(why) => view
-                        .cockpit
-                        .update(cx, |cockpit, _| cockpit.say(thread, format!("fork refused: {why}"))),
+                    Err(why) => view.refuse(thread, "fork", &why.to_string(), cx),
                 }
                 cx.notify();
             },
             cx,
         );
         cx.notify();
-    }
-
-    /// `thread`'s latest prompt a rewind can name.
-    pub(super) fn last_prompt(&self, thread: ThreadKey, cx: &App) -> Option<BlockId> {
-        self.cockpit
-            .read(cx)
-            .thread(thread)?
-            .transcript()
-            .blocks()
-            .iter()
-            .rev()
-            .find(|shown| shown.prompt_id.is_some())
-            .map(|shown| shown.id)
     }
 
     /// Scroll Pane `index`'s transcript to `target`: the top or a turn's
@@ -550,22 +538,34 @@ impl CockpitView {
         else {
             return;
         };
-        let Some(subject_view) = self
-            .cockpit
-            .read(cx)
-            .thread(thread)
-            .and_then(|open| open.activity().subject(&subject))
-        else {
+        let Some(open) = self.cockpit.read(cx).thread(thread) else {
             return;
         };
+        if open.activity().subject(&subject).is_none() {
+            return;
+        }
+        let unread = open.history_unread().is_some();
+        // What it drew stands until the rows it is to draw come. A passage has
+        // its own.
+        let waits = open.awaits(&subject);
+        let lacks = waits && self.panes[index].read(cx).shown_passage().is_none();
+        if lacks && self.panes[index].read(cx).transcript().is_some_and(|it| it.read(cx).draws_rows()) {
+            return;
+        }
+        let last = open.last(&subject);
         // What the root's own reads give, before the model is lent to the
         // transcript's update below.
         // A side chat shows none of the Thread's history its fork began
         // with, and what only the Thread's own Pane can act on is left out.
-        let began = self.panel.side_chat.read(cx).began(thread).cloned();
-        let earlier = Self::earlier_history(subject_view.transcript(), self.panes[index].read(cx).is_main())
-            .filter(|_| began.is_none());
-        let delegates = self.delegate_faces(thread, subject_view.transcript(), cx);
+        let began = self.panel.side_chat.read(cx).began(thread);
+        // Its first row, once it was asked something.
+        let begins = began.map(|began| began.first(&open.rows(&Subject::Main)));
+        // Main's whole history can be copied out: its Server reads the log
+        // (`copy_transcript`).
+        let copyable = self.panes[index].read(cx).is_main();
+        let earlier = (!last.starts && !waits && begins.is_none())
+            .then_some(ferrite_pane::transcript::Earlier { copyable, unread, latest: true });
+        let delegates = self.delegate_faces(thread, &drawn_rows(self.panes[index].read(cx), &open), cx);
         let parent = self.delegator_link(index, cx);
         let tail = self.transcript_tail(index, cx);
         let solo = self.on_plane(thread, cx);
@@ -595,7 +595,7 @@ impl CockpitView {
             let Some(subject_view) = open.activity().subject(&subject) else {
                 return;
             };
-            let revision = subject_view.presentation_revision();
+            let revision = open.presentation_revision(&subject);
             let status = pane::transcript_status(subject_view.status(), subject_view.fresh());
             // The gated call hides while its Decision waits as the tail row.
             let pending_call = tail
@@ -619,14 +619,14 @@ impl CockpitView {
                 focused,
                 reduce_motion,
             });
-            let mut agents = match began {
+            let mut agents = match begins {
                 Some(_) => Default::default(),
-                None => transcript_glue::agent_faces(open.activity()),
+                None => transcript_glue::agent_faces(&open),
             };
             for (call, face) in delegates {
                 agents.insert(call, face);
             }
-            let rewind = transcript_glue::rewind_gate(&open).filter(|_| began.is_none());
+            let rewind = transcript_glue::rewind_gate(&open).filter(|_| begins.is_none());
             // A subagent's tab draws no Composer to quote into.
             let quotes = pane.read(cx).is_main();
             let unread = match quotes {
@@ -669,7 +669,6 @@ impl CockpitView {
                 Some(passage) => passage.present(presentation),
                 None => presentation,
             };
-            let transcript = subject_view.transcript();
             entity.update(cx, |view, cx| {
                 view.reconcile(
                     presentation,
@@ -677,10 +676,11 @@ impl CockpitView {
                         let blocks = match &passage {
                             Some(passage) => passage.blocks.clone(),
                             None => {
-                                let blocks = pane::rendered_window(transcript.blocks());
-                                let before = transcript.blocks().len() - blocks.len();
-                                let inherited = began.map_or(0, |began| began.inherited(transcript.blocks()));
-                                blocks[inherited.saturating_sub(before)..].into()
+                                let mut rows = open.last(&subject).rows;
+                                if let Some(first) = begins {
+                                    rows.retain(|row| first.is_some_and(|first| row.id >= first));
+                                }
+                                rows.into_iter().cloned().collect()
                             }
                         };
                         ferrite_pane::transcript::TranscriptBody {
@@ -695,20 +695,6 @@ impl CockpitView {
                 );
             });
         });
-    }
-
-    /// Whether the Thread began before the first row `transcript` draws: its
-    /// Blocks were dropped to the limit, or the pane's window is cut from
-    /// them. Main's whole history can be copied out: its Server replays the
-    /// log (`copy_transcript`).
-    pub(super) fn earlier_history(
-        transcript: &ferrite_core::transcript::Transcript,
-        main: bool,
-    ) -> Option<ferrite_pane::transcript::Earlier> {
-        let dropped = transcript.earlier_dropped();
-        let cut = pane::rendered_window(transcript.blocks()).len()
-            < transcript.blocks().len();
-        (dropped || cut).then_some(ferrite_pane::transcript::Earlier { copyable: main, latest: true })
     }
 
     /// Whether `thread`'s Pane is the window's plane, on its black ground,
@@ -729,30 +715,6 @@ impl CockpitView {
         );
         shown.extend(self.side_chat_pane(cx));
         shown.into_iter().for_each(|index| self.sync_transcript(index, cx));
-    }
-
-    /// Core's child-retention budget evicted these Subjects. Release only
-    /// their retained row trees; normal tab switches retain scroll state.
-    pub(super) fn release_evicted_transcripts(
-        &mut self,
-        index: usize,
-        changed: &[ferrite_client::cockpit::SubjectUpdate],
-        cx: &mut gpui::App,
-    ) {
-        let Some(thread) = self.panes[index].thread() else {
-            return;
-        };
-        let Some(activity) = self.cockpit.read(cx).thread(thread).map(|thread| thread.activity()) else {
-            return;
-        };
-        let evicted: Vec<ferrite_core::activity::Subject> = changed
-            .iter()
-            .map(|change| activity.canonical_subject(&change.subject))
-            .filter(|subject| activity.subject(subject).is_some_and(|subject| !subject.retained()))
-            .collect();
-        for subject in evicted {
-            self.panes[index].release_transcript(&subject, cx);
-        }
     }
 
     /// PageUp, PageDown, Home or End on the focused Pane's transcript; the
@@ -1002,13 +964,17 @@ impl CockpitView {
             return;
         }
         let open = self.cockpit.read(cx).thread(thread);
-        let subject = open.and_then(|open| open.activity().subject(&pane.selected));
-        let newest = subject.into_iter().flat_map(|subject| subject.transcript().blocks());
-        // The transcript can hold older pages, which core does not.
+        // Rows on their way back name what is open among them.
+        if open.is_some_and(|open| open.awaits(&pane.selected)) {
+            return;
+        }
+        // What a passage stands in for is drawn again once it goes.
+        let last = open.into_iter().flat_map(|open| open.last(&pane.selected).rows);
+        // It can draw older pages than those.
         let older = pane.transcript().into_iter().flat_map(|transcript| transcript.read(cx).older_blocks());
         let passage = pane.passage.iter().flat_map(|passage| passage.blocks.iter());
         let mut read = Vec::new();
-        for block in newest.chain(older).chain(passage) {
+        for block in last.chain(older).chain(passage) {
             if gone.is_empty() {
                 break;
             }

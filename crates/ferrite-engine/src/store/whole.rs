@@ -19,7 +19,7 @@ impl ThreadSnapshot {
         }
         self.records.iter().rev().find_map(|record| match record {
             Record::Init { session_id, .. } => Some(Some(session_id.as_str())),
-            Record::ConversationReset { session_id } => Some(Some(session_id.as_str())),
+            Record::ConversationReset { session_id } => Some(Some(session_id.as_str()).filter(|id| !id.is_empty())),
             Record::ResumeAt { session, .. } => Some(Some(session.as_str())),
             Record::Handover { .. } => Some(None),
             _ => None,

@@ -33,7 +33,7 @@ pub use block::{code, Grid};
 pub use composer::model_label;
 pub use composer::{
     attach_button, composer_row_limit, head_machine, head_word, mode_chip, model_effort_chip,
-    offers_import, ChipMark, ModelChip, permission_mode_label, primary_button, queued_close,
+    ChipMark, ModelChip, permission_mode_label, primary_button, queued_close,
     queued_count, queued_edit, queued_send_now, queued_sends_now, queued_takes_back,
     toolbar_chip, ComposerControls, Primary,
 };
@@ -95,6 +95,10 @@ use ferrite_ui::theme;
 use ferrite_ui::theme::*;
 
 
+/// How many Subagents a Pane has left keep their transcripts, scrolled where
+/// they were. An operator goes back to the last few.
+const LEFT_KEPT: usize = 4;
+
 /// One Pane's view state: what the window owns per Pane. Everything it
 /// shows lives in core; this is the keyboard, the scrollback position, and
 /// its cached strings.
@@ -115,12 +119,13 @@ pub struct PaneView {
     pub selected: Subject,
     pub generation: u64,
     pub rich: crate::rich::TextCache,
-    pub history_error: Option<String>,
     pub request_error: Option<(ferrite_core::activity::DecisionHandle, String)>,
     /// Retained, virtualized transcript entities keyed by Subject. The pane
     /// still owns chrome and cross-pane coordination; each Subject owns its
     /// expensive row tree, scroll position and native text cache.
     pub transcripts: HashMap<Subject, Entity<crate::transcript::TranscriptView>>,
+    /// The Subagents it left whose transcripts it still has, the latest last.
+    left: Vec<Subject>,
     subject_views: HashMap<Subject, TranscriptViewport>,
     /// What Main's transcript draws in place of its live rows, once the
     /// operator went to a message those do not hold.
@@ -322,9 +327,9 @@ impl PaneView {
             selected: Subject::Main,
             generation: 0,
             rich,
-            history_error: None,
             request_error: None,
             transcripts: HashMap::from([(Subject::Main, transcript)]),
+            left: Vec::new(),
             subject_views: HashMap::new(),
             selection_scope: gpui::base::TextSelectionScopeId::new(),
             transcript_focus,
@@ -372,9 +377,9 @@ impl PaneView {
             selected: Subject::Main,
             generation: 0,
             rich,
-            history_error: None,
             request_error: None,
             transcripts: HashMap::from([(Subject::Main, transcript)]),
+            left: Vec::new(),
             subject_views: HashMap::new(),
             selection_scope: gpui::base::TextSelectionScopeId::new(),
             transcript_focus,
@@ -435,15 +440,6 @@ impl PaneView {
         self.transcripts.get(&self.selected).cloned()
     }
 
-    /// Core evicted this Subject's rendered projection. Drop its heavy view;
-    /// ordinary Subject switches retain their entity and scroll position.
-    pub fn release_transcript(
-        &mut self,
-        subject: &Subject,
-    ) -> Option<Entity<crate::transcript::TranscriptView>> {
-        self.transcripts.remove(subject)
-    }
-
     /// Each Subject keeps one retained transcript entity while hidden. The
     /// entity itself owns scroll/layout state; this map only preserves the
     /// identity across Subject switches and roster redraws.
@@ -469,17 +465,19 @@ impl PaneView {
         transcript
     }
 
+    /// Show `subject`. The transcript it let go for that (`LEFT_KEPT`), so the
+    /// caller can stop hearing it.
     pub fn select_subject<T: 'static>(
         &mut self,
         subject: Subject,
         generation: u64,
         cx: &mut Context<T>,
-    ) {
+    ) -> Option<Entity<crate::transcript::TranscriptView>> {
         if self.selected == subject {
             if self.generation != generation {
                 self.generation = generation;
             }
-            return;
+            return None;
         }
         self.rich.clear_output_selection(&self.text_namespace(), cx);
         let mut next = self
@@ -500,10 +498,13 @@ impl PaneView {
         std::mem::swap(&mut next.generation, &mut self.generation);
         std::mem::swap(&mut next.selection_scope, &mut self.selection_scope);
         std::mem::swap(&mut next.disclosure, &mut self.disclosure);
-        self.subject_views
-            .insert(std::mem::replace(&mut self.selected, subject), next);
+        let left = std::mem::replace(&mut self.selected, subject);
+        self.subject_views.insert(left.clone(), next);
         self.ensure_transcript(cx);
-        self.history_error = None;
+        self.left.retain(|it| *it != self.selected);
+        self.left.extend((left != Subject::Main).then_some(left));
+        let goes = (self.left.len() > LEFT_KEPT).then(|| self.left.remove(0))?;
+        self.transcripts.remove(&goes)
     }
 
     /// The provider said `from` is `to`: the Pane keeps one Subject of
@@ -527,10 +528,14 @@ impl PaneView {
         if let Some(old) = self.subject_views.remove(&from) {
             self.subject_views.entry(to.clone()).or_insert(old);
         }
+        self.left.retain(|it| *it != from);
         let old = self.transcripts.remove(&from)?;
         match self.transcripts.entry(to) {
             std::collections::hash_map::Entry::Occupied(_) => Some(old),
             std::collections::hash_map::Entry::Vacant(slot) => {
+                if *slot.key() != self.selected {
+                    self.left.push(slot.key().clone());
+                }
                 slot.insert(old);
                 None
             }
@@ -698,6 +703,8 @@ pub struct PaneWiring {
     /// An empty Thread's hero (`Hero`): it stands centred over its body
     /// until the first prompt.
     pub start: Option<Hero>,
+    /// Its rows are on their way and it draws none meanwhile.
+    pub reading: bool,
     /// The Thread details card, laid over the body's top right.
     pub details: Option<AnyElement>,
     /// What the Thread offers when its provider lost the conversation it
@@ -755,6 +762,7 @@ pub fn render_pane(
         menu,
         toolbar,
         start,
+        reading,
         details,
         resume_offer,
     } = wiring;
@@ -822,6 +830,17 @@ pub fn render_pane(
                     .flex()
                     .flex_col()
                     .child(start_block(hero, None))
+            }))
+            .children(reading.then(|| {
+                let words = components::quiet("pane-reading", "Reading\u{2026}");
+                // Most histories are here before anyone would read it.
+                let words = ferrite_ui::motion::fade_in(
+                    "pane-reading-in",
+                    words,
+                    ferrite_ui::motion::FADE_QUICK.after(150),
+                    1.,
+                );
+                div().absolute().inset_0().flex().flex_col().text_size(px(T_MD)).child(words)
             }))
             .children(details),
     );
@@ -1331,17 +1350,6 @@ pub fn check_row(index: usize, run: &Check) -> Stateful<Div> {
             row.hover_raised(format!("check-row-{index}"))
                 .press_raised()
         })
-}
-
-/// How many of a transcript's newest Blocks a Pane draws.
-const RENDERED_BLOCKS: usize = 200;
-
-/// The rendered tail of a transcript — the window `body` draws and the
-/// selection overlay resolves against (#27). One function, two callers, so
-/// the wash can never resolve against a different window than is drawn.
-pub fn rendered_window(blocks: &[Block]) -> &[Block] {
-    let tail = blocks.len().saturating_sub(RENDERED_BLOCKS);
-    &blocks[tail..]
 }
 
 /// The text of an approval's command well: a command's source, else the
@@ -1888,7 +1896,7 @@ mod tests {
                     selection_scope: gpui::base::TextSelectionScopeId::new(),
                     thread: self.thread,
                     namespace: "pane-block-test".into(),
-                    content_revision: (1, 0),
+                    content_revision: (1, 0, 0),
                     display_revision: self.display_revision,
                     signal_status: Some(Status::Idle),
                     focused: true,
@@ -3216,33 +3224,6 @@ mod tests {
         ] {
             assert_eq!(check_word(state, detail), word, "{state:?} {detail}");
         }
-    }
-
-    /// #11: import is offered exactly while a Thread has no conversation —
-    /// at rest, with nothing in its transcript but Ferrite's own notices
-    /// and bookkeeping. The first prompt retires the offer; a refused pick
-    /// (a Notice) does not.
-    #[test]
-    fn import_is_offered_only_while_the_thread_has_no_conversation() {
-        assert!(!offers_import(None), "a parked Pane offers nothing");
-
-        let mut fresh = Transcript::default();
-        assert!(offers_import(Some(&fresh)));
-        fresh.apply(Input::Notice("cannot import x: not a session file".into()));
-        fresh.apply(Input::Revived);
-        assert!(
-            offers_import(Some(&fresh)),
-            "Ferrite's own out-of-band lines keep the door open"
-        );
-        fresh.apply(Input::Prompt("hello".into()));
-        assert!(
-            !offers_import(Some(&fresh)),
-            "the first prompt is a conversation"
-        );
-
-        let mut streaming = Transcript::default();
-        streaming.apply(Input::Event(SessionEvent::TextDelta { text: "x".into() }));
-        assert!(!offers_import(Some(&streaming)), "not at rest");
     }
 
     /// The queue strip counts what waits, Claude's words.

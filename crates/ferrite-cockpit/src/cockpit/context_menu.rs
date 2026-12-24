@@ -8,6 +8,7 @@
 
 use super::menu_button::Edge;
 use super::*;
+use ferrite_core::activity::Subject;
 use ferrite_pane::link_target::{thread_link, Open};
 use ferrite_core::spawn::NoConsoleWindow;
 
@@ -263,21 +264,21 @@ const PARTIAL_HISTORY: &str =
 pub(super) const SUBMENU: &str = "context-submenu";
 
 impl CockpitView {
-    /// `thread`'s conversation to the clipboard. Once the view dropped its
-    /// oldest Blocks, the whole of it is asked of the Thread's Server, which
+    /// `thread`'s conversation to the clipboard. Where the Pane draws less than
+    /// all of it, the whole of it is asked of the Thread's Server, which
     /// replays its log, on this computer and on a Machine alike. When that
-    /// read fails, the kept part is copied and says it is partial; a Server
+    /// read fails, the drawn part is copied and says it is partial; a Server
     /// too old to replay it is named, to update.
     pub(super) fn copy_transcript(&mut self, thread: ThreadKey, cx: &mut Context<Self>) {
         let Some(open) = self.cockpit.read(cx).thread(thread) else {
             return;
         };
-        let kept = plain_text(open.transcript().blocks());
-        if kept.is_empty() {
-            return;
-        }
-        if !open.transcript().earlier_dropped() {
-            cx.write_to_clipboard(ClipboardItem::new_string(kept));
+        let last = open.last(&Subject::Main);
+        let kept = plain_text(&last.rows);
+        if last.starts {
+            if !kept.is_empty() {
+                cx.write_to_clipboard(ClipboardItem::new_string(kept));
+            }
             return;
         }
         let place = self.place_of(thread.machine(), cx);

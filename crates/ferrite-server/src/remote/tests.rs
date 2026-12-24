@@ -262,6 +262,7 @@ mod network {
                             version: env!("CARGO_PKG_VERSION").into(),
                         },
                         capabilities: Vec::new(),
+                        history: None,
                     },
                 )
                 .unwrap();
@@ -495,6 +496,7 @@ mod network {
                 generation: protocol::GENERATION,
                 client: Peer { name: "fragmented upload".into(), version: "test".into() },
                 capabilities: Vec::new(),
+                history: None,
             })?;
             assert!(matches!(lines.next_message::<ServerMessage>()?,
                 Some(ServerMessage::Welcome { error: None, .. })));

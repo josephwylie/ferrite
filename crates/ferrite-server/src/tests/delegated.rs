@@ -513,7 +513,7 @@ fn only_the_window_answers_a_capped_threads_decision_with_a_remembered_choice() 
         serde_json::json!({ "cwd": harness.dir, "mode": "approval_required" }),
     ));
     let provider = harness.sessions.recv_timeout(PATIENCE).unwrap();
-    window.watch(thread, None);
+    window.watch(thread);
     provider.send(remembering_decision()).unwrap();
     until_blocked(&mut window, thread);
     for (id, answer) in [
@@ -562,7 +562,7 @@ fn an_uncapped_threads_decision_takes_a_remembered_choice_over_the_api() {
     let harness = start("delegated-remembered-uncapped");
     let mut window = attach(&harness.address);
     let (thread, provider) = open(&mut window, &harness);
-    window.watch(thread, None);
+    window.watch(thread);
     provider.send(remembering_decision()).unwrap();
     until_blocked(&mut window, thread);
     let mut caller = call(&harness);

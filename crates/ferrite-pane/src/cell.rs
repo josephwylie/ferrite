@@ -581,7 +581,10 @@ fn content(
         drop_target,
         thread: open,
     };
+    let shown = pane.read(cx);
+    let draws = shown.transcript().is_some_and(|transcript| transcript.read(cx).draws_rows());
     let wiring = pane::PaneWiring {
+        reading: !draws && open.awaits(&shown.selected),
         transcript: retained_transcript,
         attachments,
         menu,
@@ -594,7 +597,7 @@ fn content(
         start: inputs
             .facts
             .as_ref()
-            .filter(|_| !sheet_up && pane.read(cx).is_main() && open.transcript().blocks().is_empty())
+            .filter(|_| !sheet_up && pane.read(cx).is_main() && open.is_blank())
             .map(|(project, _)| match project.clone() {
                 Some(project) => pane::Hero::Project(project),
                 None => pane::Hero::Scratch,

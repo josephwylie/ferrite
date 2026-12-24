@@ -7,25 +7,29 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io;
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use super::{mirror, parked, remote, shared, Ask, Asked, Said, Unread};
+use ferrite_core::activity::Subject;
 use ferrite_core::clock::ServerClock;
 use ferrite_core::local_server::LocalServer;
 use ferrite_core::machine::Bridge;
 use ferrite_core::machine_load::MachineLoad;
 use ferrite_core::pane_update::PaneUpdate;
 use ferrite_core::protocol::{
-    CliAction, Done, GitHubAsk, Op, ReviewPullRequest, ReviewPullRequests, ServerMessage, WireError,
+    CliAction, ClientMessage, Done, GitHubAsk, Op, ReviewPullRequest, ReviewPullRequests, ServerMessage, WireError,
     WirePrFilter,
 };
 use ferrite_core::provider::Provider;
 use ferrite_core::pull_request::PrWrite;
 use ferrite_core::roster::{BootstrapResult, Bootstrapped, DraftId, Roster};
 use ferrite_core::search;
+use ferrite_core::thread_log::page::Page;
+use ferrite_core::transcript::BlockId;
 use ferrite_core::{MachineId, MachineKey, ProjectKey, ThreadId, ThreadKey};
 use ferrite_reviewr::ferrite::{Bases, FileSides, Read};
 use ferrite_reviewr::git::{CommitRow, WorktreeEntry};
@@ -72,13 +76,7 @@ pub(super) struct HeldMachine {
 }
 
 impl HeldMachine {
-    /// `limits` are what its Engine's Activity retains, so its mirrors
-    /// retain the same.
-    pub(super) fn new(
-        link: Box<dyn Link>,
-        limits: ferrite_core::activity::ActivityLimits,
-        saved_as: MachineKey,
-    ) -> Self {
+    pub(super) fn new(link: Box<dyn Link>, saved_as: MachineKey) -> Self {
         Self {
             id: MachineId::mint(),
             saved_as,
@@ -86,7 +84,7 @@ impl HeldMachine {
             arrived: false,
             parked: parked::Parked::default(),
             synced: Vec::new(),
-            mirrors: mirror::Mirrors::retaining(limits),
+            mirrors: mirror::Mirrors::default(),
             shared: shared::Shared::new(),
             told: None,
             seen_told: BTreeMap::new(),
@@ -149,7 +147,6 @@ impl HeldMachine {
                     self.shared.attached(&snapshot);
                     self.parked.attached(&snapshot);
                     self.mirrors.retain(&self.shared.open);
-                    self.mirrors.restore_decisions(&snapshot.decisions);
                     for state in snapshot.threads {
                         self.mirrors.receive(
                             ServerMessage::Thread {
@@ -306,16 +303,15 @@ impl HeldMachine {
             })
     }
 
-    /// The Threads this window streams whole from this machine: those it
-    /// draws at Transcript level, and on this computer those drawn or at
-    /// work within `UNWATCH_AFTER`. Another machine is a round trip and a
-    /// link away, so its Threads stream whole only while drawn (F-A2):
-    /// their status, Decisions and Notices arrive all the same. Until the
-    /// window says what it draws, or while its Engine sends no digests to
-    /// read the rest from, every open one.
+    /// The Threads this window streams from this machine: those it draws at
+    /// Transcript level, and on this computer those drawn or at work within
+    /// `UNWATCH_AFTER`. Another machine is a round trip and a link away, so
+    /// its Threads stream only while drawn (F-A2): their status, Decisions
+    /// and Notices arrive all the same. Until the window says what it draws,
+    /// every open one.
     fn watched(&self) -> Vec<ThreadId> {
         let open = &self.shared.open;
-        let Some(drawn) = self.drawn.as_ref().filter(|_| self.mirrors.digested()) else {
+        let Some(drawn) = &self.drawn else {
             return open.clone();
         };
         let now = ferrite_core::clock::instant();
@@ -344,7 +340,24 @@ impl HeldMachine {
         if let Some(drawn) = &mut self.drawn {
             drawn.retain(&self.shared.open);
         }
-        self.link.stream(&watched, &mut self.mirrors);
+        self.mirrors.watch_only(&watched);
+        self.catch_up();
+    }
+
+    /// Ask for what the mirrors lack of what they stream. The rest of what
+    /// they ask waits for the Server's answers, which come as messages do.
+    pub(super) fn catch_up(&mut self) {
+        let boot = self.boot();
+        while self.link.reaches_server() {
+            let says = self.mirrors.say();
+            let answers: Vec<_> = says.into_iter().flat_map(|says| self.link.say(says)).collect();
+            if answers.is_empty() {
+                return;
+            }
+            for answer in answers {
+                self.mirrors.receive(answer, boot);
+            }
+        }
     }
 
     /// Tell the Engine what changed of what only this window knows of this
@@ -464,9 +477,9 @@ pub(super) trait Link {
     /// not come in time; at once when it cannot go.
     fn ask_act(&mut self, op: Op, answer: remote::Answer);
 
-    /// Stream exactly `watched` into `mirrors`, each from where its mirror
-    /// left off; the rest stop.
-    fn stream(&mut self, watched: &[ThreadId], mirrors: &mut mirror::Mirrors);
+    /// Tell its Engine what a mirror has to of the history it follows. What
+    /// is answered at once, by an Engine in this process, is given back.
+    fn say(&mut self, message: ClientMessage) -> Vec<ServerMessage>;
 
     /// A Draft's first send: the Thread it became when it started at once,
     /// else `None`, and it settles in `poll`.
@@ -518,6 +531,14 @@ pub(super) trait Link {
     /// Main's whole transcript as plain text, read back from the log by
     /// its machine's Server.
     fn read_transcript(&mut self, thread: ThreadId) -> Ask<String>;
+
+    /// The page of `subject`'s history that holds the rows `names` spans.
+    fn read_rows(
+        &mut self,
+        thread: ThreadId,
+        subject: Subject,
+        names: &RangeInclusive<BlockId>,
+    ) -> Ask<Page>;
 
     fn search_files(
         &mut self,

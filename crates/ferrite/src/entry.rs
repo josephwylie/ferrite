@@ -62,6 +62,7 @@ fn stop_browser_smoke_server() -> i32 {
                     version: env!("CARGO_PKG_VERSION").into(),
                 },
                 capabilities: Vec::new(),
+                history: None,
             },
         )?;
         attached

@@ -613,7 +613,7 @@ pub(super) mod tests {
         prompt(&mut transcript, "go");
         text(&mut transcript, "Done.\n\n");
         let earlier = RowShape {
-            earlier: Some(crate::transcript::Earlier { copyable: true, latest: true }),
+            earlier: Some(crate::transcript::Earlier { copyable: true, unread: false, latest: true }),
             ..shape()
         };
         assert_eq!(kinds(&transcript, &earlier)[..2], [Boundary, Prompt]);
@@ -637,7 +637,7 @@ pub(super) mod tests {
         };
         assert_eq!(kinds(&transcript, &delegated)[..2], [Parent, Prompt]);
         let both = RowShape {
-            earlier: Some(crate::transcript::Earlier { copyable: false, latest: true }),
+            earlier: Some(crate::transcript::Earlier { copyable: false, unread: false, latest: true }),
             ..delegated
         };
         assert_eq!(kinds(&transcript, &both)[..3], [Boundary, Parent, Prompt]);

@@ -12,7 +12,7 @@ use ferrite_client::cockpit::ServerState;
 use ferrite_core::delegate::{self, DelegateId, Delegated};
 use ferrite_core::notifications::{DecisionNoticeId, RequestKind};
 use ferrite_core::server::ServerId;
-use ferrite_core::transcript::{Body, Transcript};
+use ferrite_core::transcript::{Block, Body};
 use ferrite_core::{DelegatedFrom, MachineId};
 use ferrite_pane::pane::{AgentClock, AgentFace, AgentRun, Elsewhere};
 use ferrite_pane::transcript::{ParentLink, TranscriptTail};
@@ -124,7 +124,7 @@ impl CockpitView {
         }
     }
 
-    /// The rows of the `delegate_task` calls in `transcript` (T3's
+    /// The rows of the `delegate_task` calls among `drawn` (T3's
     /// `SubagentTimelineLink` for a task in a linked environment): each
     /// call's Delegate as `thread`'s digest says it, by the call, `on` the
     /// machine it went to and opening its Thread there while this window
@@ -132,7 +132,7 @@ impl CockpitView {
     pub(super) fn delegate_faces(
         &self,
         thread: ThreadKey,
-        transcript: &Transcript,
+        drawn: &[&Block],
         cx: &App,
     ) -> Vec<(String, AgentFace)> {
         let Some(delegates) = self
@@ -143,8 +143,7 @@ impl CockpitView {
         else {
             return Vec::new();
         };
-        transcript
-            .blocks()
+        drawn
             .iter()
             .filter_map(|block| match &block.body {
                 Body::Tool(tool) => Some(tool),
@@ -159,17 +158,18 @@ impl CockpitView {
             .collect()
     }
 
-    /// The Delegate call `call` of `thread`'s `subject` started, by its
+    /// The Delegate that `call`, which Pane `index` draws, started, by its
     /// Server and its Thread there.
-    pub(super) fn delegate_of_call(
-        &self,
-        thread: ThreadKey,
-        subject: &ferrite_core::activity::Subject,
-        call: &str,
-        cx: &App,
-    ) -> Option<(ServerId, ThreadId)> {
+    pub(super) fn delegate_of_call(&self, index: usize, call: &str, cx: &App) -> Option<(ServerId, ThreadId)> {
+        let pane = self.panes.get(index)?.read(cx);
+        let thread = pane.thread()?;
         let open = self.cockpit.read(cx).thread(thread)?;
-        let id = delegate::started_by(open.activity().subject(subject)?.transcript().tool(call)?)?;
+        let drawn = transcript_glue::drawn_rows(pane, &open);
+        let mut calls = drawn.iter().filter_map(|block| match &block.body {
+            Body::Tool(tool) => Some(tool),
+            _ => None,
+        });
+        let id = delegate::started_by(calls.find(|tool| tool.call == call)?)?;
         let delegated = self
             .facts
             .get(thread)?

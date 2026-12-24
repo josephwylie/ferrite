@@ -12,7 +12,11 @@
 //! (`side_chat_inputs`, asked with the forks its tabs hold); what it asks
 //! it says as a `SideChatEvent`.
 
+use std::ops::RangeInclusive;
+
+use ferrite_core::activity::Subject;
 use ferrite_core::replies::Reply;
+use ferrite_core::transcript::{plain_text, Block, BlockId};
 use ferrite_core::ThreadKey;
 use ferrite_prs::side_chat::{Began, Fork, Forks, SideChatEvent, SideChatInputs, SideChatView};
 use ferrite_ui::source::Source;
@@ -152,7 +156,7 @@ impl CockpitView {
     /// fork's history.
     fn held_history(&self, fork: ThreadKey, cx: &gpui::App) -> Option<Began> {
         let open = self.cockpit.read(cx).thread(fork)?;
-        open.history_loaded().then(|| Began::after(open.transcript().blocks()))
+        open.history_loaded().then(|| Began::after(&open.rows(&Subject::Main)))
     }
 
     /// Each fork whose history has landed since its tab took it says where
@@ -417,29 +421,23 @@ impl CockpitView {
         if busy(owner) {
             return Some("Available when the main thread is idle.");
         }
-        let replied = fork
-            .and_then(|fork| self.side_run(fork, cx))
-            .is_some_and(|run| !run.is_empty());
+        let replied = fork.is_some_and(|fork| self.side_run(fork, cx).is_some());
         (!replied).then_some("Available after a finished reply.")
     }
 
-    /// `fork`'s latest run, its question and the reply, as plain text: None
-    /// while the fork is answering or has not answered.
-    fn side_run(&self, fork: &Fork, cx: &gpui::App) -> Option<String> {
-        use ferrite_core::transcript::{Body, Status};
+    /// The rows of `fork`'s latest run, its question to the end of the reply:
+    /// None while the fork is answering or has not answered.
+    fn side_run(&self, fork: &Fork, cx: &gpui::App) -> Option<RangeInclusive<BlockId>> {
+        use ferrite_core::transcript::Status;
         let open = self.cockpit.read(cx).thread(fork.thread)?;
-        let transcript = open.transcript();
-        if transcript.status() != Status::Idle {
+        if open.transcript().status() != Status::Idle {
             return None;
         }
-        let blocks = transcript.blocks();
-        let blocks = &blocks[fork.began.as_ref()?.inherited(blocks)..];
-        let asked = blocks.iter().rposition(|block| matches!(block.body, Body::Prompt(_)))?;
-        let run = &blocks[asked..];
-        if run.len() < 2 {
-            return None;
-        }
-        Some(ferrite_core::transcript::plain_text(run).trim().to_string())
+        let rows = open.rows(&Subject::Main);
+        let first = fork.began.as_ref()?.first(&rows)?;
+        let asked = rows.iter().rev().find(|row| row.is_prompt())?.id();
+        let last = open.last(&Subject::Main).rows.last()?.id;
+        (asked >= first && last > asked).then_some(asked..=last)
     }
 
     /// Bring back: `fork`'s latest run goes into the main Thread's next
@@ -450,19 +448,28 @@ impl CockpitView {
         if self.bring_back_blocked(owner, Some(fork), cx).is_some() {
             return;
         }
-        let (Some(run), Some(index)) = (self.side_run(fork, cx), self.pane_for(owner)) else {
+        let Some(run) = self.side_run(fork, cx) else {
             return;
         };
-        let quote = ferrite_core::replies::compose(&[Reply::new(format!("From a side chat:\n{run}"), "")], "");
-        self.panes[index]
-            .composer(cx)
-            .update(cx, |composer, cx| composer.insert(&format!("{quote}\n\n"), cx));
-        window.push_notification(
-            Notification::new()
+        let window = window.window_handle();
+        let quote = move |view: &mut Self, rows: Vec<Block>, cx: &mut Context<Self>| {
+            let Some(index) = view.pane_for(owner) else {
+                return;
+            };
+            let run = plain_text(&rows);
+            let run = format!("From a side chat:\n{}", run.trim());
+            let quote = ferrite_core::replies::compose(&[Reply::new(run, "")], "");
+            view.panes[index]
+                .composer(cx)
+                .update(cx, |composer, cx| composer.insert(&format!("{quote}\n\n"), cx));
+            let said = Notification::new()
                 .title("Brought back")
-                .message("The main thread gets this side chat with your next message there."),
-            cx,
-        );
-        cx.notify();
+                .message("The main thread gets this side chat with your next message there.");
+            cx.defer(move |cx| {
+                let _ = window.update(cx, |_, window, cx| window.push_notification(said, cx));
+            });
+            cx.notify();
+        };
+        self.with_rows(fork.thread, run, "bring back", quote, cx);
     }
 }

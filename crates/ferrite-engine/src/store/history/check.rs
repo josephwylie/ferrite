@@ -262,7 +262,12 @@ impl Report {
     /// Answers how many of those come before.
     fn rows(&mut self, whole: SubjectView, reader: &Reader, subject: &Subject) -> Option<usize> {
         let who = who(subject);
-        let (all, shown) = (rows(whole.transcript().blocks()), reader.rows(subject));
+        let (mut all, mut shown) = (rows(whole.transcript().blocks()), reader.rows(subject));
+        // A window that opens has a call still being written after all that the
+        // log says, wherever it began.
+        for rows in [&mut all, &mut shown] {
+            rows.sort_by_key(|(_, block)| block.is_some_and(|block| reader.is_draft(subject, block)));
+        }
         let Some(left) = all.len().checked_sub(shown.len()) else {
             let what = format!("{who}: more Blocks than the log");
             self.differ(what, &all, &shown);
@@ -290,6 +295,27 @@ impl Report {
             }
         }
         Some(left)
+    }
+
+    /// What a Pane draws of `subject`, its last `most` rows, against all that
+    /// `reader` has of it and the `all` rows there are.
+    #[cfg(test)]
+    pub(super) fn last_rows(&mut self, reader: &Reader, subject: &Subject, most: usize, all: usize) {
+        let last = reader.last(subject, most);
+        let has = reader.rows(subject);
+        let expected = &has[has.len() - most.min(has.len())..];
+        let drawn: Vec<Row> = last.rows.iter().map(|row| (row.id, Some(*row))).collect();
+        if drawn != expected {
+            self.differ(format!("{}: the last rows", who(subject)), expected, &drawn);
+        }
+        if drawn.len() != most.min(all) {
+            self.differ(format!("{}: how many last rows", who(subject)), most.min(all), drawn.len());
+        }
+        // Of just as many as it draws, it need not know that no more are.
+        let starts = [all < most, all <= most];
+        if !starts.contains(&last.starts) {
+            self.differ(format!("{}: whether its last rows are all", who(subject)), starts, last.starts);
+        }
     }
 
     /// The rows `reader` has of `subject`, names and all, against those
@@ -450,8 +476,7 @@ impl fmt::Display for Report {
 /// `LogPages::check` compares.
 pub fn index(log: &Path) -> Result<(LogPages, Duration), LoadError> {
     let began = Instant::now();
-    let base = 2 * ActivityLimits::default().content_bytes_per_subject as u64;
-    let mut history = LogPages::of(LogFile::at(log), Weak::new(), base, CUTS);
+    let mut history = LogPages::of(LogFile::at(log), Weak::new(), CUTS);
     history.read_on(END)?;
     Ok((history, began.elapsed()))
 }

@@ -116,7 +116,7 @@ fn hand_off(name: &str) -> serde_json::Value {
         assert!(matches!(reply, ServerMessage::Reply { error: None, .. }), "{reply:?}");
     };
     for (thread, provider, session, said) in [(claude, &claudes, "claude-session", "CLAUDE BEFORE "), (codex, &codexs, "codex-thread", "CODEX BEFORE ")] {
-        window.watch(thread, None);
+        window.watch(thread);
         provider.send(SessionEvent::Init { session_id: session.into(), model: "a-model".into() }).unwrap();
         ask(&mut window, Op::Send { thread, text: "work".into(), prompt_id: None });
         provider.send(super::text(said)).unwrap();
@@ -216,7 +216,7 @@ fn keeps_the_agents_and_their_prompts(fixture: &str, dir: PathBuf) {
     let mut window = attach(&harness.address);
     let [first, second] = [1, 2].map(ThreadId::new);
     for (thread, provider, said) in [(first, &claude, "CLAUDE AFTER"), (second, &codex, "CODEX AFTER")] {
-        window.watch(thread, None);
+        window.watch(thread);
         provider.send(super::text(said)).unwrap();
         window.until(heard(thread, said));
     }
@@ -273,7 +273,8 @@ fn the_build_before_finds_all_it_said_in_a_hand_off_of_this_one() {
     lacks_nothing("", &handoff(&hand_off("lacks-nothing")), &handoff(&serde_json::from_str(BEFORE_PAGES).unwrap()));
 }
 
-/// Every key of `theirs` is in `ours`, but for the one that build defaults.
+/// Every key of `theirs` is in `ours`, with a value of its kind, but for the
+/// one that build defaults.
 fn lacks_nothing(path: &str, ours: &serde_json::Value, theirs: &serde_json::Value) {
     use serde_json::Value;
     match (ours, theirs) {
@@ -288,7 +289,12 @@ fn lacks_nothing(path: &str, ours: &serde_json::Value, theirs: &serde_json::Valu
                 lacks_nothing(&format!("{path}[{at}]"), ours, theirs);
             }
         }
-        _ => {}
+        // Nothing is said of the kind of what is not there.
+        (Value::Null, _) | (_, Value::Null) => {}
+        _ => {
+            let kinds = [ours, theirs].map(std::mem::discriminant);
+            assert_eq!(kinds[0], kinds[1], "{path} is {ours} for {theirs}");
+        }
     }
 }
 
@@ -325,7 +331,7 @@ fn an_unreadable_hand_off_with_no_server_to_go_back_to_ends_its_agents() {
     let harness = launch(dir.clone(), &next, Spawn::new(None), peers, taken, Tuning::default(), Box::new(|_| {}));
     let mut window = attach(&harness.address);
     for (thread, said) in [(1, "CLAUDE BEFORE"), (2, "CODEX BEFORE")] {
-        window.watch(ThreadId::new(thread), None);
+        window.watch(ThreadId::new(thread));
         window.until(heard(ThreadId::new(thread), said));
     }
     let first = ThreadId::new(1);
@@ -368,7 +374,7 @@ fn a_hand_off_the_next_build_cannot_read_costs_no_agent() {
         });
         let mut window = attach(&harness.address);
         let (thread, provider) = open(&mut window, &harness);
-        window.watch(thread, None);
+        window.watch(thread);
         window.command(2, Op::Send { thread, text: "work".into(), prompt_id: None });
         told_prompts(&harness, 1);
         window.command(3, Op::Restart { when: When::Now });

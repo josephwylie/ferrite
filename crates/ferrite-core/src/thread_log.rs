@@ -20,6 +20,7 @@ use crate::transcript::Input;
 use crate::SessionEvent;
 
 pub mod activity;
+mod delta;
 pub mod heard;
 pub mod page;
 use activity::PersistedActivity;
@@ -921,12 +922,6 @@ impl LogRecord {
             },
             Input::Joined { .. } | Input::Highlighted { .. } => return None,
         }))
-    }
-
-    /// Extend this line with the next, a delta that goes on from it, for a
-    /// client that waits. The log keeps two, at places `heard::Heard` tells.
-    pub fn coalesce(&mut self, next: &LogRecord) -> bool {
-        self.0.coalesce(&next.0)
     }
 
     /// The account the turn this line ends ran on, when it ends Main's

@@ -233,7 +233,7 @@ impl History {
             let started = Instant::now();
             view.reconcile(
                 TranscriptPresentation {
-                    content_revision: (self.transcript.revision(), older as u64),
+                    content_revision: (self.transcript.revision(), older as u64, 0),
                     agents: self.agents.clone(),
                     display_revision: self.opened,
                     working: working_tail(WorkingFacts {

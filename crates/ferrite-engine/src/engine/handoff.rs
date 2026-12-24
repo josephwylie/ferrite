@@ -154,10 +154,11 @@ struct Carried {
 /// frozen. Everything else of it is the log's, read back from it, or
 /// starts as on any Thread with nothing under way, which `Unfreezable`
 /// ensures it was: no Session starting or being replaced, no change
-/// waiting on its provider, no rewind, no history being read.
+/// waiting on its provider, no rewind.
 #[derive(Serialize, Deserialize)]
 struct ThreadLive {
     resume_lost: bool,
+    /// None. An older Ferrite that takes this over asks for it.
     history_errors: HashMap<AgentKey, String>,
     wake_waiting: bool,
     /// What a Server up to schema 20 kept beside its queue.
@@ -227,8 +228,6 @@ pub enum Unfreezable {
     Rewinding,
     /// It is being started from a Draft's first prompt.
     Bootstrapping,
-    /// A Subagent's history is being read back from its log.
-    ReadingHistory,
     /// A control or a file search waits for its Session: neither can be
     /// written down.
     Asking,
@@ -259,7 +258,6 @@ impl std::fmt::Display for Unfreezable {
             Unfreezable::Tuning => write!(f, "a model or effort change waits on its agent"),
             Unfreezable::Rewinding => write!(f, "a rewind or fork waits on its agent"),
             Unfreezable::Bootstrapping => write!(f, "its first prompt is being sent"),
-            Unfreezable::ReadingHistory => write!(f, "a Subagent's history is being read"),
             Unfreezable::Asking => write!(f, "a control or file search waits on its agent"),
             Unfreezable::Store(error) => write!(f, "its history cannot be saved: {error}"),
             Unfreezable::Record(error) => write!(f, "what it holds cannot be written down: {error}"),
@@ -441,8 +439,6 @@ impl Engine {
             Unfreezable::Tuning
         } else if thread.rewinding.is_some() {
             Unfreezable::Rewinding
-        } else if !thread.history.is_empty() {
-            Unfreezable::ReadingHistory
         } else if thread.awaiting.asks() {
             Unfreezable::Asking
         } else if let Some(error) = thread.writer.failure().or(thread.store_error.clone()) {
@@ -610,7 +606,6 @@ impl Engine {
         let now = ferrite_core::clock::instant();
         let mut update = PaneUpdate::new(id);
         let mut heard = events::Heard::default();
-        let mut reloads = Vec::new();
         let thread = self.threads.get_mut(&id).expect("an open Thread");
         // The managed Subagents first, as the pump takes them.
         let mut subagents_heard = false;
@@ -633,8 +628,6 @@ impl Engine {
             allowance_warnings: &mut self.allowance_warnings,
             model_cache: &mut self.model_cache,
             models_changed: &mut self.models_changed,
-            most_children: self.store.activity_limits().max_children,
-            history_reloads: &mut reloads,
         };
         while let Some(event) = thread
             .session
@@ -683,10 +676,7 @@ impl Engine {
                 .note_subagents(thread.activity.view().children().len());
         }
         thread.heed_store();
-        let kept = match &thread.store_error {
-            Some(error) => Some(Unfreezable::Store(error.clone())),
-            None => (!reloads.is_empty()).then_some(Unfreezable::ReadingHistory),
-        };
+        let kept = thread.store_error.clone().map(Unfreezable::Store);
         if heard.closed {
             self.visible_subjects.remove(&id);
         }
@@ -695,15 +685,6 @@ impl Engine {
         }
         if heard.turn_ended {
             self.request_suggestion(id);
-        }
-        for (thread, subject) in reloads {
-            if let Err(error) = self.ensure_subject_history(thread, &subject) {
-                if let (Some(state), Subject::Subagent(key)) =
-                    (self.threads.get_mut(&thread), subject)
-                {
-                    state.history_errors.insert(key, error.to_string());
-                }
-            }
         }
         kept
     }
@@ -752,7 +733,7 @@ impl Engine {
         let thread = &self.threads[&id];
         ThreadLive {
             resume_lost: thread.resume_lost,
-            history_errors: thread.history_errors.clone(),
+            history_errors: HashMap::new(),
             wake_waiting: thread.wake_waiting,
             awaiting: Vec::new(),
             woken: thread.woken,
@@ -899,8 +880,6 @@ impl Engine {
         let OpenedLog { writer, desk, reader, recalled } = log;
         let mut activity = Journaled::new(reader, self.boot);
         activity.reset = false;
-        // The windows go on from what they have, which nothing here says.
-        activity.told_from = writer.end();
         let to = Handed { provider: writer.facts().provider, session: live.resume.clone() };
         let mut native_queue = live.native_queue.open(live.awaiting, to, recalled.held);
         if resend {
@@ -919,7 +898,6 @@ impl Engine {
         state.resume_at = recalled.resume_at;
         // What it held beside them.
         state.resume_lost = live.resume_lost;
-        state.history_errors = live.history_errors;
         state.wake_waiting = live.wake_waiting;
         state.woken = live.woken;
         state.settled_at = live.settled_at;
@@ -1082,16 +1060,12 @@ impl Engine {
                 self.published.entry(id).or_default().digest_owed = true;
             }
             None => {
-                // A Session's last word: no alias to read history back for.
-                let mut reloads = Vec::new();
                 let mut hearing = events::Hearing {
                     limit_cache: &mut self.limit_cache,
                     allowance_thresholds: &self.allowance_thresholds,
                     allowance_warnings: &mut self.allowance_warnings,
                     model_cache: &mut self.model_cache,
                     models_changed: &mut self.models_changed,
-                    most_children: self.store.activity_limits().max_children,
-                    history_reloads: &mut reloads,
                 };
                 let mut heard = events::Heard::default();
                 hearing.take(id, thread, closed, &mut update, &mut heard);

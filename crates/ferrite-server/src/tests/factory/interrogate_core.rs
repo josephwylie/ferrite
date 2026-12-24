@@ -387,6 +387,7 @@ fn stop_raw(address: &Path) {
                 version: "0".into(),
             },
             capabilities: Vec::new(),
+            history: None,
         },
     )
     .unwrap();

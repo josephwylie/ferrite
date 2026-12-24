@@ -161,11 +161,10 @@ fn a_fork_settles_once_its_history_is_held(cx: &mut TestAppContext) {
     });
 }
 
-/// Where a side chat begins holds as its transcript drops its oldest
-/// blocks, and with prompts sent in one second.
+/// Where a side chat begins holds with prompts sent in one second.
 #[test]
 fn a_side_chat_begins_after_the_threads_last_prompt() {
-    use ferrite_core::transcript::{Input, Transcript};
+    use ferrite_core::transcript::{Input, Row, Transcript};
     let mut transcript = Transcript::default();
     let mut prompt = |text: &str| {
         transcript.apply(Input::Prompt(text.into()));
@@ -176,14 +175,17 @@ fn a_side_chat_begins_after_the_threads_last_prompt() {
         transcript.blocks().to_vec()
     };
     prompt("one");
-    let held = prompt("two");
+    let two = prompt("two");
+    let held: Vec<_> = two.iter().map(Row::Here).collect();
     let began = Began::after(&held);
-    assert_eq!(began.inherited(&held), held.len(), "nothing of its own yet");
-    let blocks = prompt("aside");
-    assert_eq!(began.inherited(&blocks), held.len());
-    let later = Began::after(&blocks);
-    assert_eq!(later.inherited(&blocks), blocks.len());
-    assert_eq!(Began::after(&[]).inherited(&blocks), 0, "a Thread with no prompt");
+    assert_eq!(began.first(&held), None, "nothing of its own yet");
+    let aside = prompt("aside").last().map(|row| row.id);
+    let three = prompt("aside again");
+    let rows: Vec<_> = three.iter().map(Row::Here).collect();
+    assert_eq!(began.first(&rows), aside);
+    assert_eq!(Began::after(&rows).first(&rows), None);
+    let first = rows.first().map(Row::id);
+    assert_eq!(Began::after(&[]).first(&rows), first, "a Thread with no prompt");
 }
 
 /// Bring back asks the window for the shown tab's fork, with where its

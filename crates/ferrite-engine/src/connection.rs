@@ -2,27 +2,29 @@
 //! what the Server hears from them all.
 //!
 //! What a connection is sent waits in its [`Outbox`]: one ordered queue
-//! that never drops. Adjacent deltas of one Thread merge while they wait;
-//! a state message (a Thread's state, the Roster, the registry …) supersedes
+//! that never drops. Adjacent deltas of one Thread join while they wait; a
+//! state message (a Thread's state, the Roster, the registry …) supersedes
 //! the one of its kind still waiting and joins the back; and a client that
 //! falls more than [`LAGGED_BYTES`] behind is closed `lagged` and
-//! reconnects. What is too large to queue — a Thread's history — is read on
-//! a thread of its own ([`Deferred`], a few at once) and waits in the queue
-//! as its pieces arrive: what that Thread is sent after it waits for it,
-//! every other Thread's messages go past, histories take turns, and a
-//! roster that closes the Thread ends its history unsent.
+//! reconnects. What is read off a log is waited for in its place ([`Owed`]):
+//! what opens a Thread holds back what that Thread is sent after it, and
+//! nothing else.
 //! A reconnecting client resumes each Thread from the [`Ring`], the last
-//! [`RING_BYTES`] of its inputs, or rebuilds it from history.
+//! [`RING_BYTES`] of its inputs, or opens it again.
 
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::mpsc::Sender;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
 
 use ferrite_core::link::{send, Lines, Listener, TryClone, LAGGED_BYTES};
-use ferrite_core::protocol::{self, ClientMessage, Done, ErrorCode, ServerMessage, WireInput, WireRecord};
+use ferrite_core::protocol::{self, ClientMessage, Done, ErrorCode, ServerMessage};
 use ferrite_core::ThreadId;
+
+mod due;
+use due::Due;
+pub use due::Owed;
 
 /// How much of each open Thread's recent inputs a resume can replay.
 pub const RING_BYTES: usize = 8 << 20;
@@ -36,9 +38,6 @@ pub struct Outbox {
     /// How far behind the client may fall: [`LAGGED_BYTES`], or a test's
     /// smaller limit.
     lag_bytes: usize,
-    /// The last thing sent was a history's piece: a waiting message goes
-    /// next, so neither starves the other.
-    piece_last: bool,
     lagged: bool,
     /// The Server let the connection go: the writer stops.
     closed: bool,
@@ -46,132 +45,24 @@ pub struct Outbox {
     finished: bool,
 }
 
-/// A Thread's history, made on a thread of its own: read from its log and
-/// handed over in pieces, each message in turn. What it sends never counts
-/// against the lag limit.
-pub type Deferred =
-    Box<dyn FnOnce(&mut dyn FnMut(ServerMessage) -> io::Result<()>) -> io::Result<()> + Send>;
-
 /// What waits to be sent.
 enum Entry {
     Message(ServerMessage),
-    History(History),
+    Due(Due),
 }
 
-/// A history being read: its pieces as they arrive, the one taken but not
-/// yet sent, and how many it has sent (histories take turns by it).
-struct History {
-    thread: ThreadId,
-    pieces: Receiver<ServerMessage>,
-    ready: Option<ServerMessage>,
-    sent: u64,
-}
-
-/// Where a history being read stands.
-enum Reading {
-    /// A piece has arrived to send.
-    Ready,
-    /// Its next piece is still being read.
-    Waiting,
-    /// It has sent its last.
-    Done,
-}
-
-impl History {
-    fn reading(&mut self) -> Reading {
-        if self.ready.is_none() {
-            match self.pieces.try_recv() {
-                Ok(piece) => self.ready = Some(piece),
-                Err(TryRecvError::Empty) => return Reading::Waiting,
-                Err(TryRecvError::Disconnected) => return Reading::Done,
-            }
+impl Entry {
+    fn message(&self) -> Option<&ServerMessage> {
+        match self {
+            Entry::Message(message) => Some(message),
+            Entry::Due(_) => None,
         }
-        Reading::Ready
     }
 }
 
 struct Waiting {
     entry: Entry,
     bytes: usize,
-}
-
-impl Waiting {
-    fn message(&self) -> Option<&ServerMessage> {
-        match &self.entry {
-            Entry::Message(message) => Some(message),
-            Entry::History(_) => None,
-        }
-    }
-}
-
-/// The Thread a message is of, when it must follow that Thread's history:
-/// what a mirror applies in order.
-fn after_history(message: &ServerMessage) -> Option<ThreadId> {
-    match message {
-        ServerMessage::Input { thread, .. }
-        | ServerMessage::ToolDraft { thread, .. }
-        | ServerMessage::History { thread, .. }
-        | ServerMessage::HistoryEnd { thread, .. } => Some(*thread),
-        _ => None,
-    }
-}
-
-/// How many pieces of a history wait to be sent at most, read ahead.
-const HISTORY_PIECES_AHEAD: usize = 2;
-
-/// How many histories are read at once, across every connection: each
-/// holds its log in memory while it reads.
-const HISTORY_READERS: usize = 4;
-
-/// The history readers at work.
-static READERS: Readers = Readers {
-    reading: Mutex::new(0),
-    freed: Condvar::new(),
-};
-
-struct Readers {
-    reading: Mutex<usize>,
-    freed: Condvar,
-}
-
-impl Readers {
-    /// A reader's place, waited for while `HISTORY_READERS` read.
-    fn take(&'static self) -> Reader {
-        let mut reading = self.reading.lock().unwrap_or_else(|e| e.into_inner());
-        while *reading >= HISTORY_READERS {
-            reading = self.freed.wait(reading).unwrap_or_else(|e| e.into_inner());
-        }
-        *reading += 1;
-        Reader(self)
-    }
-}
-
-/// A reader's place, given back as it drops.
-struct Reader(&'static Readers);
-
-impl Drop for Reader {
-    fn drop(&mut self) {
-        *self.0.reading.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
-        self.0.freed.notify_one();
-    }
-}
-
-/// Wakes a connection's writer: on each piece of a history, and as the
-/// history ends however it ends.
-struct Wake(Arc<(Mutex<Outbox>, Condvar)>);
-
-impl Wake {
-    fn wake(&self) {
-        let (lock, ready) = &*self.0;
-        drop(lock.lock().unwrap_or_else(|e| e.into_inner()));
-        ready.notify_all();
-    }
-}
-
-impl Drop for Wake {
-    fn drop(&mut self) {
-        self.wake();
-    }
 }
 
 /// The connection fell more than its lag limit behind.
@@ -218,7 +109,6 @@ impl Outbox {
             queue: VecDeque::new(),
             bytes: 0,
             lag_bytes,
-            piece_last: false,
             lagged: false,
             closed: false,
             finished: false,
@@ -227,8 +117,9 @@ impl Outbox {
 
     /// Queue a message: a state message drops its waiting kind and joins
     /// the back, so it never overtakes what was queued before it; a delta
-    /// merges into the one before it; anything else waits its turn. `Err(Lagged)` once the client is too far behind — the
-    /// connection then closes, and nothing more is queued.
+    /// joins the one before it; anything else waits its turn. `Err(Lagged)`
+    /// once the client is too far behind: the connection then closes, and
+    /// nothing more is queued.
     pub fn push(&mut self, message: ServerMessage) -> Result<(), Lagged> {
         if self.lagged {
             return Err(Lagged);
@@ -238,7 +129,7 @@ impl Outbox {
             if let Some(stale) = self
                 .queue
                 .iter()
-                .position(|waiting| waiting.message().and_then(self::slot).as_ref() == Some(&slot))
+                .position(|waiting| waiting.entry.message().and_then(self::slot).as_ref() == Some(&slot))
             {
                 let stale = self.queue.remove(stale).expect("found just now");
                 self.bytes -= stale.bytes;
@@ -249,10 +140,9 @@ impl Outbox {
             bytes: last_bytes,
         }) = self.queue.back_mut()
         {
-            if merge(last, &message) {
-                let merged = protocol::encode(last).len();
-                self.bytes = self.bytes - *last_bytes + merged;
-                *last_bytes = merged;
+            if let Some(more) = join(last, &message) {
+                self.bytes += more;
+                *last_bytes += more;
                 return self.check();
             }
         }
@@ -264,25 +154,15 @@ impl Outbox {
         self.check()
     }
 
-    /// Queue `thread`'s history, its pieces arriving on `pieces` until it
-    /// closes: in order for that Thread, but outside the lag limit.
-    pub fn history(
-        &mut self,
-        thread: ThreadId,
-        pieces: Receiver<ServerMessage>,
-    ) -> Result<(), Lagged> {
+    /// Queue a message still being made, outside the lag limit. It takes the
+    /// place of one of its kind for `thread` that is not sent yet.
+    fn owe(&mut self, due: Due) -> Result<(), Lagged> {
         if self.lagged {
             return Err(Lagged);
         }
-        self.queue.push_back(Waiting {
-            entry: Entry::History(History {
-                thread,
-                pieces,
-                ready: None,
-                sent: 0,
-            }),
-            bytes: 0,
-        });
+        self.queue
+            .retain(|waiting| !matches!(&waiting.entry, Entry::Due(before) if before.is_replaced_by(&due)));
+        self.queue.push_back(Waiting { entry: Entry::Due(due), bytes: 0 });
         Ok(())
     }
 
@@ -296,94 +176,34 @@ impl Outbox {
         Ok(())
     }
 
-    /// The next message to send, if one can go now: the first waiting
-    /// message no unfinished history of its Thread holds back, or a piece
-    /// from the history that has sent the fewest, turn about. A Thread's
-    /// histories go one at a time, in order. `None` while everything waits
-    /// on a history still being read.
+    /// The next message to send, if one can go now: the first that is made,
+    /// and that waits for nothing its Thread is to be sent before it.
     pub fn pop(&mut self) -> Option<ServerMessage> {
         let mut held: Vec<ThreadId> = Vec::new();
-        let mut message: Option<usize> = None;
-        let mut turn: Option<(u64, usize)> = None;
-        let mut index = 0;
-        while index < self.queue.len() {
-            match &mut self.queue[index].entry {
-                Entry::History(history) if held.contains(&history.thread) => {}
-                Entry::History(history) => {
-                    held.push(history.thread);
-                    match history.reading() {
-                        Reading::Done => {
-                            held.pop();
-                            self.queue.remove(index);
-                            continue;
-                        }
-                        Reading::Ready if turn.is_none_or(|(sent, _)| history.sent < sent) => {
-                            turn = Some((history.sent, index));
-                        }
-                        Reading::Ready | Reading::Waiting => {}
-                    }
-                }
-                Entry::Message(waiting) => {
-                    if message.is_none()
-                        && after_history(waiting).is_none_or(|thread| !held.contains(&thread))
-                    {
-                        message = Some(index);
-                    }
-                }
+        let next = self.queue.iter().position(|waiting| match &waiting.entry {
+            Entry::Message(message) => streamed(message).is_none_or(|thread| !held.contains(&thread)),
+            Entry::Due(due) => {
+                let made = due.is_made();
+                held.extend(due.opens().filter(|_| !made));
+                made
             }
-            index += 1;
-        }
-        match (message, turn) {
-            (Some(index), turn) if self.piece_last || turn.is_none() => {
-                let waiting = self.queue.remove(index).expect("in the queue");
-                self.bytes -= waiting.bytes;
-                self.piece_last = false;
-                let Entry::Message(message) = waiting.entry else {
-                    unreachable!("a message was found here")
-                };
-                if let ServerMessage::Roster { roster, .. } = &message {
-                    self.end_closed_histories(&roster.open);
-                }
-                Some(message)
-            }
-            (_, Some((_, index))) => {
-                let Entry::History(history) = &mut self.queue[index].entry else {
-                    unreachable!("a history was found here")
-                };
-                history.sent += 1;
-                self.piece_last = true;
-                history.ready.take()
-            }
-            (None, None) => None,
-            (Some(_), None) => unreachable!("matched above"),
+        })?;
+        let Waiting { entry, bytes } = self.queue.remove(next).expect("found just now");
+        self.bytes -= bytes;
+        match entry {
+            Entry::Message(message) => Some(message),
+            Entry::Due(due) => due.take(),
         }
     }
 
-    /// The client is about to hear that only `open` are open, and lets the
-    /// rest go: a closed Thread's history still being read, and what waits
-    /// on it, would have it hold that Thread again, so they go unsent.
-    fn end_closed_histories(&mut self, open: &[ThreadId]) {
-        let Self { queue, bytes, .. } = self;
-        let mut closed: Vec<ThreadId> = Vec::new();
-        queue.retain(|waiting| {
-            let kept = match &waiting.entry {
-                Entry::History(history) if !open.contains(&history.thread) => {
-                    closed.push(history.thread);
-                    false
-                }
-                Entry::History(_) => true,
-                Entry::Message(message) => {
-                    after_history(message).is_none_or(|thread| !closed.contains(&thread))
-                }
-            };
-            if !kept {
-                *bytes -= waiting.bytes;
-            }
-            kept
-        });
+    /// The Server lets the connection go: it is sent what is queued, and
+    /// nothing that is still to be made.
+    fn close(&mut self) {
+        self.closed = true;
+        self.queue.retain(|waiting| waiting.entry.message().is_some());
     }
 
-    /// Whether nothing waits to be sent, history or message.
+    /// Whether nothing waits to be sent, made or not.
     fn is_empty(&self) -> bool {
         self.queue.is_empty()
     }
@@ -393,33 +213,26 @@ impl Outbox {
     }
 }
 
-/// Merge `next` into `last` when it is a delta that goes on from it. The
-/// merged input carries the later `seq`. Only what this names is ever merged:
-/// the log keeps two lines, so nothing told by place can be (`Heard`).
-fn merge(last: &mut ServerMessage, next: &ServerMessage) -> bool {
-    let (
-        ServerMessage::Input {
-            thread,
-            seq,
-            at_ms,
-            input: WireInput::Record(WireRecord::Known(record)),
-        },
-        ServerMessage::Input {
-            thread: next_thread,
-            seq: next_seq,
-            at_ms: next_at,
-            input: WireInput::Record(WireRecord::Known(next_record)),
-        },
-    ) = (last, next)
-    else {
-        return false;
-    };
-    if thread != next_thread || !record.coalesce(next_record) {
-        return false;
+/// The Thread a message is of, when a window applies it to what opened that.
+fn streamed(message: &ServerMessage) -> Option<ThreadId> {
+    match message {
+        ServerMessage::Input { thread, .. }
+        | ServerMessage::ToolDraft { thread, .. }
+        | ServerMessage::Reset { thread, .. } => Some(*thread),
+        _ => None,
     }
-    *seq = *next_seq;
-    *at_ms = *next_at;
-    true
+}
+
+/// Have `last` say `next` too when it is a delta that goes on from it: how
+/// many bytes that takes.
+fn join(last: &mut ServerMessage, next: &ServerMessage) -> Option<usize> {
+    match (last, next) {
+        (
+            ServerMessage::Input { thread, heard },
+            ServerMessage::Input { thread: of, heard: next },
+        ) if thread == of => heard.join(next).map(|more| protocol::encode(more).len()),
+        _ => None,
+    }
 }
 
 // ---------------------------------------------------------------- ring
@@ -515,6 +328,24 @@ pub struct Connection {
     shared: Arc<(Mutex<Outbox>, Condvar)>,
 }
 
+#[cfg(any(test, feature = "test-support"))]
+impl Connection {
+    /// One with no stream: whoever holds it takes what is queued.
+    pub fn unserved() -> Self {
+        Self { shared: Default::default() }
+    }
+
+    /// The next message, if one can go now.
+    pub fn pop(&self) -> Option<ServerMessage> {
+        self.shared.0.lock().unwrap_or_else(|e| e.into_inner()).pop()
+    }
+
+    /// How many wait to be sent, made or not.
+    pub fn waiting(&self) -> usize {
+        self.shared.0.lock().unwrap_or_else(|e| e.into_inner()).queue.len()
+    }
+}
+
 impl Connection {
     /// Serve a stream: the Connection is handed to `heard` (the pump's
     /// channel), then its reader thread hands over each message the client
@@ -571,8 +402,7 @@ impl Connection {
                 }
                 let _ = writer.shutdown();
                 let mut waiting = lock.lock().unwrap_or_else(|e| e.into_inner());
-                // Nothing more is sent: a history still being read stops at
-                // its next piece.
+                // Nothing more is sent, so nothing more need be made.
                 waiting.queue.clear();
                 waiting.finished = true;
                 drop(waiting);
@@ -602,31 +432,13 @@ impl Connection {
         self.queue(|outbox| outbox.push(message))
     }
 
-    /// Read `thread`'s history on a thread of its own ([`Deferred`]),
-    /// queueing its pieces as they come: a few at most, so a slow client
-    /// holds the reading back. At most `HISTORY_READERS` read at once.
-    pub fn history(&self, thread: ThreadId, read: Deferred) -> Result<(), Lagged> {
-        let (pieces, history) = mpsc::sync_channel(HISTORY_PIECES_AHEAD);
-        self.queue(|outbox| outbox.history(thread, history))?;
-        let wake = Wake(self.shared.clone());
-        let spawned = std::thread::Builder::new()
-            .name(format!("ferrite-history-{thread}"))
-            .spawn(move || {
-                ferrite_core::spawn::serve_the_operator();
-                let _reading = READERS.take();
-                let _ = read(&mut |message| {
-                    pieces
-                        .send(message)
-                        .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))?;
-                    wake.wake();
-                    Ok(())
-                });
-                // `wake` wakes the writer as it drops, the history ended.
-            });
-        if let Err(error) = spawned {
-            ferrite_core::log!("thread {thread}: its history could not be read: {error}");
-        }
-        Ok(())
+    /// Queue what is still to be read of `thread`, by whoever holds what this
+    /// gives: the answer to its window's question of that `number`, or with
+    /// none, what opens it.
+    pub fn owe(&self, thread: ThreadId, number: Option<u64>) -> Result<Owed, Lagged> {
+        let (due, owed) = due::due(thread, number, self.shared.clone());
+        self.queue(|outbox| outbox.owe(due))?;
+        Ok(owed)
     }
 
     fn queue(&self, push: impl FnOnce(&mut Outbox) -> Result<(), Lagged>) -> Result<(), Lagged> {
@@ -642,7 +454,7 @@ impl Connection {
     pub fn finish(self, deadline: Instant) {
         let (lock, ready) = &*self.shared;
         let mut outbox = lock.lock().unwrap_or_else(|e| e.into_inner());
-        outbox.closed = true;
+        outbox.close();
         ready.notify_all();
         while !outbox.finished {
             let left = deadline.saturating_duration_since(Instant::now());
@@ -663,7 +475,7 @@ impl Connection {
 impl Drop for Connection {
     fn drop(&mut self) {
         let (lock, ready) = &*self.shared;
-        lock.lock().unwrap_or_else(|e| e.into_inner()).closed = true;
+        lock.lock().unwrap_or_else(|e| e.into_inner()).close();
         ready.notify_all();
     }
 }

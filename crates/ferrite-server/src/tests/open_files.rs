@@ -29,7 +29,7 @@ fn threads_that_do_nothing_hold_no_log_open() {
     let mut threads = Vec::new();
     for _ in 0..THREADS {
         let (thread, provider) = open(&mut window, &harness);
-        window.watch(thread, None);
+        window.watch(thread);
         window.command(2, Op::Send { thread, text: "go".into(), prompt_id: None });
         provider.send(text("working")).unwrap();
         window.until(|window| window.said(thread).iter().any(|said| said.contains("working")));
@@ -48,7 +48,7 @@ fn threads_that_do_nothing_hold_no_log_open() {
 
     let read = |window: &mut Window| {
         for (thread, _) in &threads {
-            window.watch(*thread, None);
+            window.watch(*thread);
             window.until(|window| window.said(*thread).iter().any(|said| said.contains("working")));
         }
     };

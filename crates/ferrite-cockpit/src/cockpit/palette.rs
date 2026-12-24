@@ -461,8 +461,9 @@ impl CockpitView {
         let index = self.pane_for(landing.thread);
         let open = self.cockpit.read(cx).thread(landing.thread).filter(|open| open.history_loaded());
         let live = open.map(|open| {
-            let blocks = ferrite_pane::pane::rendered_window(open.transcript().blocks());
-            landing.passage.as_ref().ok().and_then(|passage| passage.in_live(blocks))
+            let rows: Vec<_> =
+                open.last(&ferrite_core::activity::Subject::Main).rows.into_iter().cloned().collect();
+            landing.passage.as_ref().ok().and_then(|passage| passage.in_live(&rows))
         });
         let Some(index) = index.filter(|_| live.is_some() || waited >= LIVE_ROWS_WAIT) else {
             if waited < OPENING_WAIT {
@@ -591,7 +592,7 @@ impl CockpitView {
         let blank = match pane.identity {
             PaneIdentity::Draft(_) => pane.read(cx).composer.read(cx).is_empty(),
             PaneIdentity::Thread(thread) => {
-                pane::offers_import(self.cockpit.read(cx).thread(thread).map(|open| open.transcript()))
+                self.cockpit.read(cx).thread(thread).is_some_and(|open| open.offers_import())
             }
         };
         blank.then_some(pane.identity)
@@ -793,12 +794,7 @@ impl CockpitView {
         let parked = !self.parked_threads_all(cx).is_empty();
         let supports =
             |kind: ferrite_core::ControlKind| open.is_some_and(|open| open.supports_control(kind));
-        let has_prompt = open.is_some_and(|open| {
-            open.transcript()
-                .blocks()
-                .iter()
-                .any(|block| matches!(block.body, ferrite_core::transcript::Body::Prompt(_)))
-        });
+        let has_prompt = focused.is_some_and(|thread| self.latest_sent(thread, cx).is_some());
         // Rewind and Fork where the agent can cut now (`rewind_gate`), and
         // a Rewind only to a prompt it knows by id.
         let cuttable = open

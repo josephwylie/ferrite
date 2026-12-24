@@ -167,9 +167,9 @@ fn a_keystroke_is_answered_while_a_slow_log_opens() {
         let asked = Instant::now();
         stage.ask(Op::Revive { thread });
         assert!(asked.elapsed() > ANSWERED, "the log was slow: {:?}", asked.elapsed());
-        let histories = stage.window.histories;
+        let histories = stage.window.openings;
         stage.watch();
-        stage.window.until(|window| window.histories > histories && said(window));
+        stage.window.until(|window| window.openings > histories && said(window));
         slow::reading(Duration::ZERO);
     });
     assert!(waited.worst < ANSWERED, "{waited:?}");
@@ -186,9 +186,10 @@ fn a_keystroke_is_answered_while_a_log_that_was_read_closes() {
         let store = stage.harness.dir.join("threads");
         slow::closing(ANSWERED * 3 / 2);
         for _ in 0..2 {
-            let histories = stage.window.histories;
+            let openings = stage.window.openings;
+            stage.window.unwatch();
             stage.watch();
-            stage.window.until(|window| window.histories > histories);
+            stage.window.until(|window| window.openings > openings);
             let open = slow::open_files(&store).unwrap();
             assert!(open.iter().any(|file| file.ends_with("log.jsonl")), "it still closes: {open:?}");
         }
@@ -205,7 +206,7 @@ fn a_window_that_opens_mid_stream_reads_every_word_once() {
     let harness = start("disk-mid-stream");
     let mut first = attach(&harness.address);
     let (thread, provider) = open(&mut first, &harness);
-    first.watch(thread, None);
+    first.watch(thread);
     first.command(2, Op::Send { thread, text: "go".into(), prompt_id: None });
     let words = |range: std::ops::Range<usize>| range.map(|n| format!("w{n} ")).collect::<String>();
     let says = |window: &Window, words: &str| window.said(thread).iter().any(|said| said.contains(words));
@@ -215,7 +216,7 @@ fn a_window_that_opens_mid_stream_reads_every_word_once() {
     first.until(|window| says(window, "w19"));
     slow::delay(Duration::from_millis(50));
     let mut second = attach(&harness.address);
-    second.watch(thread, None);
+    second.watch(thread);
     for word in 20..40 {
         provider.send(text(&format!("w{word} "))).unwrap();
     }
@@ -358,7 +359,7 @@ fn a_thread_parked_as_its_agent_moves_opens_where_it_went() {
     let harness = start("disk-moved-parked");
     let mut window = attach(&harness.address);
     let (thread, provider) = open(&mut window, &harness);
-    window.watch(thread, None);
+    window.watch(thread);
     let tree = harness.dir.join("beside");
     std::fs::create_dir(&tree).unwrap();
     let listed = vec![harness.dir.clone(), tree.clone()];
@@ -500,7 +501,7 @@ impl Stage {
     }
 
     fn watch(&mut self) {
-        self.window.watch(self.thread, None);
+        self.window.watch(self.thread);
     }
 
     fn prompt(&mut self, said: &str, prompt_id: Option<String>) {
@@ -762,7 +763,7 @@ fn attaches(mut stage: Stage) {
     stage.go();
     let mut window = attach(&stage.harness.address);
     let thread = stage.thread;
-    window.watch(thread, None);
+    window.watch(thread);
     window.until(|window| window.said(thread).iter().any(|said| said.contains("working")));
     stage.rest();
 }

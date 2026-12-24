@@ -1,17 +1,21 @@
 //! What is asked of a Subject's whole history, however few of its rows are
 //! here: of a row that was let go of its `Gist` stays.
 
+use std::borrow::Cow;
+use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
-use super::{SubjectState, SubjectView};
+use super::{SubjectState, SubjectView, ToolTiming};
 use crate::docview::{Changed, Tallied};
 use crate::thread_log::page::Place;
-use crate::transcript::{join_sections, Block, BlockId, Body, Gist, InAnswer, Row, Transcript};
+use crate::transcript::{
+    join_sections, Block, BlockId, Body, Gist, HandedBack, InAnswer, Row, Transcript,
+};
 
 /// What the rows a Subject let go of still say.
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Gone {
     /// In row order, and none of a row that is here.
     gists: Vec<Gist>,
@@ -24,7 +28,7 @@ pub struct Gone {
 
 /// What closes a run of rows. They may be told in any order, and a row more
 /// than once.
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 struct Closing {
     /// The last row that ended whatever was said before it.
     after: Option<BlockId>,
@@ -32,7 +36,7 @@ struct Closing {
     rows: Vec<Closes>,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Closes {
     row: BlockId,
     /// The item it is of, which may yet be taken back.
@@ -127,9 +131,9 @@ impl Gone {
         self.gists.binary_search_by_key(&row, Gist::row)
     }
 
-    fn take(&mut self, rows: &[Block]) {
+    fn take(&mut self, rows: &[Block], timings: &HashMap<String, ToolTiming>) {
         self.changed.take();
-        for gist in rows.iter().filter_map(Gist::of) {
+        for gist in rows.iter().filter_map(|row| Gist::of(row, timings)) {
             match self.find(gist.row()) {
                 Ok(at) => self.gists[at] = gist,
                 Err(at) => self.gists.insert(at, gist),
@@ -137,12 +141,16 @@ impl Gone {
         }
     }
 
-    /// `rows` are here.
-    pub(super) fn has_back(&mut self, rows: &[Block]) {
+    /// `rows` are here, and so is how long the calls among them ran.
+    pub(super) fn has_back(&mut self, rows: &[Block], timings: &mut HashMap<String, ToolTiming>) {
         for row in rows {
-            if let Ok(at) = self.find(row.id) {
-                self.changed.take();
-                self.gists.remove(at);
+            let Ok(at) = self.find(row.id) else {
+                continue;
+            };
+            self.changed.take();
+            let gist = self.gists.remove(at);
+            if let Some(HandedBack { call, took: Some(took), .. }) = gist.handed_back() {
+                timings.entry(call.clone()).or_insert(ToolTiming::Done(*took));
             }
         }
     }
@@ -162,11 +170,16 @@ impl Gone {
 
     /// A rewind to before `prompt` is about to cut `held`. One that is not
     /// there takes all of it, so what it has from before `prompt` stays here.
-    pub(super) fn rewind(&mut self, prompt: &str, held: &Transcript) {
+    pub(super) fn rewind(
+        &mut self,
+        prompt: &str,
+        held: &Transcript,
+        timings: &HashMap<String, ToolTiming>,
+    ) {
         let named = |row: &Row| row.prompt_id() == Some(prompt);
         let cut = self.gists.iter().map(Row::Gone).find(named);
         if let Some(cut) = cut.map(|row| row.id()) {
-            self.take(held.unseen());
+            self.take(held.unseen(), timings);
             self.changed.take();
             let stays = self.gists.partition_point(|gist| gist.row() < cut);
             self.gists.truncate(stays);
@@ -194,18 +207,18 @@ impl Gone {
 impl SubjectState {
     /// All its rows are about to be let go of.
     pub(super) fn let_go(&mut self) {
-        self.gone.closing = self.closing();
-        self.gone.take(self.transcript.held());
+        self.gone.closing = self.closing().into_owned();
+        self.gone.take(self.transcript.held(), &self.timings);
     }
 
     /// What its rows before `start` say, for a page that starts there.
     pub(super) fn gone_before(&self, start: Place) -> Gone {
         let mut gone = self.gone.clone();
-        gone.take(self.transcript.held());
+        gone.take(self.transcript.held(), &self.timings);
         let before = gone.gists.partition_point(|gist| gist.row().line() < start);
         gone.gists.truncate(before);
         gone.changed.take();
-        gone.closing = self.closing().before(start);
+        gone.closing = self.closing().into_owned().before(start);
         gone
     }
 
@@ -219,13 +232,14 @@ impl SubjectState {
         rows
     }
 
-    fn closing(&self) -> Closing {
-        let mut closing = self.gone.closing.clone();
+    /// Read of every Subagent each time a Pane syncs, and few hold rows.
+    fn closing(&self) -> Cow<'_, Closing> {
+        let mut closing = Cow::Borrowed(&self.gone.closing);
         for row in self.transcript.held() {
             let line = row.id.line().offset();
             let begun = self.records.binary_search_by_key(&line, |it| it.sequence);
             let item = begun.ok().and_then(|at| self.records[at].content_id.clone());
-            closing.hear(row, item);
+            closing.to_mut().hear(row, item);
         }
         closing
     }
@@ -246,6 +260,18 @@ impl<'a> SubjectView<'a> {
     /// all that are here, oldest first.
     pub fn rows(self) -> Vec<Row<'a>> {
         self.state.rows()
+    }
+
+    /// The background work of its whole history that runs no more, each by the
+    /// row of its call, oldest first.
+    pub fn handed_back(self) -> Vec<(BlockId, HandedBack)> {
+        let SubjectState { gone, transcript, timings, .. } = self.state;
+        let gone = gone.gists.iter();
+        let gone = gone.filter_map(|gist| Some((gist.row(), gist.handed_back()?.clone())));
+        let mut work: Vec<_> = gone.chain(transcript.handed_back(timings)).collect();
+        // One from before the rest may be here still.
+        work.sort_by_key(|(row, _)| *row);
+        work
     }
 
     /// Have `changed` hear of every file its history changed.

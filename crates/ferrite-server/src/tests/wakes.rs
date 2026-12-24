@@ -22,7 +22,7 @@ fn asleep(name: &str) -> (Harness, Window, ThreadId, doorbell::Sender<SessionEve
     let harness = serve_configured(scratch(name), None, Tuning::default(), configure);
     let mut window = attach(&harness.address);
     let (thread, agent) = open(&mut window, &harness);
-    window.watch(thread, None);
+    window.watch(thread);
     (harness, window, thread, agent, passes)
 }
 

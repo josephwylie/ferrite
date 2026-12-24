@@ -4,6 +4,7 @@
 //! call's row in the transcript, and the row and the divider of a Thread
 //! another machine delegated.
 use super::*;
+use ferrite_core::activity::Subject;
 use ferrite_core::delegate::{DelegateId, Started, Status};
 use ferrite_core::server::ServerId;
 use ferrite_pane::pane::{AgentClock, AgentRun, Elsewhere};
@@ -203,7 +204,7 @@ fn a_delegate_call_is_t3s_task_row_on_its_machine(cx: &mut TestAppContext) {
     let face = |cx: &mut gpui::VisualTestContext| {
         view.read_with(cx, |view, cx| {
             let open = view.cockpit.read(cx).thread(thread).unwrap();
-            let faces = view.delegate_faces(thread, open.transcript(), cx);
+            let faces = view.delegate_faces(thread, &open.last(&Subject::Main).rows, cx);
             assert_eq!(faces.len(), 1, "the one call, by its id");
             assert_eq!(faces[0].0, "call-d");
             faces[0].1.clone()

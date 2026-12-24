@@ -36,16 +36,18 @@ use super::read::PrRead;
 use super::{guide, PrEvent, PrTone, PullRequestView, GUIDE_HEAD};
 use ferrite_client::cockpit::ThreadView;
 use ferrite_core::pull_request::{MergeMethod, PrSource, PrTarget, PrWrite};
-use ferrite_core::transcript::Body;
+use ferrite_core::activity::Subject;
+use ferrite_core::digest::title_from_prompt;
+use ferrite_core::transcript::{BlockId, Body, Row};
 
 /// The queue entry an action waits as.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Queued {
     /// `QueueItem::id`; empty from a Server too old to send ids.
     item: String,
-    /// The Thread's prompts of this text before it: one more means a turn
-    /// took it.
-    prompts_before: usize,
+    /// The Thread's last prompt before it: one of this text after that means a
+    /// turn took it.
+    after: Option<BlockId>,
 }
 
 /// Where a pending action stands.
@@ -450,11 +452,11 @@ pub(super) fn merge_blocked(pr: &WirePr) -> Option<String> {
 
 impl Stage {
     /// Behind a running turn or held: as `open`'s queue lists `prompt`,
-    /// beside how many prompts of its text the Thread held before it.
+    /// beside the last prompt the Thread had before it.
     pub fn queued_in(open: Option<&ThreadView>, prompt: &str) -> Self {
         Self::Queued(Queued {
             item: queued_as(open, prompt).unwrap_or_default(),
-            prompts_before: prompts_of(open, prompt),
+            after: open.and_then(last_prompt),
         })
     }
 }
@@ -469,14 +471,22 @@ fn queued_as(open: Option<&ThreadView>, prompt: &str) -> Option<String> {
         .map(|item| item.id.clone())
 }
 
-/// How many prompts of this text the Thread's transcript holds.
-fn prompts_of(open: Option<&ThreadView>, prompt: &str) -> usize {
-    open.map_or(0, |open| {
-        open.transcript()
-            .blocks()
-            .iter()
-            .filter(|block| matches!(&block.body, Body::Prompt(text) if text.trim() == prompt.trim()))
-            .count()
+fn last_prompt(open: &ThreadView) -> Option<BlockId> {
+    let rows = open.rows(&Subject::Main);
+    rows.iter().rev().find(|row| row.is_prompt()).map(Row::id)
+}
+
+/// Whether the Thread took a prompt of this text after its row `last`. Of one
+/// this window holds no longer it has the title.
+fn took_since(open: &ThreadView, prompt: &str, last: Option<BlockId>) -> bool {
+    let title = title_from_prompt(prompt);
+    let rows = open.rows(&Subject::Main);
+    let mut since = rows.iter().rev().take_while(|row| Some(row.id()) > last);
+    since.any(|row| match row {
+        Row::Here(block) => {
+            matches!(&block.body, Body::Prompt(text) if text.trim() == prompt.trim())
+        }
+        Row::Gone(_) => row.title().as_ref() == Some(&title),
     })
 }
 
@@ -606,7 +616,7 @@ impl PullRequestView {
                 if listed {
                     continue;
                 }
-                if prompts_of(open, &prompt) <= queued.prompts_before {
+                if !open.is_some_and(|open| took_since(open, &prompt, queued.after)) {
                     self.actions.clear(target);
                     cx.notify();
                     continue;

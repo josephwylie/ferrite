@@ -20,11 +20,6 @@ pub(super) struct Hearing<'a> {
     pub(super) allowance_warnings: &'a mut Vec<ferrite_core::allowance::AllowanceWarning>,
     pub(super) model_cache: &'a mut crate::providers::model_cache::ModelCache,
     pub(super) models_changed: &'a mut bool,
-    /// How many Subagents a window holds what they said of.
-    pub(super) most_children: usize,
-    /// The Subagents an alias left without their history, to read back
-    /// once the Threads are walked.
-    pub(super) history_reloads: &'a mut Vec<(ThreadId, Subject)>,
 }
 
 /// What a Thread's events came to, for what follows them.
@@ -103,20 +98,6 @@ impl Hearing<'_> {
             }
             _ => {}
         }
-        let alias_needs_reload = match &event {
-            SessionEvent::Activity(ActivityEvent::Alias { from, to }) => {
-                let view = thread.activity.view();
-                [from, to].iter().any(|key| {
-                    let subject = Subject::Subagent((*key).clone());
-                    thread.windows_may_lack(&subject, self.most_children)
-                        || thread.history.keys().any(|pending| {
-                            view.canonical_subject(&Subject::Subagent(pending.clone()))
-                                == view.canonical_subject(&subject)
-                        })
-                })
-            }
-            _ => false,
-        };
         let completion = completion_observation(thread, &event);
         fold(thread, &event);
         if let Some(seen) = following::seen_in(&event) {
@@ -160,18 +141,6 @@ impl Hearing<'_> {
                 update.absorb(observed, true);
             }
         }
-        if alias_needs_reload {
-            for (_, canonical) in &applied.redirects {
-                let subject = Subject::Subagent(canonical.clone());
-                let view = thread.activity.view();
-                thread.history.retain(|key, _| {
-                    view.canonical_subject(&Subject::Subagent(key.clone())) != subject
-                });
-                thread.history_errors.remove(canonical);
-                thread.activity.tell(super::Heard::unlogged(ActivityInput::Evict(subject.clone())));
-                self.history_reloads.push((id, subject));
-            }
-        }
         if let SessionEvent::Closed { reason } = &event {
             ferrite_core::log!("thread {id}: session ended: {reason}");
             heard.closed = true;
@@ -181,16 +150,6 @@ impl Hearing<'_> {
 }
 
 impl Thread {
-    /// Whether a window may have let go of what `subject`, a Subagent, said:
-    /// it holds `most` of them, and may hold none of those its history began
-    /// with (`Engine::history`). What it took back since it holds apart from
-    /// the rest, in no order with it.
-    fn windows_may_lack(&self, subject: &Subject, most: usize) -> bool {
-        let view = self.activity.view();
-        let met = view.met_at(subject);
-        met.is_some_and(|met| met < self.activity.told_from || view.children().len() > most)
-    }
-
     /// Its agent read a prompt with nobody here to hear it.
     fn read_unheard(&mut self, read: queue::Held) -> ActivityUpdate {
         self.sent(read, ActivityInput::Replay)
@@ -260,7 +219,6 @@ impl Thread {
             update.absorb(applied, true);
         }
         self.end_session();
-        self.history.clear();
         self.take(ActivityInput::disconnect());
         update.activity_changed = true;
     }
@@ -393,8 +351,6 @@ fn fold(state: &mut Thread, event: &SessionEvent) {
         SessionEvent::ConversationReset { session_id } => {
             state.resume = Some(session_id.clone());
             state.resume_said = true;
-            state.history.clear();
-            state.history_errors.clear();
             state.carry = None;
             state.prompt_history = PromptHistory::new(Vec::new());
             state.invalidate_suggestion();

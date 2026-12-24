@@ -1,14 +1,18 @@
-//! The Server's connections: the outbox's merging, slots and lag cutoff,
-//! histories, the replay ring, and a window attaching end to end.
+//! The Server's connections: the outbox's joining, slots and lag cutoff, what
+//! it waits for, the replay ring, and a window attaching end to end.
 
 use super::*;
-use ferrite_core::link::{address, connect, listen, Client};
-use ferrite_core::protocol::{Live, Peer, ServerInfo, SharedRoster, Snapshot};
+use ferrite_core::link::{address, listen, Client};
+use ferrite_core::protocol::{
+    Live, Peer, ServerInfo, SharedRoster, Snapshot, WireHeard, WireInput, WireRecord,
+};
 use ferrite_core::server::ServerId;
+use ferrite_core::thread_log::page::Place;
 use ferrite_core::thread_log::LogRecord;
 use ferrite_core::transcript::Input;
 use ferrite_core::SessionEvent;
 use std::path::PathBuf;
+use std::sync::mpsc;
 
 fn scratch(name: &str) -> PathBuf {
     // Short: a socket path has a hard length limit.
@@ -18,18 +22,24 @@ fn scratch(name: &str) -> PathBuf {
 }
 
 fn text(thread: u64, seq: u64, text: &str) -> ServerMessage {
+    let said = Input::Event(SessionEvent::TextDelta { text: text.into() });
+    let line = LogRecord::of(&said, None).unwrap();
+    let input = WireInput::Record(WireRecord::Known(Box::new(line)));
     ServerMessage::Input {
         thread: ThreadId::new(thread),
-        seq,
-        at_ms: seq,
-        input: WireInput::Record(WireRecord::Known(Box::new(
-            LogRecord::of(
-                &Input::Event(SessionEvent::TextDelta { text: text.into() }),
-                None,
-            )
-            .unwrap(),
-        ))),
+        heard: WireHeard::new(seq, seq * 10, Some(Place::at(seq * 100)), input),
     }
+}
+
+/// An outbox, and what queues on it a message still to be made.
+fn owing() -> (Connection, impl FnMut() -> Option<ServerMessage>) {
+    let connection = Connection { shared: Default::default() };
+    let shared = connection.shared.clone();
+    (connection, move || shared.0.lock().unwrap().pop())
+}
+
+fn opened(thread: u64) -> ServerMessage {
+    ServerMessage::Reset { thread: ThreadId::new(thread), seq: 0 }
 }
 
 fn roster(open: &[u64], revision: u64) -> ServerMessage {
@@ -42,26 +52,38 @@ fn roster(open: &[u64], revision: u64) -> ServerMessage {
     }
 }
 
-/// Deltas waiting together become one input that says all of them, and
-/// carries the last `seq`: nothing is lost, only re-chunked.
+/// Deltas waiting together become one input that says each of them, with the
+/// `seq`, the time and the place it had: nothing is lost, only re-chunked.
 #[test]
-fn waiting_deltas_of_one_thread_merge_without_loss() {
+fn waiting_deltas_of_one_thread_join_without_loss() {
+    let told = [
+        text(1, 1, "Rea"),
+        text(1, 2, "ding "),
+        text(2, 1, "other"),
+        text(2, 2, " thread"),
+        text(1, 3, "the parser"),
+        text(1, 5, "one was lost before"),
+    ];
     let mut outbox = Outbox::default();
-    outbox.push(text(1, 1, "Rea")).unwrap();
-    outbox.push(text(1, 2, "ding ")).unwrap();
-    outbox.push(text(2, 1, "other")).unwrap();
-    outbox.push(text(2, 2, " thread")).unwrap();
-    outbox.push(text(1, 3, "the parser")).unwrap();
-
+    for message in &told {
+        outbox.push(message.clone()).unwrap();
+    }
     let sent: Vec<_> = std::iter::from_fn(|| outbox.pop()).collect();
-    assert_eq!(
-        sent,
-        vec![
-            text(1, 2, "Reading "),
-            text(2, 2, "other thread"),
-            text(1, 3, "the parser")
-        ]
-    );
+    assert_eq!(sent.len(), 4);
+    let boot = Instant::now();
+    let each = |messages: &[ServerMessage]| -> Vec<_> {
+        let inputs = messages.iter().map(|message| match message {
+            ServerMessage::Input { thread, heard } => (*thread, heard.clone()),
+            _ => unreachable!("deltas alone were queued"),
+        });
+        let each = |(thread, heard): (ThreadId, WireHeard)| {
+            let seqs = heard.seq..;
+            let heard = heard.heard(0, boot).map(|heard| heard.expect("this build's"));
+            seqs.zip(heard).map(move |(seq, heard)| (thread, seq, heard)).collect::<Vec<_>>()
+        };
+        inputs.flat_map(each).collect()
+    };
+    assert_eq!(each(&sent), each(&told));
 }
 
 /// A newer state supersedes the waiting one, but never overtakes what was
@@ -202,6 +224,7 @@ fn a_client_attaches_and_both_sides_hear_each_other() {
             version: "0".into(),
         },
         capabilities: Vec::new(),
+        history: None,
     };
     let mut attached = Client::attach(&path, hello.clone()).unwrap();
     assert_eq!(attached.snapshot.boot_id, "b-1");
@@ -276,6 +299,7 @@ fn a_refused_generation_is_the_attach_error() {
                 version: "0".into(),
             },
             capabilities: Vec::new(),
+            history: None,
         },
     )
     .err()
@@ -290,9 +314,7 @@ fn a_live_input_never_merges() {
     let mut outbox = Outbox::default();
     let live = ServerMessage::Input {
         thread: ThreadId::new(1),
-        seq: 2,
-        at_ms: 2,
-        input: WireInput::Live(Live::Disconnect),
+        heard: WireHeard::new(2, 2, None, WireInput::Live(Live::Disconnect)),
     };
     outbox.push(text(1, 1, "a")).unwrap();
     outbox.push(live.clone()).unwrap();
@@ -301,111 +323,76 @@ fn a_live_input_never_merges() {
     assert_eq!(sent, vec![text(1, 1, "a"), live, text(1, 3, "b")]);
 }
 
-/// A history keeps its place for its Thread: nothing merges across it,
-/// what that Thread is sent after it waits for it, and the bytes it sends
-/// never count toward the lag limit.
+/// What opens a Thread keeps its place while it is made: what that Thread is
+/// sent after it waits for it, and what any other is goes past.
 #[test]
-fn a_history_waits_its_turn_outside_the_lag_limit() {
-    let mut outbox = Outbox::default();
-    let (pieces, history) = mpsc::sync_channel(4);
-    outbox.push(text(1, 1, "a")).unwrap();
-    outbox.history(ThreadId::new(1), history).unwrap();
-    outbox.push(text(1, 2, "b")).unwrap();
-    assert_eq!(outbox.pop(), Some(text(1, 1, "a")));
-    assert_eq!(outbox.pop(), None, "the history is still being read");
-    pieces.send(text(1, 9, "the history")).unwrap();
-    drop(pieces);
-    assert_eq!(outbox.pop(), Some(text(1, 9, "the history")));
-    assert_eq!(outbox.pop(), Some(text(1, 2, "b")));
-    assert_eq!(outbox.pop(), None);
+fn what_opens_a_thread_is_waited_for_by_that_thread_alone() {
+    let (connection, mut pop) = owing();
+    connection.send(text(1, 1, "before")).unwrap();
+    let owed = connection.owe(ThreadId::new(1), None).unwrap();
+    connection.send(text(1, 2, "after")).unwrap();
+    connection.send(text(2, 1, "another Thread")).unwrap();
+    assert_eq!(pop(), Some(text(1, 1, "before")));
+    assert_eq!(pop(), Some(text(2, 1, "another Thread")));
+    assert_eq!(pop(), None, "what opens it is still being made");
+    owed.say(opened(1));
+    assert_eq!(pop(), Some(opened(1)));
+    assert_eq!(pop(), Some(text(1, 2, "after")));
+    assert_eq!(pop(), None);
 }
 
-/// No other Thread waits on a history: what another Thread is sent goes
-/// past one still being read.
+/// A window that opens a long Thread is not behind for that: the bytes of what
+/// it is owed count toward no limit.
 #[test]
-fn another_threads_messages_pass_a_history_still_being_read() {
-    let mut outbox = Outbox::default();
-    let (_pieces, history) = mpsc::sync_channel::<ServerMessage>(4);
-    outbox.history(ThreadId::new(1), history).unwrap();
-    outbox.push(text(1, 1, "after its history")).unwrap();
-    outbox.push(text(2, 1, "another Thread")).unwrap();
-    assert_eq!(outbox.pop(), Some(text(2, 1, "another Thread")));
-    assert_eq!(outbox.pop(), None, "Thread 1 waits on its history");
+fn what_is_owed_is_outside_the_lag_limit() {
+    let outbox = Outbox::new(400);
+    let connection = Connection { shared: Arc::new((Mutex::new(outbox), Condvar::new())) };
+    let long = text(1, 1, &"word ".repeat(1_000));
+    let owed = connection.owe(ThreadId::new(1), None).unwrap();
+    owed.say(long.clone());
+    connection.send(text(2, 1, "goes on")).unwrap();
+    assert_eq!(connection.pop(), Some(long.clone()));
+    assert_eq!(connection.send(long), Err(Lagged), "the limit is there");
 }
 
-/// A roster that closes a Thread is the last its client hears of it: the
-/// Thread's history still being read stops, and what waited on it goes
-/// unsent, or the client would hold again the Thread the roster closed. A
-/// Thread the roster keeps open keeps its history.
+/// An answer comes whenever it does: a stream does not wait for it.
 #[test]
-fn a_roster_that_closes_a_thread_ends_its_history_still_being_read() {
-    let mut outbox = Outbox::default();
-    let (closed, closed_history) = mpsc::sync_channel(4);
-    let (kept, kept_history) = mpsc::sync_channel(4);
-    outbox.history(ThreadId::new(1), closed_history).unwrap();
-    outbox.push(text(1, 1, "after its history")).unwrap();
-    outbox.history(ThreadId::new(2), kept_history).unwrap();
-    outbox.push(roster(&[2], 1)).unwrap();
-    assert_eq!(outbox.pop(), Some(roster(&[2], 1)));
-    assert!(closed.send(text(1, 9, "its history")).is_err(), "its reading stops");
-    kept.send(text(2, 9, "still open")).unwrap();
-    drop(kept);
-    assert_eq!(outbox.pop(), Some(text(2, 9, "still open")));
-    assert_eq!(outbox.pop(), None, "nothing of the closed Thread follows");
+fn an_answer_holds_nothing_back() {
+    let (connection, mut pop) = owing();
+    let owed = connection.owe(ThreadId::new(1), Some(4)).unwrap();
+    connection.send(text(1, 1, "streams on")).unwrap();
+    assert_eq!(pop(), Some(text(1, 1, "streams on")));
+    owed.say(opened(1));
+    assert_eq!(pop(), Some(opened(1)));
 }
 
-/// Histories read at once take turns: a small one never waits for a big
-/// one to finish.
+/// A window that asks again has no use for what it asked before: whoever is
+/// to read that is told so, and nothing of it is sent.
 #[test]
-fn histories_take_turns() {
-    let mut outbox = Outbox::default();
-    let (big, big_history) = mpsc::sync_channel(8);
-    let (small, small_history) = mpsc::sync_channel(8);
-    outbox.history(ThreadId::new(1), big_history).unwrap();
-    outbox.history(ThreadId::new(2), small_history).unwrap();
-    for seq in 1..=6 {
-        big.send(text(1, seq, "big")).unwrap();
-    }
-    small.send(text(2, 1, "small")).unwrap();
-    drop(small);
-    assert_eq!(outbox.pop(), Some(text(1, 1, "big")));
-    assert_eq!(outbox.pop(), Some(text(2, 1, "small")), "its turn");
+fn a_question_takes_the_place_of_the_one_before() {
+    let (connection, mut pop) = owing();
+    let first = connection.owe(ThreadId::new(1), Some(4)).unwrap();
+    let other = connection.owe(ThreadId::new(2), Some(5)).unwrap();
+    let opening = connection.owe(ThreadId::new(1), None).unwrap();
+    let second = connection.owe(ThreadId::new(1), Some(6)).unwrap();
+    assert!(!first.is_wanted());
+    assert!(other.is_wanted() && opening.is_wanted() && second.is_wanted());
+    first.say(opened(1));
+    assert_eq!(pop(), None);
+    drop(connection);
+    assert!(!second.is_wanted(), "nobody is there to send it to");
 }
 
-/// A history's pieces and other messages take turns: neither waits for
-/// the other to run out.
+/// A read that never ends in an answer says so: a window waits for each.
 #[test]
-fn pieces_and_messages_take_turns() {
-    let mut outbox = Outbox::default();
-    let (pieces, history) = mpsc::sync_channel(8);
-    outbox.history(ThreadId::new(1), history).unwrap();
-    for seq in 1..=3 {
-        pieces.send(text(1, seq, "piece")).unwrap();
-    }
-    outbox.push(text(2, 1, "a")).unwrap();
-    outbox.push(text(3, 1, "b")).unwrap();
-    assert_eq!(outbox.pop(), Some(text(1, 1, "piece")));
-    assert_eq!(outbox.pop(), Some(text(2, 1, "a")));
-    assert_eq!(outbox.pop(), Some(text(1, 2, "piece")));
-    assert_eq!(outbox.pop(), Some(text(3, 1, "b")));
-}
-
-/// A Thread's histories go one at a time, in order: one asked for again
-/// before the first is sent waits for it, never mixes its pieces in.
-#[test]
-fn a_threads_second_history_waits_for_its_first() {
-    let mut outbox = Outbox::default();
-    let (first, first_history) = mpsc::sync_channel(8);
-    let (second, second_history) = mpsc::sync_channel(8);
-    outbox.history(ThreadId::new(1), first_history).unwrap();
-    outbox.history(ThreadId::new(1), second_history).unwrap();
-    second.send(text(1, 1, "second")).unwrap();
-    drop(second);
-    first.send(text(1, 2, "first")).unwrap();
-    assert_eq!(outbox.pop(), Some(text(1, 2, "first")));
-    assert_eq!(outbox.pop(), None, "the first is still being read");
-    drop(first);
-    assert_eq!(outbox.pop(), Some(text(1, 1, "second")));
+fn a_read_that_stopped_is_told() {
+    let (connection, mut pop) = owing();
+    drop(connection.owe(ThreadId::new(1), Some(4)).unwrap());
+    let said = pop();
+    assert!(
+        matches!(said, Some(ServerMessage::Unread { number: Some(4), error: Some(_), .. })),
+        "{said:?}"
+    );
 }
 
 /// A connection the Server lets go ends its threads and closes its
@@ -417,7 +404,7 @@ fn a_connection_let_go_closes_its_stream() {
     let dir = scratch("dropped");
     let path = address(&dir);
     let listener = listen(&path).unwrap();
-    let mut client = connect(&path).unwrap();
+    let mut client = ferrite_core::link::connect(&path).unwrap();
     let (heard, hear) = mpsc::channel();
     Connection::serve(1, listener.accept().unwrap(), heard, LAGGED_BYTES).unwrap();
     let Ok(Heard::Joined(1, connection)) = hear.recv() else {

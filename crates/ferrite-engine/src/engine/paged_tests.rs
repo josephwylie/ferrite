@@ -5,6 +5,7 @@ use std::sync::mpsc;
 use super::disk_tests::{scratch, talking, until, until_shown, Talkers, PATIENCE};
 use super::handoff_tests::{adopted, copy_dir, written};
 use super::*;
+use crate::connection::Connection;
 use crate::store::history::check::{subjects, Report};
 use crate::store::history::world::World;
 use crate::store::revive_tests::Rng;
@@ -154,6 +155,55 @@ fn a_hand_off_reads_whole_only_what_it_holds() {
     }
 }
 
+/// A Thread whose log could not be read back is held as it is for as long as
+/// one that was: what waited for the read finds it held, and its log is not
+/// asked again at each step.
+#[test]
+fn a_thread_whose_log_cannot_be_read_back_stays_held() {
+    let (_clock, mut engine, thread, _said) = served("unread-back");
+    engine.saved(io::Error::other, |engine| engine.park(thread)).unwrap();
+    let read = engine.reopen_later(thread).unwrap().read().unwrap();
+    engine.take_in(read).unwrap();
+    engine.set_watched(BTreeSet::new());
+    engine.threads.get_mut(&thread).unwrap().read_back_at = None;
+    engine.publish();
+    engine.threads[&thread].desk.let_go_unused(Duration::ZERO);
+    let log = engine.store.dir().join(thread.to_string()).join("log.jsonl");
+    std::fs::rename(&log, log.with_extension("moved")).unwrap();
+
+    let read = engine.ready(thread).expect("it was let go");
+    let over = || {
+        engine.settle_saves();
+        read.poll().is_some()
+    };
+    until(over, "its log was never read");
+    engine.publish();
+    assert!(engine.ready(thread).is_none(), "its log is read once more");
+}
+
+/// A window that opens a Thread once a switch of it was refused is not shown
+/// that switch, though nothing was published since the disk said no.
+#[test]
+fn a_window_is_not_shown_a_switch_the_disk_refused() {
+    let (_clock, mut engine, thread, _said) = served("refused-switch");
+    let state = engine.threads.get_mut(&thread).unwrap();
+    let before = plain_text(state.transcript().blocks());
+    let (told, saved) = Settles::pending();
+    let end = state.writer.end();
+    let notice = ActivityInput::Replay(Input::Notice("switched".into()));
+    state.activity.hear_committed(Heard::new(Some(end), notice), saved);
+    assert_ne!(plain_text(state.transcript().blocks()), before, "the premise: it is heard");
+    told.settle(Err("the disk is full".into()));
+
+    let link = Connection::unserved();
+    let owed = link.owe(thread, None).unwrap();
+    engine.open_for_window(thread, owed).unwrap();
+    let told = format!("{:?}", engine.take_messages());
+    assert!(!told.contains("switched"), "{told}");
+    settle(&mut engine, thread, "its log was never read again");
+    assert_eq!(plain_text(engine.threads[&thread].transcript().blocks()), before);
+}
+
 /// A Thread whose few rows say much is held by its newest page too, and one
 /// rewound to before that page still says what it last answered: its log
 /// does, until the page that has it is here.
@@ -247,8 +297,10 @@ impl Opened {
     fn watch(&mut self) {
         self.settle();
         self.engine.set_watched([self.thread].into());
-        let history = self.engine.history(self.thread).expect("it is open");
-        history.send(&mut |_| Ok(())).unwrap();
+        let link = Connection::unserved();
+        let owed = link.owe(self.thread, None).unwrap();
+        self.engine.open_for_window(self.thread, owed).unwrap();
+        until(|| link.pop().is_some(), "the Thread was never opened for it");
     }
 
     /// Pump until nothing more comes of what was said.

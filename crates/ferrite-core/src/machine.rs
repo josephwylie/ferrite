@@ -252,6 +252,9 @@ pub enum Failure {
     /// The machine no longer takes this paired link's session: it expired
     /// or was revoked there, and only a new pairing undoes it.
     Revoked,
+    /// Its Server and this window are of different builds, which do not read
+    /// each other's Threads (`protocol::HistoryShape`).
+    OtherVersion,
     /// Anything else, in ssh's (or the remote bridge's) last words.
     Unreachable(String),
 }
@@ -286,7 +289,10 @@ impl Failure {
 
     /// Retrying will not help until the operator does something.
     pub fn needs_operator(&self) -> bool {
-        matches!(self, Self::NotInstalled | Self::SignIn | Self::Revoked)
+        matches!(
+            self,
+            Self::NotInstalled | Self::SignIn | Self::Revoked | Self::OtherVersion
+        )
     }
 
     /// The operator must sign in before asking again helps: each ask is a
@@ -310,6 +316,7 @@ impl fmt::Display for Failure {
             Self::Revoked => {
                 f.write_str("This machine no longer takes this session. Pair it again with a new code.")
             }
+            Self::OtherVersion => f.write_str("its server is another version of Ferrite than this window"),
             Self::Unreachable(said) => f.write_str(said),
         }
     }

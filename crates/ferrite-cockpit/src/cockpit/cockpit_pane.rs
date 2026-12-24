@@ -79,11 +79,12 @@ impl CockpitPane {
         self.heard.insert(transcript)
     }
 
-    /// Core evicted `subject`'s transcript: the Pane lets it go, and it is
-    /// no longer heard.
-    pub(super) fn release_transcript(&mut self, subject: &Subject, cx: &mut gpui::App) {
-        if let Some(transcript) = self.view.update(cx, |view, _| view.release_transcript(subject)) {
-            self.heard.remove(&transcript.entity_id());
+    /// Show `subject`: the transcript the Pane lets go for that is no longer
+    /// heard.
+    pub(super) fn select_subject(&mut self, subject: Subject, generation: u64, cx: &mut gpui::App) {
+        let dropped = self.view.update(cx, |view, cx| view.select_subject(subject, generation, cx));
+        if let Some(dropped) = dropped {
+            self.heard.remove(&dropped.entity_id());
         }
     }
 

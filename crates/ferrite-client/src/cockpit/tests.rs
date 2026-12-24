@@ -2162,180 +2162,36 @@ fn completion_observations_follow_only_accepted_live_turn_ends() {
 }
 
 #[test]
-fn child_completion_survives_a_history_read_already_in_flight() {
+fn a_child_nobody_shows_completes_once_and_says_the_same_time_whenever_it_shows() {
     use ferrite_core::activity::{ActivityEvent, AgentKey, ExecutionEvent, Subject};
-    let (mut cockpit, fake) = cockpit("completion-history-race");
+    let (mut cockpit, fake) = cockpit("completion-unshown");
     let thread = cockpit.open(cockpit.first_machine(), Provider::Claude, main_choice()).unwrap();
     let key = AgentKey::new(Provider::Claude, "root", "child");
     let subject = Subject::Subagent(key.clone());
-    let emit = |event| {
-        fake.streams.borrow()[0]
-            .send(SessionEvent::Activity(event))
-            .unwrap()
+    let emit = |id: &str, event| {
+        let (key, id) = (key.clone(), Some(id.into()));
+        let content = ActivityEvent::Content { key, id, event };
+        fake.streams.borrow()[0].send(SessionEvent::Activity(content)).unwrap()
     };
-    emit(ActivityEvent::Content {
-        key: key.clone(),
-        id: Some("start".into()),
-        event: ExecutionEvent::Text {
-            text: "Working".into(),
-        },
-    });
+    emit("start", ExecutionEvent::Text { text: "Working".into() });
     cockpit.pump();
-    // Arrange the normal evicted-child state, and gate the disk boundary.
-    cockpit
-        .engine_mut()
-        .evict_history(thread.thread(), &subject);
+    let completed = ferrite_core::TurnOutcome::Completed;
+    emit("end", ExecutionEvent::TurnEnded { outcome: completed, cost_usd: None });
     cockpit.pump();
-    let finish = cockpit.engine_mut().gate_history();
-    assert!(cockpit.ensure_subject_history(thread, &subject).unwrap());
-    emit(ActivityEvent::Content {
-        key,
-        id: Some("end".into()),
-        event: ExecutionEvent::TurnEnded {
-            outcome: TurnOutcome::Completed,
-            cost_usd: None,
-        },
-    });
-    cockpit.pump();
-    finish(cockpit.engine().store());
-    cockpit.pump();
-    let view = cockpit.thread(thread).unwrap().activity();
-    let child = view.subject(&subject).unwrap();
-    assert!(child.retained());
-    assert_eq!(
-        child
-            .transcript()
-            .blocks()
-            .iter()
-            .filter(|block| matches!(&block.body, Body::TurnEnd(end) if end.completed()))
-            .count(),
-        1,
-        "a prefix reload must merge the completion observed after its checkpoint"
-    );
-    let completion = |cockpit: &Cockpit| {
-        cockpit
-            .thread(thread)
-            .unwrap()
-            .activity()
-            .subject(&subject)
-            .unwrap()
-            .transcript()
-            .blocks()
-            .iter()
-            .filter_map(|block| match &block.body {
-                Body::TurnEnd(end) if end.completed() => Some(end.text()),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
+    let mut completions = || {
+        cockpit.set_visible_subject(thread, subject.clone());
+        let view = cockpit.thread(thread).unwrap();
+        let ends = view.last(&subject).rows.into_iter().filter_map(|block| match &block.body {
+            Body::TurnEnd(end) if end.completed() => Some(end.text()),
+            _ => None,
+        });
+        let ends: Vec<_> = ends.collect();
+        cockpit.set_visible_subject(thread, Subject::Main);
+        ends
     };
-    let observed = completion(&cockpit);
-    // A later ordinary reload must use the same persisted observation,
-    // after the in-flight buffer that supplied it above has been consumed.
-    cockpit
-        .engine_mut()
-        .evict_history(thread.thread(), &subject);
-    cockpit.pump();
-    let finish = cockpit.engine_mut().gate_history();
-    assert!(cockpit.ensure_subject_history(thread, &subject).unwrap());
-    finish(cockpit.engine().store());
-    cockpit.pump();
-    assert_eq!(
-        completion(&cockpit),
-        observed,
-        "ordinary disk reload must preserve the exact child completion observation"
-    );
-}
-
-#[test]
-fn child_tool_duration_survives_a_history_read_already_in_flight() {
-    use ferrite_core::activity::{ActivityEvent, AgentKey, ExecutionEvent, Subject};
-    for native_duration in [None, Some(42)] {
-        let (mut cockpit, fake) = cockpit("tool-duration-history-race");
-        let thread = cockpit.open(cockpit.first_machine(), Provider::Claude, main_choice()).unwrap();
-        let key = AgentKey::new(Provider::Claude, "root", "child");
-        let subject = Subject::Subagent(key.clone());
-        let emit = |id: &str, event| {
-            fake.streams.borrow()[0]
-                .send(SessionEvent::Activity(ActivityEvent::Content {
-                    key: key.clone(),
-                    id: Some(id.into()),
-                    event,
-                }))
-                .unwrap()
-        };
-        let completed = |duration_ms| ExecutionEvent::ToolCompleted {
-            id: "tool".into(),
-            output: String::new(),
-            is_error: false,
-            result: ferrite_core::ToolResult::Command {
-                stdout: String::new(),
-                stderr: String::new(),
-                exit_code: Some(0),
-                duration_ms,
-            },
-        };
-        emit(
-            "start",
-            ExecutionEvent::ToolStarted {
-                id: "tool".into(),
-                name: "Bash".into(),
-                input: serde_json::json!({}),
-            },
-        );
-        if native_duration.is_some() {
-            // A newer native completion must also outrank a duration
-            // already present in the frozen disk prefix.
-            emit("old-completion", completed(Some(7)));
-        }
-        cockpit.pump();
-        cockpit
-            .engine_mut()
-        .evict_history(thread.thread(), &subject);
-        cockpit.pump();
-        let finish = cockpit.engine_mut().gate_history();
-        assert!(cockpit.ensure_subject_history(thread, &subject).unwrap());
-        emit("completion", completed(native_duration));
-        cockpit.pump();
-        assert!(cockpit
-            .thread(thread)
-            .unwrap()
-            .activity()
-            .subject(&subject)
-            .unwrap()
-            .timings()
-            .is_empty());
-        finish(cockpit.engine().store());
-        cockpit.pump();
-        let timing = |cockpit: &Cockpit| match cockpit
-            .thread(thread)
-            .unwrap()
-            .activity()
-            .subject(&subject)
-            .unwrap()
-            .timings()
-            .get("tool")
-        {
-            Some(ToolTiming::Done(duration)) => *duration,
-            timing => {
-                panic!("the completed duration must survive the history read: {timing:?}")
-            }
-        };
-        let observed = timing(&cockpit);
-        if let Some(ms) = native_duration {
-            assert_eq!(observed, Duration::from_millis(ms));
-        }
-        // Reload from disk without the live-tail buffer: both paths must
-        // agree, allowing the log's millisecond precision.
-        cockpit
-            .engine_mut()
-        .evict_history(thread.thread(), &subject);
-        cockpit.pump();
-        let finish = cockpit.engine_mut().gate_history();
-        assert!(cockpit.ensure_subject_history(thread, &subject).unwrap());
-        finish(cockpit.engine().store());
-        cockpit.pump();
-        assert_eq!(timing(&cockpit).as_millis(), observed.as_millis());
-    }
+    let observed = completions();
+    assert_eq!(observed.len(), 1);
+    assert_eq!(completions(), observed, "shown again");
 }
 
 #[test]
@@ -2353,7 +2209,7 @@ fn tool_calls_are_clocked_at_ingestion() {
     cockpit.pump();
     let running = cockpit
         .thread(thread)
-        .map(|open| open.tool_timings())
+        .map(|open| open.activity().main().tool_timings())
         .unwrap()["t1"];
     assert!(matches!(running, ToolTiming::Running(_)));
     let first = running.elapsed();
@@ -2373,7 +2229,7 @@ fn tool_calls_are_clocked_at_ingestion() {
     cockpit.pump();
     let done = cockpit
         .thread(thread)
-        .map(|open| open.tool_timings())
+        .map(|open| open.activity().main().tool_timings())
         .unwrap()["t1"];
     let ToolTiming::Done(total) = done else {
         panic!("a settled call fixes its total: {done:?}");
@@ -2396,7 +2252,7 @@ fn tool_calls_are_clocked_at_ingestion() {
     cockpit.pump();
     assert!(!cockpit
         .thread(thread)
-        .map(|open| open.tool_timings())
+        .map(|open| open.activity().main().tool_timings())
         .unwrap()
         .contains_key("ghost"));
 }
@@ -3334,6 +3190,37 @@ fn a_session_file_imports_through_the_cockpits_own_door() {
         fake.resumed.borrow().last().unwrap().as_deref(),
         Some("door-9c1d")
     );
+}
+
+/// A Thread whose history is still on its way is not known to be blank: a
+/// session imported into its Pane leaves it.
+#[test]
+fn an_import_leaves_a_thread_that_is_still_loading() {
+    let time = ferrite_core::clock::ThreadFixture::install(ferrite_core::clock::now());
+    let (mut cockpit, fake) = cockpit("import-loading");
+    let machine = cockpit.first_machine();
+    let thread = cockpit.open(machine, Provider::Claude, main_choice()).unwrap();
+    fake.streams.borrow()[0].send(text("an answer from before")).unwrap();
+    fake.streams.borrow()[0].send(ended()).unwrap();
+    cockpit.pump();
+    // Its Pane was away for a while.
+    cockpit.draws_transcripts([]);
+    cockpit.pump();
+    time.advance(std::time::Duration::from_secs(120));
+    cockpit.pump();
+    let open = cockpit.thread(thread).unwrap();
+    assert!(!open.history_loaded(), "the premise");
+
+    let dir = scratch("import-loading-file");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("adopted.jsonl");
+    std::fs::write(&path, r#"{"type":"user","sessionId":"s","cwd":"/w","message":{"role":"user","content":"hi"}}"#)
+        .unwrap();
+    let adopted = cockpit.adopt_into(machine, Some(PaneIdentity::Thread(thread)), &path).unwrap();
+    assert!(adopted.blank_kept.is_none());
+    assert!(cockpit.threads().contains(&thread), "it was deleted");
+    let open = cockpit.thread(thread).unwrap();
+    assert!(!open.history_loaded() && !open.is_blank());
 }
 
 /// A file that is not a session file is refused by the import module —

@@ -8,7 +8,8 @@ use ferrite_core::provider::Provider;
 use ferrite_core::{MachineKey, SessionEvent, ThreadId};
 use gpui::{
     AnyWindowHandle, AppContext as _, Bounds, HeadlessAppContext, KeyUpEvent, Keystroke, Modifiers,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Styled as _,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput,
+    ScrollDelta, ScrollWheelEvent, Styled as _,
 };
 
 use crate::fixture::{Feeds, Scripted};
@@ -73,15 +74,8 @@ impl ServerProcess {
         self.0.id()
     }
 
-    /// `counter` is a property of PowerShell's `Get-Process`; elsewhere than
-    /// on Windows this is NaN.
     pub fn working_set_mb(&self, counter: &str) -> f64 {
-        let bytes = Command::new("powershell")
-            .args(["-NoProfile", "-Command", &format!("(Get-Process -Id {}).{counter}", self.0.id())])
-            .output()
-            .ok()
-            .and_then(|output| String::from_utf8(output.stdout).ok()?.trim().parse::<f64>().ok());
-        bytes.map_or(f64::NAN, |bytes| bytes / 1e6)
+        working_set_mb(self.0.id(), counter)
     }
 }
 
@@ -90,6 +84,17 @@ impl Drop for ServerProcess {
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
+}
+
+/// `counter` is a property of PowerShell's `Get-Process`; elsewhere than on
+/// Windows this is NaN.
+pub fn working_set_mb(process: u32, counter: &str) -> f64 {
+    let bytes = Command::new("powershell")
+        .args(["-NoProfile", "-Command", &format!("(Get-Process -Id {process}).{counter}")])
+        .output()
+        .ok()
+        .and_then(|output| String::from_utf8(output.stdout).ok()?.trim().parse::<f64>().ok());
+    bytes.map_or(f64::NAN, |bytes| bytes / 1e6)
 }
 
 pub fn attach(store: &Path) -> Cockpit {
@@ -272,6 +277,35 @@ impl Window {
         self.cx
             .update_window(self.window, |_, window, _| window.debug_bounds(selector))
             .expect("the off-screen window stands")
+    }
+
+    /// Scroll the transcript, a wheel's notch at a time, until it draws
+    /// `selector` clear of its edges: up while it is not drawn at all.
+    pub fn scroll_to(&mut self, selector: &str) -> bool {
+        self.run_for(Duration::from_millis(500));
+        for _ in 0..200 {
+            let seen = self.bounds(selector).map(|bounds| f32::from(bounds.center().y));
+            let notch = match seen {
+                Some(y) if (100. ..700.).contains(&y) => {
+                    self.run_for(Duration::from_millis(500));
+                    return true;
+                }
+                Some(y) if y >= 700. => -120.,
+                _ => 120.,
+            };
+            let wheel = ScrollWheelEvent {
+                position: gpui::point(gpui::px(500.), gpui::px(400.)),
+                delta: ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(notch))),
+                ..Default::default()
+            };
+            self.cx
+                .update_window(self.window, |_, window, cx| {
+                    window.dispatch_event(PlatformInput::ScrollWheel(wheel), cx);
+                })
+                .expect("the off-screen window stands");
+            self.run_for(Duration::from_millis(30));
+        }
+        false
     }
 
     pub fn click(&mut self, selector: &str) -> bool {

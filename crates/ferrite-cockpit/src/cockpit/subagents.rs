@@ -134,8 +134,7 @@ impl CockpitView {
         let Some(thread) = self.panes.get(index).and_then(|pane| pane.thread()) else {
             return;
         };
-        let selected = &self.panes[index].read(cx).selected;
-        if let Some((server, there)) = self.delegate_of_call(thread, selected, &call, cx) {
+        if let Some((server, there)) = self.delegate_of_call(index, &call, cx) {
             return self.open_elsewhere(&server, there, cx);
         }
         if let Some(subject) = self.agent_of_call(thread, &call, cx) {
@@ -164,8 +163,8 @@ impl CockpitView {
         self.take_subject(thread, subject, cx);
     }
 
-    /// The Pane that now shows `subject`, its saved history asked for
-    /// without resuming the provider. A side chat's shows its agent alone:
+    /// The Pane that now shows `subject`, whose rows are asked for as they are
+    /// (`set_visible_subject`). A side chat's shows its agent alone:
     /// it has no head to leave a subagent by.
     fn take_subject(
         &mut self,
@@ -180,9 +179,8 @@ impl CockpitView {
         let open = self.cockpit.read(cx).thread(thread)?;
         let subject = open.activity().canonical_subject(&subject);
         let generation = open.activity().subject(&subject)?.revision();
-        self.panes[index].update(cx, |pane, cx| pane.select_subject(subject, generation, cx));
+        self.panes[index].select_subject(subject, generation, cx);
         self.panes[index].read(cx).details.reset_pages();
-        self.retry_subject_history(index, cx);
         let selected = self.panes[index].read(cx).selected.clone();
         self.cockpit
             .update(cx, |cockpit, _| cockpit.set_visible_subject(thread, selected));
@@ -304,18 +302,8 @@ impl CockpitView {
                 let id = &request.decision.tool_use_id;
                 let subject = request.subject.clone().unwrap_or(Subject::Main);
                 let view = activity.subject(&subject)?;
-                view.transcript()
-                    .blocks()
-                    .iter()
-                    .rev()
-                    .find_map(|block| match &block.body {
-                        ferrite_core::transcript::Body::Tool(tool)
-                            if ferrite_pane::transcript::gated(&tool.call, id) =>
-                        {
-                            tool.diffs.first().map(|diff| (id.clone(), diff.clone()))
-                        }
-                        _ => None,
-                    })
+                let call = view.transcript().call(|call| ferrite_pane::transcript::gated(call, id))?;
+                call.diffs.first().map(|diff| (id.clone(), diff.clone()))
             })
             .collect();
         let (provider, context) = self.decision_context(thread, cx);
@@ -449,28 +437,6 @@ impl CockpitView {
             .iter()
             .find(|request| self.shows_request(pane, request, cx))
             .cloned()
-    }
-
-    pub(super) fn retry_subject_history(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(thread) = self.panes[index].thread() else {
-            return;
-        };
-        let subject = self.panes[index].read(cx).selected.clone();
-        let value = self.load_subject_history(thread, &subject, cx);
-        self.panes[index].update(cx, |pane, _| pane.history_error = value);
-        cx.notify();
-    }
-
-    /// Ask core for `subject`'s saved history (it never resumes the
-    /// provider); the reason it could not be had.
-    pub(super) fn load_subject_history(&mut self, thread: ThreadKey, subject: &Subject, cx: &mut gpui::App) -> Option<String> {
-        self.cockpit.update(cx, |cockpit, _| {
-            cockpit
-                .ensure_subject_history(thread, subject)
-                .err()
-                .map(|error| error.to_string())
-                .or_else(|| cockpit.subject_history_error(thread, subject).map(str::to_string))
-        })
     }
 
     /// What `thread`'s cards kept goes with each Decision it no longer

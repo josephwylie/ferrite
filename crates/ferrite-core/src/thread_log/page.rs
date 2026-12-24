@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
+use crate::clock::Moment;
 use crate::activity::{Gone, Live, Roster, Standing, Subject};
 use crate::transcript::BlockId;
 
@@ -99,7 +100,7 @@ pub enum Rows {
 
 /// What a `Reader` lacked when the last line of the log was the one at
 /// `read`.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Answer {
     /// That of its question.
     pub(crate) number: u64,
@@ -108,8 +109,15 @@ pub struct Answer {
     pub lacked: Vec<Lacked>,
 }
 
+impl Answer {
+    /// That of the question it is to.
+    pub fn number(&self) -> u64 {
+        self.number
+    }
+}
+
 /// What a `Reader` lacked of one Subject.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Lacked {
     pub subject: Subject,
     /// `None`: the one held still goes on from where it starts.
@@ -118,7 +126,7 @@ pub struct Lacked {
     pub older: Vec<Older>,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Older {
     /// The one held that is this stretch still stands.
     Held(Span),
@@ -128,6 +136,12 @@ pub enum Older {
 }
 
 impl Question {
+    /// Tells it from every other its asker asks, for a reply that is no
+    /// `Answer`.
+    pub fn number(&self) -> u64 {
+        self.number
+    }
+
     /// Its answer, once the log was read up to the line at `read`.
     pub fn answered(&self, read: Place, lacked: Vec<Lacked>) -> Answer {
         Answer {
@@ -149,7 +163,7 @@ impl Older {
 
 /// One stretch of a Subject's history that folds complete on its own: its
 /// Blocks are the ones a replay of the whole log draws for it.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Page {
     /// By the name it had when the log was read.
     pub(crate) subject: Subject,
@@ -178,7 +192,7 @@ pub struct Stretch {
 /// What opens a Thread (`Reader::open`): who its Subagents are and Main's
 /// newest page, from one read of its log, and what the Thread was beside
 /// that log where it was read to.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Opening {
     pub(crate) roster: Roster,
     pub(crate) newest: Page,
@@ -193,6 +207,13 @@ impl Opening {
             roster,
             newest,
             live,
+        }
+    }
+
+    /// `Live::times`, where it is of a Thread that lives.
+    pub(crate) fn times(&mut self, each: &mut dyn FnMut(Moment)) {
+        if let Some(live) = &mut self.live {
+            live.times(each);
         }
     }
 }

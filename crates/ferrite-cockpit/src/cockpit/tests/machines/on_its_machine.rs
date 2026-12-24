@@ -555,3 +555,71 @@ fn updating_a_remote_machines_defaults_updates_its_draft_permission_mode_chip(
         draft_mode_text(&view, draft, cx).as_deref() == Some("Skip permissions")
     });
 }
+
+/// A Subagent whose rows its Server has yet to send says that they are read,
+/// and no words stand over them once they are here.
+#[gpui::test]
+fn a_subagent_says_it_is_read_until_its_rows_come(cx: &mut TestAppContext) {
+    use ferrite_core::activity::{ActivityEvent, AgentInfo, AgentKey, ExecutionEvent, Subject};
+    let (mut core, _, machines, agents) = two_machines("subagent-waits", 1);
+    let on_box = machines.held(1).unwrap();
+    let theirs = open_on(&mut core, on_box);
+    let (view, cx) = window_of(cx, core, machines, Preferences::ephemeral());
+    cx.simulate_resize(gpui::size(px(1280.), px(800.)));
+    until(cx, |cx| view.read_with(cx, |view, _| view.pane_for(theirs).is_some()));
+    view.update(cx, |view, cx| view.focus_thread(theirs, cx));
+    let key = AgentKey::new(Provider::Claude, "root", "atlas");
+    let mut info = AgentInfo::new(key.clone());
+    info.parent = Some(Subject::Main);
+    agents.say(0, SessionEvent::Activity(ActivityEvent::Discovered(info)));
+    let event = ExecutionEvent::Text { text: "what atlas found\n\n".into() };
+    agents.say(0, SessionEvent::Activity(ActivityEvent::Content { key: key.clone(), id: None, event }));
+    let input = serde_json::json!({ "command": "ls" });
+    let event = ExecutionEvent::ToolStarted { id: "look".into(), name: "Bash".into(), input };
+    agents.say(0, SessionEvent::Activity(ActivityEvent::Content { key: key.clone(), id: None, event }));
+    agents.say(0, SessionEvent::TextDelta { text: "main goes on\n\n".into() });
+    until(cx, |cx| shows(&view, theirs, "main goes on", cx));
+
+    let subject = Subject::Subagent(key);
+    let held = hold_box_once(settings_dir("subagent-waits"));
+    view.update(cx, |view, cx| view.open_subagent(theirs, subject.clone(), cx));
+    until(cx, |cx| cx.debug_bounds("pane-reading").is_some());
+    // What was open there before its rows went stays so until they are back.
+    let opened = ferrite_pane::pane::DisclosureId::Tool("look".into());
+    let pane = view.read_with(cx, |view, _| view.panes[view.pane_for(theirs).unwrap()].clone());
+    pane.update(cx, |pane, _| pane.toggle_tool(&opened));
+    view.update(cx, |view, cx| view.prune_tool_disclosures(theirs, cx));
+    held.let_go();
+    until(cx, |cx| {
+        view.read_with(cx, |view, cx| {
+            let pane = view.panes[view.pane_for(theirs).unwrap()].read(cx);
+            pane.transcript().is_some_and(|transcript| transcript.read(cx).draws_rows())
+        })
+    });
+    tick(cx);
+    assert!(cx.debug_bounds("pane-reading").is_none());
+    assert!(pane.read_with(cx, |pane, _| pane.tool_expanded(&opened)));
+
+    // A Pane that comes back to it draws what it drew, and what was open there
+    // is, while the rows this window let go are read again.
+    let held = hold_box_once(settings_dir("subagent-waits"));
+    view.update(cx, |view, cx| view.open_subagent(theirs, Subject::Main, cx));
+    tick(cx);
+    view.update(cx, |view, cx| view.open_subagent(theirs, subject.clone(), cx));
+    tick(cx);
+    let awaits = |cx: &mut gpui::VisualTestContext| {
+        view.read_with(cx, |view, cx| view.cockpit.read(cx).thread(theirs).unwrap().awaits(&subject))
+    };
+    let kept = |cx: &mut gpui::VisualTestContext| {
+        pane.read_with(cx, |pane, cx| {
+            let draws = pane.transcript().is_some_and(|transcript| transcript.read(cx).draws_rows());
+            draws && pane.tool_expanded(&opened)
+        })
+    };
+    assert!(awaits(cx), "the premise: this window has to ask for them");
+    assert!(kept(cx));
+    held.let_go();
+    until(cx, |cx| !awaits(cx));
+    tick(cx);
+    assert!(kept(cx));
+}

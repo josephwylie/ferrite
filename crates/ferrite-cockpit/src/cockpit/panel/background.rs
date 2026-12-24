@@ -22,12 +22,12 @@ use ferrite_ui::group::{group, group_row, groups};
 use ferrite_ui::status_mark::Mark;
 use ferrite_ui::theme::*;
 use crate::cockpit::background_work::{
-    BackgroundEvent, BackgroundInputs, BackgroundView, Ended, StopControl, StopTarget, Work,
+    ended_line, BackgroundEvent, BackgroundInputs, BackgroundView, Output, StopControl, StopTarget, Work,
 };
 use crate::cockpit::surfaces::SurfaceId;
 use ferrite_core::ThreadKey;
 use ferrite_pane::pane::WorkKind;
-use ferrite_core::transcript::ToolBlock;
+use ferrite_core::transcript::{Ended, ToolBlock};
 use ferrite_core::transcript::tools::{policy, ToolKind};
 
 /// How many of a running command's last output lines its card shows.
@@ -103,23 +103,32 @@ impl BackgroundView {
         if !inputs.finished.is_empty() {
             let count = Some(inputs.finished.len().to_string());
             list = list.child(group("background-finished", "Finished", count).children(
-                inputs.finished.iter().rev().enumerate().map(|(index, finished)| {
-                    let call = inputs.calls.get(&finished.call);
+                inputs.finished.iter().rev().enumerate().map(|(index, (row, finished))| {
+                    let held = inputs.calls.get(&finished.call);
                     let (hue, sub) = match finished.ended {
                         Ended::Done => (OK, None),
-                        Ended::Failed(_) => (DANGER, Some("Failed".into())),
+                        Ended::Failed => (DANGER, Some("Failed".into())),
                         Ended::Stopped => (TEXT_3, Some("Stopped".into())),
                         Ended::CutOff => (TEXT_3, Some("Cut off".into())),
                     };
                     let mark = Mark::Dot(hue);
-                    let sub = sub.or_else(|| finished.took.clone()).unwrap_or_default();
+                    let took = finished.took.map(ferrite_core::progress::settled_duration_label);
+                    let sub: String = sub.or(took).unwrap_or_default();
                     let id = SharedString::from(format!("background-finished-{index}"));
                     let key = finished.call.clone();
                     let open = self.is_turned(thread, &key);
-                    let row = group_row(id.clone(), Some(mark), finished.title.clone(), sub, cx).on_click(
-                        cx.listener(move |view, _: &ClickEvent, _, cx| view.turn(thread, key.clone(), cx)),
-                    );
-                    let output = call.filter(|_| open).map(|call| output_block(call, true));
+                    let output = match self.output(thread, &key).filter(|_| open) {
+                        Some(Output::Read(call)) => Some(output_block(call, true)),
+                        Some(Output::Reading) => Some(reading_block()),
+                        None => held.filter(|_| open).map(|call| output_block(call, true)),
+                    };
+                    let (at, holds) = (*row, held.is_some());
+                    let title = SharedString::from(finished.title.clone());
+                    let row = group_row(id.clone(), Some(mark), title, sub, cx).on_click(cx.listener(
+                        move |view, _: &ClickEvent, _, cx| {
+                            view.turn_finished(thread, key.clone(), at, holds, cx)
+                        },
+                    ));
                     with_stop(id, row, None, output)
                 }),
             ));
@@ -240,14 +249,13 @@ fn work_title(work: &Work) -> SharedString {
 /// What a piece of work is called: its provider-authored title, else what
 /// the call ran.
 pub(in crate::cockpit) fn label(call: &ToolBlock) -> SharedString {
-    call.title.clone().unwrap_or_else(|| call.summary.clone()).into()
+    call.work_title().to_owned().into()
 }
 
 /// A command's output in mono, as Claude's pane has it: `$ command`, its
 /// last lines (`No output yet` while it has printed nothing), and how it
 /// ended where that was not well. An agent's block is its report.
 pub(in crate::cockpit) fn output_block(call: &ToolBlock, command: bool) -> Div {
-    use ferrite_ui::theme::*;
     let agent = policy(&call.name).kind == ToolKind::Agent;
     let ended = Ended::of(call);
     let mut lines: Vec<SharedString> = Vec::new();
@@ -256,7 +264,7 @@ pub(in crate::cockpit) fn output_block(call: &ToolBlock, command: bool) -> Div {
     }
     let text = match ended {
         // Less the code, which the last line says.
-        Some(Ended::Failed(_)) => pane::shell(call).output,
+        Some(Ended::Failed) => pane::shell(call).output,
         _ => call.output.as_ref().map(|output| output.text.as_str()),
     }
     .unwrap_or("");
@@ -270,7 +278,16 @@ pub(in crate::cockpit) fn output_block(call: &ToolBlock, command: bool) -> Div {
         }
     }
     lines.extend(tail.iter().map(|line| SharedString::from(line.to_string())));
-    lines.extend(ended.filter(|_| !agent).and_then(|ended| ended.line()));
+    lines.extend(Some(call).filter(|_| !agent).and_then(ended_line));
+    output_lines(lines)
+}
+
+/// Where an output will stand once it is read.
+fn reading_block() -> Div {
+    output_lines(vec!["Reading\u{2026}".into()])
+}
+
+fn output_lines(lines: Vec<SharedString>) -> Div {
     div()
         .debug_selector(|| "background-output".into())
         .flex()

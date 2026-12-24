@@ -14,7 +14,7 @@ use super::*;
 use ferrite_client::cockpit::mirror::Mirrors;
 use ferrite_engine::engine::{SpawnRequest, Spawner};
 use ferrite_core::link::{Attached, Client};
-use ferrite_core::protocol::{Peer, Resume, WireAnswer, WireChoice, WireEntry};
+use ferrite_core::protocol::{HistoryShape, Peer, Resume, WireAnswer, WireChoice, WireEntry};
 use ferrite_core::provider::Provider;
 use ferrite_engine::providers::Session;
 use ferrite_core::transcript::Body;
@@ -41,6 +41,7 @@ mod older_build;
 mod open_files;
 mod owned;
 mod restart;
+mod pages;
 mod peers;
 mod pr_watch;
 mod progress;
@@ -613,9 +614,19 @@ struct Window {
     replies: Vec<ServerMessage>,
     /// The `decision` and `decision_closed` messages, in order.
     decisions: Vec<ServerMessage>,
-    /// How many `history` and `history_end` messages the Server sent this
-    /// window: a resume the ring met needs none.
-    histories: usize,
+    /// The Threads it streams.
+    watched: Vec<ThreadId>,
+    /// How many Threads' histories it was sent: a resume the ring met needs
+    /// none.
+    openings: usize,
+    /// How many pages it asked for came, and how many messages said more than
+    /// one line.
+    answers: usize,
+    joined: usize,
+    /// The next line does not reach it.
+    loses: bool,
+    /// When the Server booted, by its own clock.
+    boot: Instant,
 }
 
 fn attach(address: &Path) -> Window {
@@ -633,6 +644,7 @@ fn attach(address: &Path) -> Window {
                 version: "0".into(),
             },
             capabilities: Vec::new(),
+            history: Some(HistoryShape::OURS),
         },
     )
     .unwrap();
@@ -647,8 +659,14 @@ fn attach(address: &Path) -> Window {
         mirrors: Mirrors::default(),
         replies: Vec::new(),
         decisions: Vec::new(),
-        histories: 0,
+        watched: Vec::new(),
+        openings: 0,
+        answers: 0,
+        joined: 0,
+        loses: false,
+        boot: Instant::now(),
     };
+    window.mirrors.attached_to(&window.boot_id);
     for state in snapshot.threads {
         window.receive(ServerMessage::Thread { revision: 0, state });
     }
@@ -666,14 +684,14 @@ impl Window {
                 self.decisions.push(message)
             }
             ServerMessage::Notification { title, .. } => self.notices.push(title),
+            ServerMessage::Input { .. } if std::mem::take(&mut self.loses) => {}
             message => {
-                if matches!(
-                    message,
-                    ServerMessage::History { .. } | ServerMessage::HistoryEnd { .. }
-                ) {
-                    self.histories += 1;
-                }
-                self.mirrors.receive(message, Instant::now())
+                self.answers += usize::from(matches!(message, ServerMessage::Answer { .. }));
+                self.joined += usize::from(
+                    matches!(&message, ServerMessage::Input { heard, .. } if heard.last() > heard.seq),
+                );
+                self.openings += usize::from(matches!(message, ServerMessage::Opening { .. }));
+                self.mirrors.receive(message, self.boot);
             }
         }
     }
@@ -698,6 +716,14 @@ impl Window {
             if let Ok(message) = self.client.messages.recv_timeout(left) {
                 self.receive(message);
             }
+            self.say();
+        }
+    }
+
+    /// Tell the Server what the mirrors have to.
+    fn say(&mut self) {
+        for message in self.mirrors.say() {
+            self.client.send(&message).unwrap();
         }
     }
 
@@ -719,10 +745,28 @@ impl Window {
         self.replies.remove(at)
     }
 
-    fn watch(&mut self, thread: ThreadId, resume: Option<Resume>) {
-        self.client
-            .send(&ClientMessage::Watch { thread, resume })
-            .unwrap();
+    fn watch(&mut self, thread: ThreadId) {
+        if !self.watched.contains(&thread) {
+            self.watched.push(thread);
+        }
+        self.mirrors.watch_only(&self.watched);
+        self.say();
+    }
+
+    /// Let go of all it streams.
+    fn unwatch(&mut self) {
+        self.watched.clear();
+        self.mirrors.watch_only(&self.watched);
+        self.say();
+    }
+
+    /// Go on as `left`, which lost its link, does on this one.
+    fn go_on(&mut self, left: Window) {
+        self.watched = left.watched;
+        self.mirrors = left.mirrors;
+        self.mirrors.attached_to(&self.boot_id);
+        self.mirrors.watch_only(&self.watched);
+        self.say();
     }
 
     fn digest(&self, thread: ThreadId) -> Option<ferrite_core::digest::Digest> {
@@ -821,8 +865,8 @@ fn the_first_answer_wins_and_the_second_hears_already_answered() {
     let mut first = attach(&harness.address);
     let mut second = attach(&harness.address);
     let (thread, provider) = open(&mut first, &harness);
-    first.watch(thread, None);
-    second.watch(thread, None);
+    first.watch(thread);
+    second.watch(thread);
     provider.send(decision()).unwrap();
     let pending = |window: &Window| {
         window
@@ -911,7 +955,7 @@ fn an_invalid_answer_leaves_the_decision_pending() {
     let harness = start("invalid");
     let mut window = attach(&harness.address);
     let (thread, provider) = open(&mut window, &harness);
-    window.watch(thread, None);
+    window.watch(thread);
     provider.send(decision()).unwrap();
     window.until(|window| window.decisions.len() == 1);
     let handle = pending_handle(&mut window, thread, None);
@@ -1258,7 +1302,7 @@ fn an_answer_to_a_replaced_sessions_decision_is_refused() {
     let harness = start("replaced");
     let mut window = attach(&harness.address);
     let (thread, provider) = open(&mut window, &harness);
-    window.watch(thread, None);
+    window.watch(thread);
     provider.send(decision()).unwrap();
     window.until(|window| window.decisions.len() == 1);
     let replaced = pending_handle(&mut window, thread, None);
@@ -1327,7 +1371,7 @@ fn a_history_larger_than_the_lag_limit_still_arrives() {
     let harness = serve_tuned(scratch("large"), None, tuning);
     let mut steady = attach(&harness.address);
     let (thread, provider) = open(&mut steady, &harness);
-    steady.watch(thread, None);
+    steady.watch(thread);
     // Anywhere: a turn's completion row follows its text.
     let shows_turn = |said: String| {
         move |window: &Window| {
@@ -1354,7 +1398,7 @@ fn a_history_larger_than_the_lag_limit_still_arrives() {
     }
 
     let mut late = attach(&harness.address);
-    late.watch(thread, None);
+    late.watch(thread);
     late.until(shows_turn(format!("turn {}", turns - 1)));
     assert!(late.replies.is_empty(), "{:?}", late.replies);
     let reply = late.command(4, Op::SettingsChanged);
@@ -1368,26 +1412,19 @@ fn a_resume_within_the_ring_reads_as_if_never_gone() {
     let harness = start("resume");
     let mut steady = attach(&harness.address);
     let (thread, provider) = open(&mut steady, &harness);
-    steady.watch(thread, None);
+    steady.watch(thread);
     let mut leaving = attach(&harness.address);
-    leaving.watch(thread, None);
+    leaving.watch(thread);
     provider.send(text("before ")).unwrap();
     let heard = |text: &'static str| {
         move |window: &Window| window.said(thread).iter().any(|said| said.contains(text))
     };
     leaving.until(heard("before"));
 
-    let Window {
-        mut mirrors,
-        boot_id,
-        ..
-    } = leaving;
     provider.send(text("while away")).unwrap();
     steady.until(heard("while away"));
     let mut back = attach(&harness.address);
-    std::mem::swap(&mut back.mirrors, &mut mirrors);
-    let after = back.mirrors.seq(thread).unwrap();
-    back.watch(thread, Some(Resume { boot_id, after }));
+    back.go_on(leaving);
     back.until(heard("while away"));
 
     assert_eq!(back.said(thread), steady.said(thread));
@@ -1417,26 +1454,19 @@ fn a_resume_after_a_reopen_needs_no_second_history() {
     let heard = |text: &'static str| {
         move |window: &Window| window.said(thread).iter().any(|said| said.contains(text))
     };
-    steady.watch(thread, None);
+    steady.watch(thread);
     let mut leaving = attach(&harness.address);
-    leaving.watch(thread, None);
+    leaving.watch(thread);
     provider.send(text("before ")).unwrap();
     leaving.until(heard("before"));
 
-    let Window {
-        mut mirrors,
-        boot_id,
-        ..
-    } = leaving;
     provider.send(text("while away")).unwrap();
     steady.until(heard("while away"));
     let mut back = attach(&harness.address);
-    std::mem::swap(&mut back.mirrors, &mut mirrors);
-    let after = back.mirrors.seq(thread).unwrap();
-    back.watch(thread, Some(Resume { boot_id, after }));
+    back.go_on(leaving);
     back.until(heard("while away"));
 
-    assert_eq!(back.histories, 0, "resumed from the ring");
+    assert_eq!(back.openings, 0, "resumed from the ring");
     assert_eq!(back.said(thread), steady.said(thread));
 }
 
@@ -1447,7 +1477,7 @@ fn a_resume_the_server_cannot_meet_rebuilds_from_history() {
     let harness = start("rebuild");
     let mut steady = attach(&harness.address);
     let (thread, provider) = open(&mut steady, &harness);
-    steady.watch(thread, None);
+    steady.watch(thread);
     provider.send(text("from the log")).unwrap();
     provider
         .send(SessionEvent::TurnEnded {
@@ -1464,13 +1494,10 @@ fn a_resume_the_server_cannot_meet_rebuilds_from_history() {
     });
 
     let mut back = attach(&harness.address);
-    back.watch(
-        thread,
-        Some(Resume {
-            boot_id: "another boot".into(),
-            after: 3,
-        }),
-    );
+    back.mirrors.watch_only(&[thread]);
+    back.mirrors.say();
+    let resume = Some(Resume { boot_id: "another boot".into(), after: 3 });
+    back.client.send(&ClientMessage::Watch { thread, resume }).unwrap();
     back.until(|window| {
         window
             .mirrors
@@ -1492,21 +1519,9 @@ fn a_resume_never_crosses_a_reopened_thread() {
     let harness = start("reopen");
     let mut window = attach(&harness.address);
     let (thread, provider) = open(&mut window, &harness);
-    window.watch(thread, None);
+    window.watch(thread);
     provider.send(text("first life")).unwrap();
-    window.until(|window| {
-        window.mirrors.seq(thread).is_some()
-            && window
-                .said(thread)
-                .iter()
-                .any(|said| said.contains("first life"))
-    });
-    let Window {
-        mut mirrors,
-        boot_id,
-        ..
-    } = window;
-    let after = mirrors.seq(thread).unwrap();
+    window.until(|window| window.said(thread).iter().any(|said| said.contains("first life")));
 
     let mut other = attach(&harness.address);
     other.command(2, Op::Park { thread });
@@ -1522,16 +1537,15 @@ fn a_resume_never_crosses_a_reopened_thread() {
         .sessions
         .recv_timeout(PATIENCE)
         .unwrap();
-    let dots = ".".repeat(after as usize + 2);
+    let dots = ".".repeat(64);
     for _ in 0..dots.len() {
         provider.send(text(".")).unwrap();
     }
-    other.watch(thread, None);
+    other.watch(thread);
     other.until(|window| window.said(thread).iter().any(|said| said.contains(&dots)));
 
     let mut back = attach(&harness.address);
-    std::mem::swap(&mut back.mirrors, &mut mirrors);
-    back.watch(thread, Some(Resume { boot_id, after }));
+    back.go_on(window);
     back.until(|window| window.said(thread) == other.said(thread));
 }
 
@@ -1582,7 +1596,7 @@ fn a_restart_when_idle_waits_for_the_turn_and_happens_once() {
     let harness = start("restart");
     let mut window = attach(&harness.address);
     let (thread, provider) = open(&mut window, &harness);
-    window.watch(thread, None);
+    window.watch(thread);
     window.command(
         2,
         Op::Send {
@@ -1656,7 +1670,7 @@ fn a_restart_when_idle_waits_for_background_work() {
     let harness = start("restart-background");
     let mut window = attach(&harness.address);
     let (thread, provider) = open(&mut window, &harness);
-    window.watch(thread, None);
+    window.watch(thread);
     window.command(
         2,
         Op::Send {
@@ -1771,10 +1785,8 @@ fn answered(digest: &ferrite_core::digest::Digest, said: &str) -> bool {
 
 fn shows(window: &ferrite_client::cockpit::Cockpit, thread: ThreadKey, said: &str) -> bool {
     window.thread(thread).is_some_and(|open| {
-        open.transcript()
-            .blocks()
-            .iter()
-            .any(|block| format!("{:?}", block.body).contains(said))
+        let rows = open.last(&ferrite_core::activity::Subject::Main).rows;
+        rows.iter().any(|block| format!("{:?}", block.body).contains(said))
     })
 }
 
@@ -2215,29 +2227,28 @@ fn a_boot_reopens_every_open_thread_without_starting_its_agent() {
 fn a_boot_starts_the_agent_of_a_thread_with_queued_prompts() {
     let dir = scratch("open-queued");
     let store = dir.join("threads");
-    let (spawner, providers) = spawn();
-    let mut first = engine(&store, spawner);
+    let (spawner, providers) = Spawn::new(None);
+    let handed = spawner.queued.clone();
+    let mut first = engine(&store, Box::new(spawner));
     let idle = open_in(&mut first, &dir);
-    providers.recv().unwrap();
-    let queued = first
-        .open(
-            Provider::Codex,
-            ferrite_core::checkout::WorkspaceChoice::Main {
-                checkout: dir.clone(),
-            },
-        )
-        .unwrap();
+    let _idles = providers.recv().unwrap();
+    let checkout = ferrite_core::checkout::WorkspaceChoice::Main { checkout: dir.clone() };
+    let queued = first.open(Provider::Codex, checkout).unwrap();
     agent_starts(&mut first, queued);
+    let agent = providers.recv().unwrap();
     let init = SessionEvent::Init { session_id: "codex-1".into(), model: "codex-model".into() };
-    providers.recv().unwrap().send(init).unwrap();
+    agent.send(init).unwrap();
     pump_engine_until(&mut first, "the Init never landed", |engine| {
         engine.thread(queued).unwrap().provider_session().is_some()
     });
+    let _ = first.send(queued, "fix it".into());
+    pump_engine_until(&mut first, "its turn never began", |engine| !prompts(engine, queued).is_empty());
+    assert!(first.queue(queued, "after this, run the tests".into()));
+    pump_engine_until(&mut first, "its agent was never handed the prompt", |_| {
+        !handed.lock().unwrap().is_empty()
+    });
     first.halt_sessions();
     drop(first);
-    let held = r#"{"type":"prompt_held","id":"client-1","text":"after this, run the tests","to":{"provider":"codex","session":"codex-1"}}"#;
-    let log = store.join(queued.to_string()).join("log.jsonl");
-    std::io::Write::write_all(&mut std::fs::OpenOptions::new().append(true).open(log).unwrap(), format!("{held}\n").as_bytes()).unwrap();
 
     let (spawner, resumed) = spawn();
     let mut next = engine(&store, spawner);
@@ -3588,7 +3599,7 @@ fn a_blocked_agent_refuses_prompts_and_its_decision_is_answered_once() {
     let harness = start("api-blocked");
     let mut window = attach(&harness.address);
     let (thread, provider) = open(&mut window, &harness);
-    window.watch(thread, None);
+    window.watch(thread);
     let mut caller = call(&harness);
 
     caller.ask(
@@ -3653,7 +3664,7 @@ fn a_decision_whose_answer_is_being_submitted_is_not_listed() {
     let harness = start("api-submitting");
     let mut window = attach(&harness.address);
     let (thread, provider) = open(&mut window, &harness);
-    window.watch(thread, None);
+    window.watch(thread);
     let mut caller = call(&harness);
 
     let SessionEvent::DecisionRequested { mut decision } = decision() else {
@@ -5035,7 +5046,7 @@ fn a_window_that_watches_nothing_reads_each_thread_from_its_digest() {
     let digest = window.digest(thread).unwrap();
     assert_eq!(digest.wall.context, "Write \u{b7} ferrite-perm.txt");
     assert!(!format!("{digest:?}").contains("spike notes"), "none of its words");
-    assert_eq!(window.histories, 0, "no history crossed");
+    assert_eq!(window.openings, 0, "no history crossed");
     assert!(window.said(thread).is_empty(), "no input crossed");
     let late = attach(&harness.address);
     assert_eq!(late.digest(thread), Some(digest));
@@ -5074,7 +5085,7 @@ fn an_unwatched_thread_at_work_sends_none_of_its_transcript() {
     );
     let bytes = serde_json::to_vec(&ServerMessage::Digest { thread, digest }).unwrap().len();
     assert!(bytes < 512, "a digest of {bytes} bytes");
-    assert_eq!(window.histories, 0, "no history crossed");
+    assert_eq!(window.openings, 0, "no history crossed");
     assert!(window.said(thread).is_empty(), "no input crossed");
 }
 
@@ -5105,7 +5116,7 @@ fn a_sessions_catalog_goes_only_to_the_windows_watching() {
     assert!(view.commands().is_empty(), "nor in a snapshot");
     assert!(view.models().is_empty(), "nor in a snapshot");
 
-    window.watch(thread, None);
+    window.watch(thread);
     window.until(|window| {
         window.mirrors.view(thread).is_some_and(|view| {
             view.commands().first().is_some_and(|command| command.name == "review")
@@ -5454,13 +5465,13 @@ fn a_small_history_never_waits_on_a_big_one() {
     });
 
     let mut window = attach(&harness.address);
-    window.watch(big, None);
-    window.watch(small, None);
+    window.watch(big);
+    window.watch(small);
     let mut ended = Vec::new();
     let deadline = Instant::now() + Duration::from_secs(60);
     while ended.len() < 2 {
         assert!(Instant::now() < deadline, "timed out: {ended:?}");
-        if let Ok(ServerMessage::HistoryEnd { thread, .. }) =
+        if let Ok(ServerMessage::Opening { thread, .. }) =
             window.client.messages.recv_timeout(Duration::from_secs(1))
         {
             ended.push(thread);
@@ -5721,14 +5732,8 @@ fn a_thread_let_go_reads_back_whole_for_the_api_and_a_watch() {
             .contains("Kept on disk"),
         "{read}"
     );
-    window.watch(thread, None);
-    window.until(|window| {
-        window.mirrors.seq(thread).is_some()
-            && window
-                .said(thread)
-                .iter()
-                .any(|said| said.contains("Kept on disk"))
-    });
+    window.watch(thread);
+    window.until(|window| window.said(thread).iter().any(|said| said.contains("Kept on disk")));
     let mirror = window.mirrors.view(thread).unwrap();
     assert_eq!(
         mirror.transcript().mcp_servers()[..],
@@ -5881,13 +5886,17 @@ fn a_revived_thread_is_still_held_when_its_window_watches_it() {
     engine.pump();
     engine.take_messages();
     assert!(!said_in(&engine, thread).is_empty(), "held until its window watches it");
-    let history = engine.history(thread).expect("its history");
+    let sends = Connection::unserved();
+    let owed = sends.owe(thread, None).unwrap();
+    engine.open_for_window(thread, owed).expect("it is open");
     assert_eq!(
         engine.log_bytes_read() - start,
         revived,
         "the watch reads none of the log on the pump"
     );
-    history.send(&mut |_| Ok(())).unwrap();
+    while sends.pop().is_none() {
+        std::thread::sleep(Duration::from_millis(1));
+    }
     assert!(
         engine.log_bytes_read() - start <= 2 * revived,
         "its history is the second and last read"
@@ -6070,7 +6079,7 @@ fn browser_requests_use_an_attached_thread_window_without_a_synthetic_client() {
     let harness = start("browser-request-routing");
     let mut window = attach(&harness.address);
     let (thread, _provider) = open(&mut window, &harness);
-    window.watch(thread, None);
+    window.watch(thread);
     let request = || {
         browser_test_action(Action::Open {
             url: "https://example.com/account".into(),
@@ -6090,6 +6099,7 @@ fn browser_requests_use_an_attached_thread_window_without_a_synthetic_client() {
                 version: "0".into(),
             },
             capabilities: vec![Capability::ConversationBrowser],
+            history: None,
         },
     )
     .unwrap();
@@ -6158,6 +6168,7 @@ fn browser_test_window(harness: &Harness, thread: ThreadId) -> ferrite_core::lin
                 version: "0".into(),
             },
             capabilities: vec![Capability::ConversationBrowser, Capability::BrowserDispatch],
+            history: None,
         },
     )
     .unwrap();

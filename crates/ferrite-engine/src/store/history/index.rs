@@ -11,7 +11,6 @@ use ferrite_core::thread_log::LogRecord;
 use ferrite_core::transcript::Input;
 use ferrite_core::SessionEvent;
 
-use super::base::Bases;
 use super::log::Log;
 use super::track::{Piece, Track};
 use super::Run;
@@ -66,22 +65,18 @@ pub(super) struct Index {
     pub pass: Pass,
     pub tracks: Tracks,
     pub resumption: Resumption,
-    pub bases: Bases,
-    base_cost: u64,
     /// The last line that says anything.
     pub last: Place,
 }
 
 impl Index {
-    pub fn new(log: Log, piece: u64, base_cost: u64) -> Self {
+    pub fn new(log: Log, piece: u64) -> Self {
         Self {
             log,
             piece,
             pass: Pass::default(),
             tracks: Tracks::new(),
             resumption: Resumption::default(),
-            bases: Bases::new(base_cost),
-            base_cost,
             last: Place::at(0),
         }
     }
@@ -91,14 +86,12 @@ impl Index {
         self.pass = Pass::default();
         self.tracks = Tracks::new();
         self.resumption = Resumption::default();
-        self.bases = Bases::new(self.base_cost);
         self.last = Place::at(0);
     }
 
     pub fn take(&mut self, mut line: Run, record: LogRecord) -> io::Result<()> {
         let place = Place::at(line.at);
         line.spoken = Exchanges::hears(record.as_ref());
-        self.bases.observe(line, record.as_ref());
         self.resumption.observe(line, record.as_ref());
         let Some(input) = record.input() else {
             return Ok(());
