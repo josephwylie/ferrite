@@ -9,11 +9,15 @@ use ferrite_core::thread_log::page::{Line, Place};
 use ferrite_core::thread_log::{Header, LogRecord, SCHEMA_VERSION};
 use serde::de::DeserializeOwned;
 
+use super::saved::hash;
 use super::Run;
 use crate::store::{open, LogFile, LogRead};
 
 /// How much is read of a log at a time as it is read on.
 const READ: u64 = 256 * 1024;
+
+/// How much of each end of a log tells it from others.
+const TOLD_BY: u64 = 64 * 1024;
 
 pub(super) struct Log {
     pub on_disk: LogFile,
@@ -88,6 +92,26 @@ impl Log {
         let len = on_disk + self.held.len() as u64;
         let more = len.saturating_sub(at).clamp(1, READ);
         Ok(BufReader::with_capacity(more as usize, self.from(at)?))
+    }
+
+    /// Whether every line before `end` was in its file when it was last held.
+    pub fn is_written(&self, end: u64) -> bool {
+        self.file.is_some() && end <= self.held_at
+    }
+
+    /// What tells whether another log has the lines before `end` that this
+    /// one has: a hash of the first of their bytes and of the last. An error
+    /// where the log ends before.
+    pub fn fingerprint(&self, end: u64) -> io::Result<String> {
+        let start = Place::FIRST.offset();
+        let bytes = |from: u64, to: u64| {
+            let mut bytes = vec![0; to.saturating_sub(from) as usize];
+            self.from(from)?.read_exact(&mut bytes)?;
+            io::Result::Ok(bytes)
+        };
+        let first = end.min(start + TOLD_BY);
+        let last = end.saturating_sub(TOLD_BY).max(first);
+        Ok(hash(&[&bytes(start, first)?, &bytes(last, end)?]))
     }
 
     /// `runs`, which stand in order, those with nothing between read at once.

@@ -6,6 +6,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use ferrite_core::doorbell;
+use ferrite_core::thread_log::page::Place;
 
 use super::*;
 use crate::store::LogPages;
@@ -33,6 +34,9 @@ struct Reads {
     /// `None` while a thread has them. Their file is closed here.
     pages: Option<LogPages>,
     asked: VecDeque<Read>,
+    /// Where the log has to end before its index is to be saved again
+    /// (`LogPages::save_due`), as of the last read that was made.
+    save_due: Place,
     /// No more is asked for.
     closed: bool,
     /// When the log was last asked for something, unless what was read of it
@@ -46,6 +50,7 @@ impl Desk {
     pub(super) fn new(mut pages: LogPages) -> Self {
         pages.rest();
         let reads = Reads {
+            save_due: pages.save_due(),
             pages: Some(pages),
             asked: VecDeque::new(),
             closed: false,
@@ -72,13 +77,28 @@ impl Desk {
         answer
     }
 
+    /// Have the index saved beside its log again once that, which is on the
+    /// disk to `written`, has grown enough.
+    pub(super) fn keep_up(&self, written: Place) {
+        let due = written >= self.room().reads().save_due;
+        if due {
+            drop(self.ask(move |pages| pages.save_to(written)));
+        }
+    }
+
     /// Let go of what was read, unless it was used in the last `keep`.
     pub(super) fn let_go_unused(&self, keep: Duration) {
         let mut reads = self.room().reads();
         let now = ferrite_core::clock::instant();
         let idle = |at: &mut Instant| now.saturating_duration_since(*at) >= keep;
         if reads.asked.is_empty() && reads.used.take_if(idle).is_some() {
-            self.room().begin(reads, Box::new(LogPages::let_go));
+            self.room().begin(
+                reads,
+                Box::new(|pages| {
+                    pages.save();
+                    pages.let_go();
+                }),
+            );
         }
     }
 
@@ -139,8 +159,9 @@ impl Room {
             };
             if catch_unwind(AssertUnwindSafe(|| read(&mut pages))).is_err() {
                 // It may have half of what it was reading.
-                pages.let_go();
+                pages.distrust();
             }
+            self.reads().save_due = pages.save_due();
         }
     }
 
@@ -187,6 +208,50 @@ mod tests {
         assert_eq!(read(), page, "it was used just now");
         desk.let_go_unused(Duration::ZERO);
         assert!(read() > page, "it is read again");
+    }
+
+    /// The index of a log that is read again and again, so that its file never
+    /// closes, is saved each time that has grown by a step, and once more as
+    /// what was read of it is let go, if that is due.
+    #[test]
+    fn the_index_beside_a_log_keeps_up_with_it() {
+        const STEP: u64 = 20_000;
+        let dir = std::env::temp_dir().join("ferrite-engine-desk-index");
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Store::open(&dir).unwrap().indexed_every(STEP).lingering(Duration::from_secs(3600));
+        let binding = WorkspaceBinding::Main { checkout: dir.clone() };
+        let (id, mut writer) = store.create(Provider::Claude, None, binding).unwrap();
+        let index = dir.join(id.to_string()).join("log.index");
+        let covers = || {
+            let index = std::fs::read_to_string(&index).ok()?;
+            let head: serde_json::Value = serde_json::from_str(index.lines().next()?).unwrap();
+            head["end"].as_u64()
+        };
+        let desk = Desk::new(store.log_pages(id, &writer));
+        // Whatever was asked before is done.
+        let done = || desk.ask(|_| ()).recv().unwrap();
+        let mut saved = Vec::new();
+        for _ in 0..200 {
+            writer.record_prompt(&"word ".repeat(100));
+            writer.write_now().unwrap();
+            desk.keep_up(writer.on_disk().unwrap());
+            done();
+            if covers() != saved.last().copied() {
+                saved.extend(covers());
+            }
+        }
+        assert!(saved.len() >= 4, "{saved:?}");
+        assert!(saved[0] >= STEP && saved.windows(2).all(|two| two[1] - two[0] >= STEP), "{saved:?}");
+
+        writer.record_prompt(&"word ".repeat(2 * STEP as usize));
+        writer.write_now().unwrap();
+        let end = writer.end();
+        drop(desk.ask(move |pages| pages.opening(None).map(drop)));
+        done();
+        assert_eq!(covers(), saved.last().copied());
+        desk.let_go_unused(Duration::ZERO);
+        done();
+        assert_eq!(covers(), Some(end.offset()));
     }
 
     /// A Thread that says something and is read back, again and again, with

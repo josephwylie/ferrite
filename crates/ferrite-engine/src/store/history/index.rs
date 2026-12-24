@@ -5,6 +5,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::io;
 use std::ops::Range;
 
+use serde::{Deserialize, Serialize};
+
 use ferrite_core::activity::{ActivityEvent, AgentKey, Effect, Pass, Subject};
 use ferrite_core::thread_log::page::{Line, Page, Place, Span, Stretch};
 use ferrite_core::thread_log::LogRecord;
@@ -12,19 +14,21 @@ use ferrite_core::transcript::Input;
 use ferrite_core::SessionEvent;
 
 use super::log::Log;
+use super::saved::{sorted, Filed, Saved};
 use super::track::{Piece, Track};
 use super::Run;
 use crate::store::resumption::{Exchanges, Resumption};
 
 /// Every Subject's history, by the name it goes by where the log ends.
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub(super) struct Tracks {
     pub main: Track,
-    pub agents: BTreeMap<AgentKey, Track>,
+    pub agents: BTreeMap<AgentKey, Filed>,
     /// Each line that gave a Subagent another name, or was the first to use
     /// one of the two, with the name it gave.
     aliases: Vec<(Run, AgentKey)>,
     /// The line that first used a name, where it said nothing else.
+    #[serde(serialize_with = "sorted")]
     met: HashMap<AgentKey, Run>,
 }
 
@@ -41,7 +45,7 @@ impl Tracks {
     pub fn of(&self, subject: &Subject) -> Option<&Track> {
         match subject {
             Subject::Main => Some(&self.main),
-            Subject::Subagent(key) => self.agents.get(key),
+            Subject::Subagent(key) => self.agents.get(key).map(|track| &**track),
         }
     }
 
@@ -50,7 +54,7 @@ impl Tracks {
             Subject::Main => &mut self.main,
             Subject::Subagent(key) => {
                 let track = self.agents.entry(key.clone());
-                track.or_insert_with(|| Track::new(subject.clone()))
+                track.or_insert_with(|| Track::new(subject.clone()).into())
             }
         }
     }
@@ -61,7 +65,7 @@ pub(super) struct Index {
     /// Read again where a line reaches back past a cut.
     pub log: Log,
     /// How long a piece grows before the next begins.
-    piece: u64,
+    pub piece: u64,
     pub pass: Pass,
     pub tracks: Tracks,
     pub resumption: Resumption,
@@ -87,6 +91,28 @@ impl Index {
         self.tracks = Tracks::new();
         self.resumption = Resumption::default();
         self.last = Place::at(0);
+    }
+
+    /// All of it that its log does not say, where that ends at `end`.
+    pub fn at_rest(&self, end: u64) -> io::Result<Saved<&Tracks, &Resumption>> {
+        Ok(Saved {
+            roster: self.pass.roster(|subject| self.rest(&subject, end))?,
+            main: self.rest(&Subject::Main, end)?,
+            tracks: &self.tracks,
+            resumption: &self.resumption,
+            last: self.last,
+        })
+    }
+
+    /// Be what `saved` was taken of. A Subject that has nothing open rests: its
+    /// last piece is held once a line is of it (`wake`).
+    pub fn go_on_from(&mut self, saved: Saved<Tracks, Resumption>) -> io::Result<()> {
+        self.pass = Pass::at_rest(saved.roster, saved.main);
+        self.tracks = saved.tracks;
+        self.resumption = saved.resumption;
+        self.last = saved.last;
+        // What is open may go on, or end with its Session.
+        self.pass.open().iter().try_for_each(|subject| self.resume(subject))
     }
 
     pub fn take(&mut self, mut line: Run, record: LogRecord) -> io::Result<()> {
@@ -141,9 +167,18 @@ impl Index {
         Ok(())
     }
 
+    /// Hold the last piece of `subject`, which a line is of.
+    fn wake(&mut self, subject: &Subject) -> io::Result<()> {
+        match self.pass.rests(subject) {
+            true => self.resume(subject),
+            false => Ok(()),
+        }
+    }
+
     /// Hold whole again the pieces that `effect` changes something in.
     fn reach(&mut self, effect: &Effect, line: Run) -> io::Result<()> {
         let subject = &effect.subject;
+        self.wake(subject)?;
         let track = self.tracks.of_mut(subject);
         let home = track.reaches(effect, |call| self.pass.has_call(subject, call));
         match home {
@@ -251,9 +286,8 @@ impl Index {
 
     /// Hold the last piece of `subject` whole again.
     fn resume(&mut self, subject: &Subject) -> io::Result<()> {
-        let Some(track) = self.tracks.of(subject) else {
-            return Ok(());
-        };
+        let met = Track::new(subject.clone());
+        let track = self.tracks.of(subject).unwrap_or(&met);
         let last = track.pieces.len() - 1;
         let page = self.page(subject, track, last..last + 1)?;
         self.pass.resume(page);
@@ -264,6 +298,9 @@ impl Index {
     fn alias(&mut self, line: Run, record: Line, from: &AgentKey, to: &AgentKey) -> io::Result<()> {
         let (from, to) = (self.pass.resolve(from), self.pass.resolve(to));
         let subject = Subject::Subagent(to.clone());
+        for name in [&from, &to] {
+            self.wake(&Subject::Subagent(name.clone()))?;
+        }
         // Both names known, the fold draws the two as one.
         let joins = self.pass.knows(&subject);
         if from == to || !self.pass.hear(record, None).taken {
@@ -280,7 +317,7 @@ impl Index {
         };
         track.names.push((line.at, subject.clone()));
         if let Some(other) = self.tracks.agents.remove(&to) {
-            track.join(other, line.at);
+            track.join(other.into_track(), line.at);
         }
         self.tracks.agents.insert(to, track);
         if joins {
