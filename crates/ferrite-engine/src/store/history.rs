@@ -7,7 +7,7 @@
 //! What a page draws is what a replay of the whole log draws there, however
 //! the log is cut.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::io;
 use std::ops::{Range, RangeInclusive};
@@ -16,7 +16,7 @@ use std::sync::Weak;
 use ferrite_core::activity::{Live, Subject};
 use ferrite_core::header::LoadError;
 use ferrite_core::thread_log::page::{
-    Answer, Held, Lacked, Older, Opening, Page, Place, Question, Rows, Span,
+    Answer, Held, Lacked, Older, Opening, Page, Place, Question, Reach, Span,
 };
 use ferrite_core::transcript::BlockId;
 
@@ -304,48 +304,25 @@ impl LogPages {
             Some(_) => None,
             None => Some(page(last.clone())?),
         };
-        let first = current.map_or(track.pieces[last.start].start, |held| held.start.offset());
-
-        // Cover again all that was, with what still stands and pages for the
-        // rest, and one page more when asked.
-        let covered = held.from.map_or(first, |from| {
-            track.pieces[track.piece_of(from.offset())].start
-        });
-        let mut away = BTreeSet::new();
-        let mut kept: BTreeMap<u64, Span> = BTreeMap::new();
-        for page in &held.older {
-            let Some(end) = page.span.end.map(Place::offset) else {
-                continue;
-            };
-            if page.rows != Rows::Wanted && self.is_current(track, &page.span) {
-                kept.insert(end, page.span);
-            } else if page.rows == Rows::Named {
-                away.insert(end);
-            }
-        }
-        let mut older = Vec::new();
-        let (mut end, mut more) = (first, held.more);
-        while end > covered || end > 0 && std::mem::take(&mut more) {
-            let read = match kept.remove(&end) {
-                Some(span) => Older::Held(span),
-                None => {
-                    let before = starts(track, Place::at(end)).expect("a page starts there");
-                    let mut start = self.start_of(track, before);
-                    // Not again what still stands.
-                    let next = kept.range(..end).next_back();
-                    if let Some(next) = next.and_then(|(at, _)| starts(track, Place::at(*at))) {
-                        start = start.max(next);
-                    }
-                    let read = page(start..before)?;
-                    match away.contains(&end) {
-                        true => Older::Named(read.span(), read.names()),
-                        false => Older::Read(read),
-                    }
+        // The piece the newest page starts with.
+        let first = current.and_then(|held| starts(track, held.start)).unwrap_or(last.start);
+        let older = match held.reach {
+            Reach::To(line) => match track.piece_of(line.offset()) {
+                on_newest if on_newest >= first => Vec::new(),
+                start => vec![Older::Read(page(start..self.end_of(track, start, first))?)],
+            },
+            Reach::Around { from, apart, before, after } => {
+                let from = from.map_or(first, |from| track.piece_of(from.offset()).min(first));
+                let until = held.older.first().filter(|_| apart).and_then(|page| page.end);
+                let until = until.map_or(first, |until| piece_from(track, until).min(first));
+                let mut older = Vec::new();
+                if after && until < first {
+                    older.push(Older::Read(page(until..self.end_of(track, until, first))?));
                 }
-            };
-            end = read.span().start.offset();
-            older.push(read);
-        }
+                self.cover(track, &held.older, from..until, before, &mut older, &page)?;
+                older
+            }
+        };
         let same = older.len() == held.older.len()
             && older.iter().all(|older| matches!(older, Older::Held(_)));
         let lacked = Lacked {
@@ -354,6 +331,36 @@ impl LogPages {
             older,
         };
         Ok((!same || current.is_none()).then_some(lacked))
+    }
+
+    /// Put the pages of `pieces` after those of `older`, newest first: what of
+    /// `held` still stands, and pages for the rest; and one page `before`.
+    fn cover(
+        &self,
+        track: &Track,
+        held: &[Span],
+        pieces: Range<usize>,
+        mut before: bool,
+        older: &mut Vec<Older>,
+        page: &impl Fn(Range<usize>) -> io::Result<Page>,
+    ) -> io::Result<()> {
+        let current = held.iter().filter(|span| self.is_current(track, span));
+        let current = current.filter_map(|span| Some((starts(track, span.end?)?, *span)));
+        let mut kept: BTreeMap<usize, Span> = current.collect();
+        let mut end = pieces.end;
+        while end > pieces.start || end > 0 && std::mem::take(&mut before) {
+            let read = match kept.remove(&end) {
+                Some(span) => Older::Held(span),
+                None => {
+                    // Not again what still stands.
+                    let next = kept.range(..end).next_back().map_or(0, |(at, _)| *at);
+                    Older::Read(page(self.start_of(track, end).max(next)..end)?)
+                }
+            };
+            end = starts(track, read.span().start).expect("a page starts there");
+            older.push(read);
+        }
+        Ok(())
     }
 
     /// The pieces of the newest page of `track`.
@@ -373,6 +380,18 @@ impl LogPages {
             start -= 1;
         }
         start
+    }
+
+    /// The piece after the last of the page that starts with the one at
+    /// `start`, no later than the one at `until`.
+    fn end_of(&self, track: &Track, start: usize, until: usize) -> usize {
+        let mut bytes = 0;
+        let pieces = track.pieces[start..until].iter();
+        let fits = pieces.take_while(|piece| {
+            bytes += piece.bytes();
+            bytes <= self.page_bytes
+        });
+        start + fits.count().max(1)
     }
 
     fn page(&self, subject: &Subject, track: &Track, pieces: Range<usize>) -> io::Result<Page> {
@@ -396,6 +415,11 @@ impl LogPages {
         let mut held = track.pieces[start..end].iter();
         held.all(|piece| piece.changed <= span.read.offset())
     }
+}
+
+/// The first piece that starts at `place` or after it.
+fn piece_from(track: &Track, place: Place) -> usize {
+    track.pieces.partition_point(|piece| piece.start < place.offset())
 }
 
 /// The piece that starts at `place`.

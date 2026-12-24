@@ -1,7 +1,14 @@
-//! A Thread as a window reads it: an Activity that lives on, and above each
-//! Subject it shows, the older pages scrolled back to. It holds no log. It
-//! says what it lacks (`ask`), the log's side answers (`LogPages::answer`), and
-//! it takes the answer (`take`), in this process or over a link.
+//! A Thread as a window reads it: an Activity that lives on from each shown
+//! Subject's newest page, and the older pages around where the window looks.
+//! It holds no log. It says what it lacks (`ask`), the log's side answers
+//! (`LogPages::answer`), and it takes the answer (`take`), in this process or
+//! over a link.
+//!
+//! The older pages of a Subject are one stretch of its history with no hole in
+//! it. It ends where the newest page starts, or, once the window went far back
+//! or jumped there, before that. A few hundred rows on either side of the
+//! window are held, and those further off are let go of, so what a Reader
+//! holds is bounded however long the Thread is and wherever its window looks.
 //!
 //! What it shows is what a reload of the log would, if its caller has it
 //! `hear` all its Thread hears after it opened, once and in order, and tells
@@ -15,14 +22,15 @@
 //! twice, or is to another Reader's question costs a round trip at most and
 //! never a row.
 //!
-//! It asks only where it may lack something: rows near where the window
-//! looks, a shorter newest page once that grows long, or what a line changed
+//! It asks only where it may lack something: rows around where the window
+//! looks, the page it jumps to, a shorter newest page once that grows long, or what a line changed
 //! that is not on the pages here (`Activity::reaches_back`). Of a Subagent
 //! nobody reads that is what its rows say, and none of them.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::ops::RangeInclusive;
+use std::ops::{Range, RangeInclusive};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 use super::{
     Activity, ActivityInput, ActivityLimits, ActivityRuntime, ActivityUpdate, ActivityView,
@@ -30,7 +38,7 @@ use super::{
 };
 use crate::thread_log::heard::{lines, Heard};
 use crate::thread_log::page::{
-    Answer, Held, Kept, Lacked, Line, Older, Opening, Page, Place, Question, Rows, Span,
+    Answer, Held, Lacked, Line, Older, Opening, Page, Place, Question, Reach, Span,
 };
 use crate::transcript::{Block, BlockId, Input, Update};
 use crate::SessionEvent;
@@ -38,9 +46,22 @@ use crate::SessionEvent;
 /// How many questions this process asked.
 static ASKED: AtomicU64 = AtomicU64::new(0);
 
+/// How many rows a window has drawn above those it shows, and below them:
+/// what a turn of the wheel uncovers before the next are drawn.
+pub const DRAWN: usize = 100;
+/// How much those may say. Rows as long as a book are drawn one at a time.
+const DRAWN_BYTES: usize = 1024 * 1024;
+/// How many times `DRAWN` there is to be before more is asked for, and how
+/// many before a page is let go of. What lies between is why a window that
+/// turns back asks for nothing.
+const ASKS: usize = 2;
+const KEEPS: usize = 4;
+
 pub struct Reader {
     activity: Activity,
     shown: BTreeMap<Subject, Shown>,
+    /// `DRAWN`; none where no window draws what this reads.
+    draws: usize,
     /// How much a newest page may hold before it is asked to start later.
     most: Extent,
     /// The question whose answer is on its way.
@@ -64,14 +85,29 @@ struct Shown {
     /// The last line its newest page was read from; `None` until one that
     /// goes on from all its history comes.
     read: Option<Place>,
-    /// The first line it was shown from.
-    from: Option<Place>,
-    /// The pages before it, newest first.
+    /// The pages held before it, newest first, each ending where the one
+    /// before it here starts.
     older: Vec<Past>,
-    /// The first and the last row the window shows of it.
+    /// The first and the last row the window shows of it; `None` while it
+    /// stays at the last there is, whatever comes.
     looks: Option<RangeInclusive<BlockId>>,
+    /// The row it goes to, once the page that has it comes. What it shows
+    /// until then stays.
+    lands: Option<BlockId>,
     /// How much its newest page had when it was last answered.
     grown: Extent,
+}
+
+/// Where a window is to look in a Subject's rows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Look {
+    /// At its last rows, and at those that come after them.
+    End,
+    /// At these: the first that shows to the last.
+    Rows(RangeInclusive<BlockId>),
+    /// At this one, wherever it is, and nowhere else until it is here. A row
+    /// that is no more stands for the next there is.
+    To(BlockId),
 }
 
 /// How much of a Subject a page holds.
@@ -96,21 +132,43 @@ impl Extent {
 /// A page before the newest.
 struct Past {
     span: Span,
-    rows: Vec<BlockId>,
-    /// `None` while the window looks elsewhere.
-    drawn: Option<Drawn>,
+    /// Its rows, some at a time, as they are drawn.
+    rows: Vec<Arc<[Block]>>,
+    timings: HashMap<String, ToolTiming>,
 }
 
-/// What a window draws of a Subject: the end of its transcript.
-pub struct Last<'a> {
-    pub rows: Vec<&'a Block>,
+/// Rows of one page that are drawn together or not at all.
+struct Part<'a> {
+    /// Its page, counted back from the newest, which is 0.
+    page: usize,
+    rows: &'a [Block],
+}
+
+/// The parts of a Subject that lie around where its window looks.
+struct Around {
+    parts: Range<usize>,
+    /// Whether there are as many rows above and below as there are to be.
+    enough: (bool, bool),
+}
+
+/// What a window draws of a Subject: rows with none between them missing.
+pub struct Drawn<'a> {
+    /// Those of older pages. One is the same `Arc` for as long as its rows
+    /// are.
+    pub older: Vec<&'a Arc<[Block]>>,
+    /// Those of its newest page, cut where `DRAWN` of them end.
+    pub newest: Vec<&'a [Block]>,
     /// Whether the first of them is the first there is.
     pub starts: bool,
+    /// Whether the last of them is the last there is.
+    pub ends: bool,
 }
 
-struct Drawn {
-    blocks: Vec<Block>,
-    timings: HashMap<String, ToolTiming>,
+impl<'a> Drawn<'a> {
+    pub fn rows(&self) -> impl DoubleEndedIterator<Item = &'a Block> + use<'a, '_> {
+        let older = self.older.iter().flat_map(|rows| rows.iter());
+        older.chain(self.newest.iter().flat_map(|rows| rows.iter()))
+    }
 }
 
 impl Reader {
@@ -119,25 +177,33 @@ impl Reader {
         let mut activity = Activity::unheard();
         // Within the last line: where the next will stand is for that to name.
         activity.said = end.offset().saturating_sub(2);
-        Self::showing(activity, Place::at(0), end)
+        Self::showing(activity, end)
     }
 
     /// The Thread as `opening` has it, showing Main's newest page.
     pub fn open(opening: Opening) -> Self {
-        let Span { start, read, .. } = opening.newest.span;
-        Self::showing(Activity::open(opening), start, read)
+        let read = opening.newest.span.read;
+        Self::showing(Activity::open(opening), read)
     }
 
-    fn showing(activity: Activity, start: Place, read: Place) -> Self {
+    /// The same for a window that draws `rows` on either side of those it
+    /// shows (`DRAWN`).
+    pub fn drawing(mut self, rows: usize) -> Self {
+        self.draws = rows;
+        self.due |= self.lacks(&Subject::Main);
+        self
+    }
+
+    fn showing(activity: Activity, read: Place) -> Self {
         let main = Shown {
             read: Some(read),
-            from: Some(start),
             ..Shown::default()
         };
         let limits = ActivityLimits::default();
         Self {
             activity,
             shown: [(Subject::Main, main)].into(),
+            draws: 0,
             most: Extent {
                 blocks: limits.blocks_per_subject,
                 bytes: limits.content_bytes_per_subject,
@@ -240,7 +306,8 @@ impl Reader {
             let shown = self.shown.get(subject);
             shown.is_some_and(|shown| self.is_long(subject, shown))
         });
-        self.due |= grew;
+        let went = update.blocks.iter().filter(|(_, blocks)| !blocks.evicted.is_empty());
+        self.due |= grew || went.into_iter().any(|(subject, _)| self.lacks(subject));
         if let Some(late) = self.early() {
             follow(update, late);
         }
@@ -281,10 +348,12 @@ impl Reader {
         }
         for subject in &update.changed {
             let landed = self.activity.landed(subject);
-            let Some(shown) = self.shown.get(subject) else {
+            let Some(shown) = self.shown.get_mut(subject) else {
                 continue;
             };
-            let dirty: Vec<_> = landed.into_iter().filter(|row| shown.has(*row)).collect();
+            let unseen = self.activity.unseen(subject).iter();
+            let landed = unseen.filter(|row| landed.contains(&row.id));
+            let dirty: Vec<_> = landed.filter(|row| shown.put(row)).map(|row| row.id).collect();
             if !dirty.is_empty() {
                 let blocks = Update {
                     dirty,
@@ -310,10 +379,7 @@ impl Reader {
         let mut update = hear(&mut self.activity);
         self.shown.retain(|subject, _| *subject == Subject::Main);
         for shown in self.shown.values_mut() {
-            shown.older.clear();
-            shown.from = Some(Place::at(0));
-            shown.looks = None;
-            shown.grown = Extent::default();
+            *shown = Shown { read: shown.read, ..Shown::default() };
         }
         self.void();
         for (evicted, subject) in had {
@@ -341,15 +407,16 @@ impl Reader {
         let mut shown = Shown::default();
         for (was, name) in was.into_iter().zip([&from, &to]) {
             let Some(was) = was else { continue };
-            let evicted = was.older.iter().flat_map(|page| &page.rows);
+            let evicted = was.older.iter().flat_map(Past::blocks);
             let blocks = Update {
-                evicted: evicted.copied().collect(),
+                evicted: evicted.map(|row| row.id).collect(),
                 ..Update::default()
             };
             update.blocks.insert(0, (name.clone(), blocks));
-            shown.from = shown.from.into_iter().chain(was.from).min();
             shown.looks = was.looks.or(shown.looks);
+            shown.lands = was.lands.or(shown.lands);
         }
+        shown.lands = shown.lands.or(shown.looks.as_ref().map(|looks| *looks.start()));
         self.shown.insert(to, shown);
     }
 
@@ -379,71 +446,185 @@ impl Reader {
         }
     }
 
-    /// The window shows `rows` of `subject`, the first of them to the last.
-    /// The rows a page above them and a page below stay or come (`ask`), and
-    /// those further off go, but for the newest page.
-    pub fn look(&mut self, subject: &Subject, rows: RangeInclusive<BlockId>) {
+    /// The window looks elsewhere in `subject` now. Answers whether `drawn`
+    /// has other rows for it.
+    pub fn look(&mut self, subject: &Subject, look: Look) -> bool {
         let subject = self.now(subject);
-        let Some(shown) = self.shown.get_mut(&subject) else {
-            return;
-        };
-        shown.looks = Some(rows);
+        if !self.shown.contains_key(&subject) {
+            return false;
+        }
+        let before = self.outline(&subject);
+        let shown = self.shown.get_mut(&subject).expect("just seen");
+        let went = shown.lands;
+        match look {
+            Look::End => (shown.looks, shown.lands) = (None, None),
+            Look::Rows(rows) => shown.looks = Some(rows),
+            Look::To(row) => shown.lands = Some(row),
+        }
+        self.land(&subject);
+        if self.shown[&subject].lands != went {
+            // The answer on its way is to another jump, or to none.
+            self.void();
+        }
         self.let_go(&subject);
         self.due |= self.lacks(&subject);
+        self.outline(&subject) != before
     }
 
-    /// The window draws the last `most` rows of each Subject (`last`): have as
-    /// many as the log does.
-    pub fn look_at_last(&mut self, most: usize) {
-        let shown = self.shown.iter().filter(|(_, shown)| shown.read.is_some());
-        let looks: Vec<_> = shown
-            .filter_map(|(subject, _)| {
-                let here = self.activity.here(subject);
-                let rows = self.last(subject, most).rows;
-                let start = || self.activity.starts_at(subject).map(BlockId::first);
-                let first = rows.first().map(|row| row.id).or_else(start)?;
-                let last = rows.last().map_or(first, |row| row.id);
-                Some((subject.clone(), (here.len() < most).then_some(first..=last)))
-            })
-            .collect();
-        for (subject, looks) in looks {
-            let shown = self.shown.get_mut(&subject).expect("it shows");
-            if shown.looks == looks {
-                continue;
-            }
-            shown.looks = looks;
-            self.let_go(&subject);
-            self.due |= self.lacks(&subject);
+    /// Look at the row it was to go to, once that is here.
+    fn land(&mut self, subject: &Subject) {
+        let lands = self.shown[subject].lands;
+        if let Some(row) = lands.filter(|row| self.covers(subject, *row)) {
+            let shown = self.shown.get_mut(subject).expect("just read");
+            (shown.looks, shown.lands) = (Some(row..=row), None);
         }
     }
 
-    /// The last rows of `subject`, at most `most`, with none between them
-    /// missing.
-    pub fn last(&self, subject: &Subject, most: usize) -> Last<'_> {
-        let subject = self.now(subject);
-        let here = self.activity.here(&subject);
-        let older = || self.shown.get(&subject).into_iter().flat_map(|shown| &shown.older);
-        let live = self.activity.unseen(&subject);
-        let mut rows: Vec<_> = here.iter().rev().take(most).collect();
-        for page in older() {
-            let drawn = match &page.drawn {
-                Some(drawn) => drawn.blocks.as_slice(),
-                None if page.rows.is_empty() => &[],
-                None => break,
-            };
-            let last = drawn.iter().rev().take(most - rows.len());
-            rows.extend(last.map(|row| live.iter().find(|live| live.id == row.id).unwrap_or(row)));
+    /// Go on looking where `before` did, a Reader of the same Thread that this
+    /// one replaces.
+    pub(crate) fn look_as(&mut self, before: &Self) {
+        for (subject, was) in &before.shown {
+            let Some(shown) = self.shown.get_mut(subject) else { continue };
+            shown.looks.clone_from(&was.looks);
+            shown.lands = was.lands.or(was.looks.as_ref().map(|looks| *looks.start()));
+            self.land(subject);
+            self.due |= self.lacks(subject);
         }
-        rows.reverse();
-        let all = here.len() + older().map(|page| page.rows.len()).sum::<usize>();
-        let starts = self.starts_the_log(&subject) && rows.len() == all;
-        Last { rows, starts }
     }
 
-    /// Whether the first row it shows of `subject` is the first there is.
-    pub fn starts_the_log(&self, subject: &Subject) -> bool {
+    /// Whether the window goes to a row of `subject` that is not here yet.
+    pub fn is_landing(&self, subject: &Subject) -> bool {
         let shown = self.shown.get(&self.now(subject));
-        shown.is_some_and(|shown| shown.read.is_some() && shown.from == Some(Place::at(0)))
+        shown.is_some_and(|shown| shown.lands.is_some())
+    }
+
+    /// Whether the page `row` is on, or would be, is here.
+    fn covers(&self, subject: &Subject, row: BlockId) -> bool {
+        let shown = &self.shown[subject];
+        let newest = self.activity.starts_at(subject).filter(|_| shown.read.is_some());
+        newest.is_some_and(|start| start <= row.line()) || shown.older.iter().any(|page| page.span.has(row.line()))
+    }
+
+    /// The rows around where the window looks in `subject`. `None` while none
+    /// of those are here: what it drew last stands until they come.
+    pub fn drawn(&self, subject: &Subject) -> Option<Drawn<'_>> {
+        let subject = self.now(subject);
+        let shown = self.shown.get(&subject)?;
+        let parts = self.parts(&subject, shown);
+        if parts.is_empty() && shown.lands.is_some() {
+            return None;
+        }
+        let around = self.around(&parts, shown, 1);
+        let drawn = &parts[around.parts.clone()];
+        let older = shown.older.iter().rev().flat_map(|page| &page.rows);
+        let away = parts.iter().take(around.parts.start).filter(|part| part.page > 0).count();
+        let older = older.skip(away).take(drawn.iter().filter(|part| part.page > 0).count());
+        Some(Drawn {
+            older: older.collect(),
+            newest: drawn.iter().filter(|part| part.page == 0).map(|part| part.rows).collect(),
+            starts: around.parts.start == 0 && self.starts_the_log(&subject),
+            ends: around.parts.end == parts.len() && self.has_end(&subject, shown),
+        })
+    }
+
+    /// What tells one `drawn` from another while nothing is heard.
+    fn outline(&self, subject: &Subject) -> Option<(Option<BlockId>, Option<BlockId>, bool, bool)> {
+        let drawn = self.drawn(subject)?;
+        let mut rows = drawn.rows();
+        let first = rows.next().map(|row| row.id);
+        let last = rows.next_back().map(|row| row.id).or(first);
+        Some((first, last, drawn.starts, drawn.ends))
+    }
+
+    /// The parts of `subject` here with nothing missing between them, around
+    /// where the window looks, oldest first.
+    fn parts<'a>(&'a self, subject: &Subject, shown: &'a Shown) -> Vec<Part<'a>> {
+        let has_end = self.has_end(subject, shown);
+        let mut parts = Vec::new();
+        if !(has_end && self.is_apart(subject, shown)) {
+            for (page, past) in shown.older.iter().enumerate().rev() {
+                parts.extend(past.rows.iter().map(|rows| Part { page: page + 1, rows }));
+            }
+        }
+        if has_end {
+            let here = self.activity.here(subject).chunks(self.draws.max(1));
+            parts.extend(here.map(|rows| Part { page: 0, rows }));
+        }
+        parts
+    }
+
+    /// Whether the older pages here end before the newest starts.
+    fn is_apart(&self, subject: &Subject, shown: &Shown) -> bool {
+        let end = shown.older.first().map(|page| page.span.end);
+        end.is_some_and(|end| end != self.activity.starts_at(subject))
+    }
+
+    /// Whether the rows around where the window looks go on to the last there
+    /// is.
+    fn has_end(&self, subject: &Subject, shown: &Shown) -> bool {
+        let Some(start) = self.activity.starts_at(subject) else {
+            return false;
+        };
+        let on_newest = shown.looks.as_ref().is_none_or(|looks| start <= looks.end().line());
+        on_newest || !shown.older.is_empty() && !self.is_apart(subject, shown)
+    }
+
+    /// Which of `parts` have `times` as many rows on either side of those the
+    /// window shows as are drawn.
+    fn around(&self, parts: &[Part], shown: &Shown, times: usize) -> Around {
+        let reach = |parts: &mut dyn Iterator<Item = &Part>, rows: usize, bytes: usize| {
+            let (mut taken, mut has) = (0, Extent::default());
+            let enough = |has: Extent| has.blocks >= rows || has.bytes >= bytes;
+            for part in parts {
+                if enough(has) {
+                    return (taken, true);
+                }
+                taken += 1;
+                has.blocks += part.rows.len();
+                has.bytes += part.rows.iter().map(Block::weighs).sum::<usize>();
+            }
+            (taken, enough(has))
+        };
+        let looks = match &shown.looks {
+            None => {
+                let (last, _) = reach(&mut parts.iter().rev(), self.draws, DRAWN_BYTES);
+                parts.len() - last..parts.len()
+            }
+            Some(_) if parts.is_empty() => 0..0,
+            Some(rows) => {
+                let ends = |part: &Part| part.rows[part.rows.len() - 1].id;
+                let first = parts.partition_point(|part| ends(part) < *rows.start()).min(parts.len() - 1);
+                let end = parts.partition_point(|part| part.rows[0].id <= *rows.end());
+                first..end.max(first + 1)
+            }
+        };
+        // Turns that are folded away show in a line each. A window that sees
+        // many rows at once goes on to as many more, or it would fill a few
+        // lines at a time.
+        let sees = match &shown.looks {
+            None => self.draws,
+            Some(_) => parts[looks.clone()].iter().map(|part| part.rows.len()).sum(),
+        };
+        let rows = sees.clamp(self.draws, 10 * self.draws) * times;
+        let bytes = DRAWN_BYTES * times;
+        let (above, enough_above) = reach(&mut parts[..looks.start].iter().rev(), rows, bytes);
+        let (below, enough_below) = reach(&mut parts[looks.end..].iter(), rows, bytes);
+        Around {
+            parts: looks.start - above..looks.end + below,
+            enough: (enough_above, enough_below),
+        }
+    }
+
+    /// Whether the first row it has of `subject` around where the window looks
+    /// is the first there is.
+    pub fn starts_the_log(&self, subject: &Subject) -> bool {
+        let subject = self.now(subject);
+        let Some(shown) = self.shown.get(&subject).filter(|shown| shown.read.is_some()) else {
+            return false;
+        };
+        let apart = self.has_end(&subject, shown) && self.is_apart(&subject, shown);
+        let oldest = shown.older.last().filter(|_| !apart).map(|page| page.span.start);
+        oldest.or(self.activity.starts_at(&subject)) == Some(Place::at(0))
     }
 
     /// What it lacks, for the log's side to answer. `None` while an answer is
@@ -452,6 +633,9 @@ impl Reader {
     pub fn ask(&mut self) -> Option<Question> {
         if self.asked.is_some() || !std::mem::take(&mut self.due) {
             return None;
+        }
+        for subject in self.shown.keys().cloned().collect::<Vec<_>>() {
+            self.let_go(&subject);
         }
         let number = ASKED.fetch_add(1, Ordering::Relaxed);
         self.asked = Some(Asked {
@@ -494,15 +678,6 @@ impl Reader {
     fn held(&self) -> Vec<Held> {
         let held = self.shown.iter().map(|(subject, shown)| {
             let newest = shown.read.zip(self.activity.starts_at(subject));
-            let near = self.near(subject, shown);
-            let older = shown.older.iter().zip(1..).map(|(page, at)| Kept {
-                span: page.span,
-                rows: match page.drawn {
-                    Some(_) => Rows::Here,
-                    None if near.contains(&at) => Rows::Wanted,
-                    None => Rows::Named,
-                },
-            });
             Held {
                 subject: subject.clone(),
                 newest: newest.map(|(read, start)| Span {
@@ -511,9 +686,8 @@ impl Reader {
                     read,
                 }),
                 long: self.is_long(subject, shown),
-                older: older.collect(),
-                from: shown.from,
-                more: self.wants_more(subject, shown),
+                older: shown.older.iter().map(|page| page.span).collect(),
+                reach: self.reaches(subject, shown),
                 unread: false,
             }
         });
@@ -524,8 +698,7 @@ impl Reader {
             newest: None,
             long: false,
             older: Vec::new(),
-            from: None,
-            more: false,
+            reach: Reach::default(),
             unread: true,
         });
         held.chain(unread).collect()
@@ -548,56 +721,62 @@ impl Reader {
         }
     }
 
-    /// The pages whose rows it is to have, counted back from the newest:
-    /// those that show, and on either side as many as it takes to have a row.
-    /// The newest alone while no window looks.
-    fn near(&self, subject: &Subject, shown: &Shown) -> RangeInclusive<usize> {
-        let Some(looks) = &shown.looks else {
-            return 0..=0;
-        };
-        let newest = self.activity.starts_at(subject);
-        let page_of = |row: BlockId| match newest {
-            Some(start) if start <= row.line() => 0,
-            _ => {
-                let mut older = shown.older.iter();
-                let at = older.position(|page| page.span.start <= row.line());
-                at.map_or(shown.older.len(), |at| at + 1)
-            }
-        };
-        let (first, last) = (page_of(*looks.start()), page_of(*looks.end()));
-        let has_rows = |page: &usize| !shown.older[page - 1].rows.is_empty();
-        let above = (first + 1..=shown.older.len()).find(has_rows);
-        let below = (1..last).rev().find(has_rows);
-        below.unwrap_or(0)..=above.unwrap_or(shown.older.len() + 1)
-    }
-
-    /// Whether a page before all it has is among those.
-    fn wants_more(&self, subject: &Subject, shown: &Shown) -> bool {
-        let more = *self.near(subject, shown).end() > shown.older.len();
-        shown.read.is_some() && shown.from != Some(Place::at(0)) && more
-    }
-
-    /// Whether it lacks what is sure to come: rows of `subject` near where
-    /// the window looks.
-    fn lacks(&self, subject: &Subject) -> bool {
-        let Some(shown) = self.shown.get(subject) else {
-            return false;
-        };
-        let near = self.near(subject, shown);
-        let mut older = shown.older.iter().zip(1..);
-        self.wants_more(subject, shown)
-            || shown.read.is_some()
-                && older.any(|(page, at)| page.drawn.is_none() && near.contains(&at))
-    }
-
-    fn let_go(&mut self, subject: &Subject) {
-        let near = self.near(subject, &self.shown[subject]);
-        let shown = self.shown.get_mut(subject).expect("just read");
-        for (page, at) in shown.older.iter_mut().zip(1..) {
-            if !near.contains(&at) {
-                page.drawn = None;
-            }
+    /// How far the older pages of `subject` are to go.
+    fn reaches(&self, subject: &Subject, shown: &Shown) -> Reach {
+        if let Some(row) = shown.lands {
+            return Reach::To(row.line());
         }
+        let parts = self.parts(subject, shown);
+        let around = self.around(&parts, shown, ASKS);
+        let (above, below) = around.enough;
+        let oldest = shown.older.last().map(|page| page.span.start);
+        // Once the newest page starts later, what of it shows is on an older.
+        let first = parts.get(around.parts.start).filter(|_| above).map(|part| part.rows[0].id.line());
+        let has_end = self.has_end(subject, shown);
+        Reach::Around {
+            from: oldest.or(first).or(self.activity.starts_at(subject)).filter(|_| shown.read.is_some()),
+            apart: self.is_apart(subject, shown),
+            before: shown.read.is_some() && !above && !self.starts_the_log(subject),
+            after: !below && !has_end,
+        }
+    }
+
+    /// Whether it lacks what is sure to come: rows of `subject` around where
+    /// the window looks, or those it goes to.
+    fn lacks(&self, subject: &Subject) -> bool {
+        let shown = self.shown.get(subject);
+        shown.is_some_and(|shown| match self.reaches(subject, shown) {
+            Reach::To(_) => true,
+            Reach::Around { before, after, .. } => before || after,
+        })
+    }
+
+    /// Let go of the older pages of `subject` far from where the window looks,
+    /// at either end. While an answer is on its way they stay: it goes on from
+    /// them.
+    fn let_go(&mut self, subject: &Subject) {
+        if self.asked.is_some() {
+            return;
+        }
+        let shown = &self.shown[subject];
+        let parts = self.parts(subject, shown);
+        let Around { parts: near, enough } = self.around(&parts, shown, KEEPS);
+        let has_end = self.has_end(subject, shown);
+        let kept = match (parts.get(near.clone()), has_end && self.is_apart(subject, shown)) {
+            (_, true) => 0..0,
+            (Some([first, .., last]), _) => {
+                let newest = if enough.1 { last.page.saturating_sub(1) } else { 0 };
+                newest..if enough.0 { first.page } else { shown.older.len() }
+            }
+            (Some([only]), _) => {
+                let newest = if enough.1 { only.page.saturating_sub(1) } else { 0 };
+                newest..if enough.0 { only.page } else { shown.older.len() }
+            }
+            _ => 0..shown.older.len(),
+        };
+        let shown = self.shown.get_mut(subject).expect("just read");
+        shown.older.truncate(kept.end);
+        shown.older.drain(..kept.start.min(kept.end));
     }
 
     /// Take the answer to what it asked last, and say which rows changed, as
@@ -655,7 +834,7 @@ impl Reader {
         let shown = self.shown.get_mut(&subject)?;
         let holds = |older: &Older| match older {
             Older::Held(span) => shown.older.iter().any(|page| page.span == *span),
-            _ => true,
+            Older::Read(_) => true,
         };
         if !lacked.older.iter().all(holds) {
             return None;
@@ -665,14 +844,9 @@ impl Reader {
             shown.older.push(match older {
                 // Both are newest first.
                 Older::Held(span) => held.find(|page| page.span == span)?,
-                Older::Named(span, rows) => Past {
-                    span,
-                    rows,
-                    drawn: None,
-                },
                 Older::Read(page) => {
-                    let page = Past::from(page);
-                    dirty.extend(&page.rows);
+                    let page = Past::of(page, self.draws);
+                    dirty.extend(page.blocks().map(|row| row.id));
                     page
                 }
             });
@@ -682,9 +856,15 @@ impl Reader {
             self.due |= self.activity.show(page, since)?;
             dirty.extend(self.activity.here(&subject).iter().map(|row| row.id));
         }
-        let oldest = self.shown[&subject].older.last().map(|page| page.span.start);
-        let from = oldest.or(self.activity.starts_at(&subject));
-        self.shown.get_mut(&subject)?.from = from;
+        // One that a line may still land on is the Activity's own, wherever it
+        // stands.
+        let shown = self.shown.get_mut(&subject)?;
+        for row in self.activity.unseen(&subject) {
+            if shown.put(row) {
+                dirty.push(row.id);
+            }
+        }
+        self.land(&subject);
         self.let_go(&subject);
         let has: BTreeSet<_> = self.names(&subject).into_iter().collect();
         let evicted = had.into_iter().filter(|row| !has.contains(row));
@@ -695,44 +875,39 @@ impl Reader {
         })
     }
 
-    /// Every row of `subject`, oldest first, by name. `None` for one that was
-    /// let go of: it has its place among the rest, and comes back when the
-    /// window looks there.
-    pub fn rows(&self, subject: &Subject) -> Vec<(BlockId, Option<&Block>)> {
+    /// The rows it has of `subject` around where the window looks, none between
+    /// them missing.
+    pub fn rows(&self, subject: &Subject) -> Vec<&Block> {
         let subject = self.now(subject);
-        let Some(shown) = self.shown.get(&subject) else {
-            return Vec::new();
-        };
-        // One that a line may still land on is the Activity's own, wherever
-        // it stands, so that it is drawn as it is now.
-        let live = self.activity.unseen(&subject).iter();
-        let live: BTreeMap<_, _> = live.map(|row| (row.id, row)).collect();
-        let live = &live;
-        let older = shown.older.iter().rev().flat_map(|page| {
-            let drawn = page.drawn.as_ref();
-            let rows = page.rows.iter().enumerate();
-            rows.map(move |(at, row)| {
-                let block = drawn.map(|drawn| &drawn.blocks[at]);
-                (*row, block.map(|block| *live.get(row).unwrap_or(&block)))
-            })
-        });
-        let here = self.activity.here(&subject).iter();
-        older.chain(here.map(|row| (row.id, Some(row)))).collect()
+        let shown = self.shown.get(&subject);
+        let parts = shown.map_or(Vec::new(), |shown| self.parts(&subject, shown));
+        parts.iter().flat_map(|part| part.rows).collect()
     }
 
     /// The rows of `subject` that `names` spans, where it has every one of
     /// them. `None` is no answer: only the log can say what stands there.
     pub fn rows_of(&self, subject: &Subject, names: &RangeInclusive<BlockId>) -> Option<Vec<&Block>> {
-        let rows = self.rows(subject);
-        let from = rows.partition_point(|(row, _)| row < names.start());
-        // What stands before the first it knows of it cannot tell.
-        let known = from > 0 || rows.first().is_some_and(|(row, _)| row == names.start());
-        let spanned = rows[from..].iter().take_while(|(row, _)| row <= names.end());
-        known.then(|| spanned.map(|(_, row)| *row).collect())?
+        let subject = self.now(subject);
+        let shown = self.shown.get(&subject)?;
+        let covers = self.covers(&subject, *names.start()) && self.covers(&subject, *names.end());
+        let start = self.activity.starts_at(&subject);
+        let parted = self.is_apart(&subject, shown)
+            && start.is_some_and(|start| names.start().line() < start && start <= names.end().line());
+        if !covers || parted {
+            return None;
+        }
+        let spanned = self.held_rows(&subject).filter(|row| names.contains(&row.id));
+        Some(spanned.collect())
+    }
+
+    /// Every row here of `subject`, which it shows, oldest first.
+    fn held_rows<'a>(&'a self, subject: &Subject) -> impl Iterator<Item = &'a Block> + use<'a> {
+        let older = self.shown[subject].older.iter().rev().flat_map(Past::blocks);
+        older.chain(self.activity.here(subject))
     }
 
     fn names(&self, subject: &Subject) -> Vec<BlockId> {
-        self.rows(subject).into_iter().map(|(row, _)| row).collect()
+        self.held_rows(subject).map(|row| row.id).collect()
     }
 
     /// How long `call` of `subject` took, or since when it runs.
@@ -740,9 +915,8 @@ impl Reader {
         let subject = self.now(subject);
         let lives = self.activity.view().subject(&subject)?;
         let older = || {
-            let older = self.shown.get(&subject)?.older.iter();
-            let mut drawn = older.filter_map(|page| page.drawn.as_ref());
-            drawn.find_map(|drawn| drawn.timings.get(call))
+            let mut older = self.shown.get(&subject)?.older.iter();
+            older.find_map(|page| page.timings.get(call))
         };
         lives.timings().get(call).or_else(older).copied()
     }
@@ -769,21 +943,43 @@ fn follow(update: &mut ActivityUpdate, next: ActivityUpdate) {
 }
 
 impl Shown {
-    fn has(&self, row: BlockId) -> bool {
-        let mut older = self.older.iter();
-        older.any(|page| page.rows.binary_search(&row).is_ok())
+    /// Have `row` as it is now, where it is on an older page here and is
+    /// another than that has.
+    fn put(&mut self, row: &Block) -> bool {
+        let page = self.older.iter_mut().find(|page| page.span.has(row.id.line()));
+        page.is_some_and(|page| page.put(row))
     }
 }
 
-impl From<Page> for Past {
-    fn from(page: Page) -> Self {
+impl Past {
+    /// `page`, drawn `most` rows at a time.
+    fn of(page: Page, most: usize) -> Self {
         let span = page.span;
         let (blocks, timings) = page.rows();
         Self {
             span,
-            rows: blocks.iter().map(|row| row.id).collect(),
-            drawn: Some(Drawn { blocks, timings }),
+            rows: blocks.chunks(most.max(1)).map(Arc::from).collect(),
+            timings,
         }
+    }
+
+    fn blocks(&self) -> impl Iterator<Item = &Block> {
+        self.rows.iter().flat_map(|rows| rows.iter())
+    }
+
+    fn put(&mut self, row: &Block) -> bool {
+        for rows in &mut self.rows {
+            if let Ok(at) = rows.binary_search_by_key(&row.id, |has| has.id) {
+                let other = rows[at] != *row;
+                if other {
+                    let mut now = rows.to_vec();
+                    now[at] = row.clone();
+                    *rows = now.into();
+                }
+                return other;
+            }
+        }
+        false
     }
 }
 
@@ -795,14 +991,19 @@ impl Reader {
         self.due = true;
     }
 
+    /// Draw `rows` on either side of those a window shows (`drawing`).
+    pub fn draw(&mut self, rows: usize) {
+        self.draws = rows;
+        self.due |= self.shown.keys().any(|subject| self.lacks(subject));
+    }
+
     /// Let one hold `most` bytes before it is.
     pub fn weigh_to(&mut self, most: usize) {
         self.most.bytes = most;
         self.due = true;
     }
 
-    /// Where each page of `subject` starts that it has rows of or let go of,
-    /// newest first.
+    /// Where each page of `subject` that it has starts, newest first.
     pub fn starts(&self, subject: &Subject) -> Vec<Place> {
         let shown = self.shown.get(subject);
         let older = shown.into_iter().flat_map(|shown| &shown.older);

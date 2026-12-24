@@ -9,7 +9,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::clock::Moment;
 use crate::activity::{Gone, Live, Roster, Standing, Subject};
-use crate::transcript::BlockId;
 
 use super::activity::{Execution, PersistedActivity};
 use super::{LogRecord, PersistedProgress, Record, StoredPhase};
@@ -57,6 +56,13 @@ pub struct Span {
     pub read: Place,
 }
 
+impl Span {
+    /// Whether the line at `line` is of this page or lies among its lines.
+    pub fn has(self, line: Place) -> bool {
+        self.start <= line && self.end.is_none_or(|end| line < end)
+    }
+}
+
 /// What a `Reader` asks the log's side (`Reader::ask`, `LogPages::answer`): it
 /// says what it holds, and so what it lacks.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -76,31 +82,36 @@ pub struct Held {
     pub long: bool,
     /// Those before it, newest first, each ending where the one before
     /// starts.
-    pub older: Vec<Kept>,
-    /// The first line it was shown from. The answer reaches back that far
-    /// however the pages part now.
-    pub from: Option<Place>,
-    /// One page more, before all of these.
-    pub more: bool,
+    pub older: Vec<Span>,
+    pub reach: Reach,
     /// Nobody reads it: it lacks what its rows say, and none of them.
     pub unread: bool,
 }
 
-/// An older page a `Reader` knows.
+/// Which older pages a `Reader` is to have, however the log's pages part now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Kept {
-    pub span: Span,
-    pub rows: Rows,
+pub enum Reach {
+    /// Those it has.
+    Around {
+        /// They go back to this line; `None` where it has no page yet.
+        from: Option<Place>,
+        /// They end where the first of them did, and not where the newest page
+        /// starts.
+        apart: bool,
+        /// And the page before them.
+        before: bool,
+        /// And the page after them.
+        after: bool,
+    },
+    /// In place of those, the page that has this line, unless the newest has.
+    To(Place),
 }
 
-/// What a `Reader` has of a page's rows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Rows {
-    Here,
-    /// Their names alone, which is enough: its window looks elsewhere.
-    Named,
-    /// It let them go and wants them back.
-    Wanted,
+impl Default for Reach {
+    /// No older page.
+    fn default() -> Self {
+        Self::Around { from: None, apart: false, before: false, after: false }
+    }
 }
 
 /// What a `Reader` lacked when the last line of the log was the one at
@@ -136,8 +147,6 @@ pub enum Older {
     /// The one held that is this stretch still stands.
     Held(Span),
     Read(Page),
-    /// It changed while the window looks elsewhere: the names of its rows.
-    Named(Span, Vec<BlockId>),
 }
 
 impl Question {
@@ -160,7 +169,7 @@ impl Question {
 impl Older {
     pub fn span(&self) -> Span {
         match self {
-            Self::Held(span) | Self::Named(span, _) => *span,
+            Self::Held(span) => *span,
             Self::Read(page) => page.span,
         }
     }
@@ -226,12 +235,6 @@ impl Opening {
 impl Page {
     pub fn span(&self) -> Span {
         self.span
-    }
-
-    /// The names of its rows.
-    pub fn names(self) -> Vec<BlockId> {
-        let (rows, _) = self.rows();
-        rows.iter().map(|row| row.id).collect()
     }
 
     pub fn new(

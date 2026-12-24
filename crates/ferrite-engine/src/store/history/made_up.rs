@@ -147,6 +147,7 @@ fn meanwhile(rng: &mut Rng) -> Vec<Step> {
                 Step::Hear(Input::Event(SessionEvent::TextDelta { text }))
             })
             .into(),
+        54..=56 => vec![Step::Jump(at, rng.below(5) as usize)],
         _ => vec![],
     }
 }

@@ -28,7 +28,7 @@ pub use gone::{Gone, RewindTarget};
 use ids::Ids;
 pub use paged::{Live, Roster};
 pub use pass::{Carried, Effect, Pass, Standing, Took};
-pub use reader::{Last, Reader};
+pub use reader::{Drawn, Look, Reader, DRAWN};
 pub use records::input_bytes;
 use records::*;
 use subject::*;

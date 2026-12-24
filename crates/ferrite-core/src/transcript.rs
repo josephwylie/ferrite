@@ -47,7 +47,7 @@ pub struct BlockId {
 
 impl BlockId {
     /// The first row the line at `line` could begin.
-    pub(crate) fn first(line: Place) -> Self {
+    pub fn first(line: Place) -> Self {
         Self { line: line.offset(), nth: 0 }
     }
 
@@ -125,6 +125,25 @@ pub struct Block {
 }
 
 impl Block {
+    /// About how many bytes its words are.
+    pub(crate) fn weighs(&self) -> usize {
+        let said = match &self.body {
+            Body::Paragraph { spans } | Body::Heading { spans, .. } | Body::Bullet { spans } => {
+                spans.iter().map(|span| span.text.len()).sum()
+            }
+            Body::Code { source, .. } => source.len(),
+            Body::Tool(tool) => {
+                let output = tool.output.as_ref().map_or(0, |output| output.text.len());
+                let lines = tool.diffs.iter().flat_map(|diff| &diff.hunks).flat_map(|hunk| &hunk.lines);
+                output + tool.summary.len() + lines.map(String::len).sum::<usize>()
+            }
+            Body::Visual(visual) => visual.html.len(),
+            Body::Prompt(said) | Body::Thinking(said) | Body::Notice(said) | Body::Meta(said) => said.len(),
+            Body::NextSteps(_) | Body::TurnEnd(_) | Body::Compaction(_) => 0,
+        };
+        said + self.markdown.as_ref().map_or(0, String::len)
+    }
+
     /// The same Block under an id no live transcript gives one: of a passage
     /// read back from a log, drawn where the Thread's own Blocks are.
     pub fn apart(mut self) -> Self {
