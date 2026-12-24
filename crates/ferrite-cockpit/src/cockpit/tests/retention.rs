@@ -185,13 +185,18 @@ fn a_thread_past_its_cap_says_where_its_history_starts_and_copies_all_of_it(
 }
 
 /// A turn that says more than one page holds ends on another page than its
-/// prompt is on. What acts on the prompt finds it all the same.
+/// prompt is on. What acts on the prompt finds it all the same, and no text
+/// that shows becomes another.
 #[gpui::test]
 fn a_prompt_on_an_older_page_is_sent_again(cx: &mut TestAppContext) {
     let (mut core, fake, _workspace) = bound_cockpit("retention-older-prompt", Provider::Claude);
     let thread = core.threads()[0];
     core.send(thread, "say a lot".into()).now().unwrap();
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
+    let namespace = |cx: &mut gpui::VisualTestContext| {
+        view.read_with(cx, |view, cx| view.panes[0].read(cx).text_namespace())
+    };
+    let before = namespace(cx);
     let say = |event| fake.streams.borrow()[0].send(event).unwrap();
     for at in 0..6 {
         say(SessionEvent::TextDelta { text: format!("{}\n\n", "w".repeat(1 << 20)) });
@@ -209,6 +214,7 @@ fn a_prompt_on_an_older_page_is_sent_again(cx: &mut TestAppContext) {
         let open = view.cockpit.read(cx).thread(thread).unwrap();
         assert!(!plain_text(open.transcript().blocks()).contains("say a lot"), "one page holds it all");
     });
+    assert_eq!(namespace(cx), before);
     view.update(cx, |view, cx| view.retry_failed_turn(thread, cx));
     pump(&view, cx);
     assert_eq!(fake.sent.borrow().iter().filter(|prompt| prompt.contains("say a lot")).count(), 2);

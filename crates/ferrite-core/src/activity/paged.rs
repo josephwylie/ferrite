@@ -557,7 +557,8 @@ impl SubjectState {
         self.coverage = was.coverage;
         self.seen = was.seen;
         self.retracted = was.retracted;
-        self.revision = was.revision.wrapping_add(1);
+        // A row of a page is named as it was before: nothing starts over.
+        self.revision = was.revision;
         self.redraw(was.records, was.transcript.drafts(), limits);
         self.gone.has_back(self.transcript.unseen());
         self.transcript
