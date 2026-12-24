@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use ferrite_core::activity::AgentKey;
+use ferrite_core::activity::{AgentKey, Subject};
 use ferrite_core::roster::PaneIdentity;
 use ferrite_core::ThreadKey;
 use ferrite_pane::composer::Composer;
@@ -77,6 +77,15 @@ impl CockpitPane {
     /// now: each is heard once.
     pub(super) fn hear(&mut self, transcript: EntityId) -> bool {
         self.heard.insert(transcript)
+    }
+
+    /// Show `subject`: the transcript the Pane lets go for that is no longer
+    /// heard.
+    pub(super) fn select_subject(&mut self, subject: Subject, generation: u64, cx: &mut gpui::App) {
+        let dropped = self.view.update(cx, |view, cx| view.select_subject(subject, generation, cx));
+        if let Some(dropped) = dropped {
+            self.heard.remove(&dropped.entity_id());
+        }
     }
 
     /// The provider said `from` is `to`: the Pane keeps one Subject of

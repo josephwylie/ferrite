@@ -179,7 +179,7 @@ impl CockpitView {
         let open = self.cockpit.read(cx).thread(thread)?;
         let subject = open.activity().canonical_subject(&subject);
         let generation = open.activity().subject(&subject)?.revision();
-        self.panes[index].update(cx, |pane, cx| pane.select_subject(subject, generation, cx));
+        self.panes[index].select_subject(subject, generation, cx);
         self.panes[index].read(cx).details.reset_pages();
         let selected = self.panes[index].read(cx).selected.clone();
         self.cockpit

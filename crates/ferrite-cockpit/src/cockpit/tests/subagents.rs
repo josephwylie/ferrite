@@ -277,7 +277,7 @@ fn an_alias_stops_hearing_the_transcript_it_folds_away(cx: &mut TestAppContext) 
                 .subject(&subject)
                 .unwrap()
                 .revision();
-            view.panes[0].update(cx, |pane, cx| pane.select_subject(subject.clone(), generation, cx));
+            view.panes[0].select_subject(subject.clone(), generation, cx);
             cx.notify();
         });
         cx.run_until_parked();
@@ -303,6 +303,31 @@ fn an_alias_stops_hearing_the_transcript_it_folds_away(cx: &mut TestAppContext) 
             !view.panes[0].hears(early_entity),
             "the transcript the alias let go is no longer heard"
         );
+    });
+}
+
+/// A Pane that visits many Subagents keeps the transcripts of the last few it
+/// left, scrolled where they were, and lets the rest go.
+#[gpui::test]
+fn a_pane_lets_go_the_transcripts_of_subagents_left_long_ago(cx: &mut TestAppContext) {
+    let (core, fake) = cockpit("subagents-left", 1);
+    let thread = core.threads()[0];
+    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
+    let names = ["A", "B", "C", "D", "E", "F", "G"];
+    names.iter().for_each(|name| child(&fake, name, AgentStatus::Idle));
+    tick(cx);
+    let mut entities = Vec::new();
+    for subject in names.map(|name| Subject::Subagent(key(name))).into_iter().chain([Subject::Main]) {
+        view.update(cx, |view, cx| view.open_subagent(thread, subject.clone(), cx));
+        cx.run_until_parked();
+        entities.push(view.read_with(cx, |view, cx| view.panes[0].read(cx).transcripts[&subject].entity_id()));
+    }
+    view.read_with(cx, |view, cx| {
+        let pane = view.panes[0].read(cx);
+        let kept: Vec<_> = names.into_iter().filter(|it| pane.transcripts.contains_key(&Subject::Subagent(key(it)))).collect();
+        assert_eq!(kept, ["D", "E", "F", "G"]);
+        let heard: Vec<_> = entities.iter().map(|it| view.panes[0].hears(*it)).collect();
+        assert_eq!(heard, [false, false, false, true, true, true, true, true]);
     });
 }
 

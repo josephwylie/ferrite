@@ -95,6 +95,10 @@ use ferrite_ui::theme;
 use ferrite_ui::theme::*;
 
 
+/// How many Subagents a Pane has left keep their transcripts, scrolled where
+/// they were. An operator goes back to the last few.
+const LEFT_KEPT: usize = 4;
+
 /// One Pane's view state: what the window owns per Pane. Everything it
 /// shows lives in core; this is the keyboard, the scrollback position, and
 /// its cached strings.
@@ -120,6 +124,8 @@ pub struct PaneView {
     /// still owns chrome and cross-pane coordination; each Subject owns its
     /// expensive row tree, scroll position and native text cache.
     pub transcripts: HashMap<Subject, Entity<crate::transcript::TranscriptView>>,
+    /// The Subagents it left whose transcripts it still has, the latest last.
+    left: Vec<Subject>,
     subject_views: HashMap<Subject, TranscriptViewport>,
     /// What Main's transcript draws in place of its live rows, once the
     /// operator went to a message those do not hold.
@@ -300,6 +306,7 @@ impl PaneView {
             rich,
             request_error: None,
             transcripts: HashMap::from([(Subject::Main, transcript)]),
+            left: Vec::new(),
             subject_views: HashMap::new(),
             selection_scope: gpui::base::TextSelectionScopeId::new(),
             transcript_focus,
@@ -349,6 +356,7 @@ impl PaneView {
             rich,
             request_error: None,
             transcripts: HashMap::from([(Subject::Main, transcript)]),
+            left: Vec::new(),
             subject_views: HashMap::new(),
             selection_scope: gpui::base::TextSelectionScopeId::new(),
             transcript_focus,
@@ -434,17 +442,19 @@ impl PaneView {
         transcript
     }
 
+    /// Show `subject`. The transcript it let go for that (`LEFT_KEPT`), so the
+    /// caller can stop hearing it.
     pub fn select_subject<T: 'static>(
         &mut self,
         subject: Subject,
         generation: u64,
         cx: &mut Context<T>,
-    ) {
+    ) -> Option<Entity<crate::transcript::TranscriptView>> {
         if self.selected == subject {
             if self.generation != generation {
                 self.generation = generation;
             }
-            return;
+            return None;
         }
         self.rich.clear_output_selection(&self.text_namespace(), cx);
         let mut next = self
@@ -465,9 +475,13 @@ impl PaneView {
         std::mem::swap(&mut next.generation, &mut self.generation);
         std::mem::swap(&mut next.selection_scope, &mut self.selection_scope);
         std::mem::swap(&mut next.disclosure, &mut self.disclosure);
-        self.subject_views
-            .insert(std::mem::replace(&mut self.selected, subject), next);
+        let left = std::mem::replace(&mut self.selected, subject);
+        self.subject_views.insert(left.clone(), next);
         self.ensure_transcript(cx);
+        self.left.retain(|it| *it != self.selected);
+        self.left.extend((left != Subject::Main).then_some(left));
+        let goes = (self.left.len() > LEFT_KEPT).then(|| self.left.remove(0))?;
+        self.transcripts.remove(&goes)
     }
 
     /// The provider said `from` is `to`: the Pane keeps one Subject of
@@ -491,10 +505,14 @@ impl PaneView {
         if let Some(old) = self.subject_views.remove(&from) {
             self.subject_views.entry(to.clone()).or_insert(old);
         }
+        self.left.retain(|it| *it != from);
         let old = self.transcripts.remove(&from)?;
         match self.transcripts.entry(to) {
             std::collections::hash_map::Entry::Occupied(_) => Some(old),
             std::collections::hash_map::Entry::Vacant(slot) => {
+                if *slot.key() != self.selected {
+                    self.left.push(slot.key().clone());
+                }
                 slot.insert(old);
                 None
             }
