@@ -41,7 +41,7 @@ fn ok_call(harness: &Harness, method: &str, params: serde_json::Value) -> serde_
 }
 
 /// A one-off Task started from the CLI: its id, Worker and scripted
-/// Session.
+/// Session, once it was told its prompt: an agent does nothing before.
 fn one_off(
     harness: &Harness,
     caller: &mut Caller,
@@ -59,6 +59,7 @@ fn one_off(
         .recv_timeout(PATIENCE)
         .expect("a Worker started");
     let worker = worker_of(caller, &task);
+    told(caller, worker, instructions);
     (task, worker, agent)
 }
 
