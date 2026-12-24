@@ -111,8 +111,9 @@ pub enum Look {
     End,
     /// At these: the first that shows to the last.
     Rows(RangeInclusive<BlockId>),
-    /// At this one, wherever it is, and nowhere else until it is here. A row
-    /// that is no more stands for the next there is.
+    /// At this one, wherever it is, once it is here, unless the window looks
+    /// elsewhere before that. A row that is no more stands for the next there
+    /// is.
     To(BlockId),
 }
 
@@ -503,12 +504,6 @@ impl Reader {
             self.land(subject);
             self.due |= self.lacks(subject);
         }
-    }
-
-    /// Whether the window goes to a row of `subject` that is not here yet.
-    pub fn is_landing(&self, subject: &Subject) -> bool {
-        let shown = self.shown.get(&self.now(subject));
-        shown.is_some_and(|shown| shown.lands.is_some())
     }
 
     /// Whether the page `row` is on, or would be, is here.
@@ -1082,6 +1077,12 @@ impl Reader {
             call.is_some_and(|call| view.transcript().drafts().contains(call))
         };
         self.view().subject(subject).is_some_and(drafts)
+    }
+
+    /// Whether the window goes to a row of `subject` that is not here yet.
+    pub fn is_landing(&self, subject: &Subject) -> bool {
+        let shown = self.shown.get(&self.now(subject));
+        shown.is_some_and(|shown| shown.lands.is_some())
     }
 
     pub fn activity(&self) -> &Activity {

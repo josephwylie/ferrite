@@ -429,12 +429,14 @@ impl CockpitView {
     }
 
     /// Have the transcript of the Thread the operator went to a message of go
-    /// there, once it has one.
+    /// there, once it has one and its last rows.
     pub(super) fn settle_landing(&mut self, cx: &mut Context<Self>) {
         let Some(landing) = self.floats.landing.take() else {
             return;
         };
-        let index = self.pane_for(landing.thread);
+        let open = self.cockpit.read(cx).thread(landing.thread);
+        let awaited = open.is_none_or(|open| open.awaits(&ferrite_core::activity::Subject::Main));
+        let index = self.pane_for(landing.thread).filter(|_| !awaited);
         let transcript = index.and_then(|index| {
             self.sync_transcript(index, cx);
             self.panes[index].read(cx).transcript()

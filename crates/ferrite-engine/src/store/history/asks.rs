@@ -397,9 +397,12 @@ fn a_jump_draws_what_it_did_until_the_page_it_goes_to_comes() {
     thread.reader.look(main, Look::To(all[100]));
     assert!(thread.reader.is_landing(main));
     assert_eq!(drawn(&thread), before);
-    // The Pane goes on saying what it shows.
+    // The reader scrolls instead, and goes there no more.
     let shows = before.0[0];
     thread.reader.look(main, Look::Rows(shows..=shows));
+    assert!(!thread.reader.is_landing(main));
+    thread.reader.look(main, Look::To(all[100]));
+    assert_eq!(drawn(&thread), before);
     thread.serve();
     assert!(!thread.reader.is_landing(main));
     let (rows, starts, ends) = drawn(&thread);

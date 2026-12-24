@@ -612,9 +612,15 @@ impl PaneView {
         self.disclosure.expanded.iter().chain(&self.disclosure.target).cloned().collect()
     }
 
-    /// Forget the disclosures `gone`. A message opened while it was unread
-    /// stays open as the prompt it became, which `read` names.
-    pub fn prune_tools(&mut self, gone: &[DisclosureId], read: Vec<(std::rc::Rc<str>, BlockId)>) {
+    /// Forget the disclosures `gone`, and take the keyboard off one that is
+    /// `undrawn`. A message opened while it was unread stays open as the prompt
+    /// it became, which `read` names.
+    pub fn prune_tools(
+        &mut self,
+        gone: &[DisclosureId],
+        undrawn: &[DisclosureId],
+        read: Vec<(std::rc::Rc<str>, BlockId)>,
+    ) {
         let ToolDisclosure { expanded, target, .. } = &mut self.disclosure;
         let mut changed = false;
         for (unread, prompt) in read {
@@ -625,7 +631,7 @@ impl PaneView {
         for id in gone {
             changed |= expanded.remove(id);
         }
-        changed |= target.take_if(|target| gone.contains(target)).is_some();
+        changed |= target.take_if(|target| undrawn.contains(target)).is_some();
         if changed {
             self.disclosure_revision = self.disclosure_revision.wrapping_add(1);
         }

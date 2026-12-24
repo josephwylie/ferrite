@@ -1043,15 +1043,16 @@ impl CockpitView {
                 }
             }
         }
-        if !(drawn.starts && drawn.ends) {
-            gone.retain(|id| matches!(id, pane::DisclosureId::Unread(_)));
-        }
         let queued = open.into_iter().flat_map(|open| open.queue()).map(|item| item.id.as_str().into());
         let landing = self.sends.landing(thread).into_iter().map(|landing| landing.id);
         for waiting in queued.chain(landing).map(pane::DisclosureId::Unread) {
             gone.retain(|id| *id != waiting);
         }
-        self.panes[index].update(cx, |pane, _| pane.prune_tools(&gone, read));
+        let undrawn = gone.clone();
+        if !(drawn.starts && drawn.ends) {
+            gone.retain(|id| matches!(id, pane::DisclosureId::Unread(_)));
+        }
+        self.panes[index].update(cx, |pane, _| pane.prune_tools(&gone, &undrawn, read));
     }
 
     /// The Panes on screen, as indices into the mirror — the roster's

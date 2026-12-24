@@ -457,9 +457,7 @@ impl Paged {
         let last = (first + VIEWPORT).min(rows.len());
         if let (Some([first, .., last]), false) = (rows.get(first..last), self.stays) {
             let looks = first.id..=last.id;
-            if !self.follower.reader().is_landing(subject) {
-                self.looks.insert(subject.clone(), first.id);
-            }
+            self.looks.insert(subject.clone(), first.id);
             self.go(subject, Look::Rows(looks));
         }
     }

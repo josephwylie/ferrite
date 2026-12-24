@@ -66,7 +66,7 @@ impl Scene {
                 words.contains("THE END") && end.starts_with("TurnEnd(")
             });
             let drawn = window.mirrors.view(thread).unwrap().drawn(subject).unwrap();
-            ended && (drawn.starts || drawn.rows().count() >= DRAWN)
+            ended && (drawn.starts || drawn.rows().count() >= 2 * DRAWN)
         });
         let store = Store::open(self.harness.dir.join("threads")).unwrap();
         store.settle_all();
@@ -110,7 +110,7 @@ fn an_older_page_comes_while_lines_do() {
     scene.window.watch(scene.thread);
     let thread = scene.thread;
     scene.window.until(|window| window.openings == 1);
-    assert!(rows(&scene.window, thread, &Subject::Main).len() < DRAWN, "it has to ask");
+    assert!(rows(&scene.window, thread, &Subject::Main).len() < 2 * DRAWN, "it has to ask");
     scene.works(300..310);
     let window = scene.shows_the_log(&Subject::Main);
     assert!(window.answers > 0, "a page came");

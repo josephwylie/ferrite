@@ -7,7 +7,7 @@ use ferrite_core::transcript::Input;
 use std::path::Path;
 
 /// A log of `turns`, each a prompt and its answer, a minute apart.
-fn log(title: &str, turns: impl IntoIterator<Item = (String, String)>) -> String {
+pub(super) fn log(title: &str, turns: impl IntoIterator<Item = (String, String)>) -> String {
     log_every(1, title, turns)
 }
 
@@ -36,7 +36,7 @@ fn long(turns: usize, at: usize) -> String {
     saying(turns, at, "The harbour gate opens at dawn.")
 }
 
-fn saying(turns: usize, at: usize, words: &str) -> String {
+pub(super) fn saying(turns: usize, at: usize, words: &str) -> String {
     let turn = |turn| {
         let answered = if turn == at { words.into() } else { format!("answer {turn}") };
         (format!("question {turn}"), answered)
@@ -52,7 +52,7 @@ fn plant(store: &Path, thread: u64, log: &str) {
 
 /// A window of one open Thread, over a store that holds `logs` as Threads
 /// 1, 2, … parked.
-fn over<'a>(
+pub(super) fn over<'a>(
     name: &str,
     logs: &[String],
     cx: &'a mut TestAppContext,
@@ -69,7 +69,7 @@ fn over<'a>(
 }
 
 /// Type `words` in ⌘K, and what it lists once every Thread has been read.
-fn look_for(words: &str, cx: &mut gpui::VisualTestContext) {
+pub(super) fn look_for(words: &str, cx: &mut gpui::VisualTestContext) {
     cx.simulate_keystrokes("cmd-k");
     tick(cx);
     cx.simulate_input(words);
@@ -113,7 +113,7 @@ pub(super) fn settled(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestConte
 
 /// The marked words are painted inside the transcript the operator reads.
 #[track_caller]
-fn assert_landed(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext) {
+pub(super) fn assert_landed(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext) {
     until(cx, |cx| {
         settled(view, cx);
         shown(view, cx).read_with(cx, |transcript, _| transcript.cited_painted().is_some())
@@ -128,7 +128,7 @@ fn assert_landed(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext) {
 }
 
 /// Whether the rows drawn end before the Thread does.
-fn far_back(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext) -> bool {
+pub(super) fn far_back(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext) -> bool {
     view.read_with(cx, |view, cx| {
         let thread = view.panes[view.focused(cx)].read(cx).thread().unwrap();
         let open = view.cockpit.read(cx).thread(thread).unwrap();

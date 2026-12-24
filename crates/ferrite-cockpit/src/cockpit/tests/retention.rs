@@ -164,6 +164,7 @@ fn a_thread_longer_than_is_drawn_is_read_to_its_start_and_copied_whole(
     for _ in 0..4 {
         pump(&view, cx);
     }
+    super::older_rows::open_again(&view, thread, cx);
     assert!(!drawn(&view, thread, cx).contains("the very first question"), "it is not drawn");
     let transcript = view.read_with(cx, |view, cx| view.panes[0].read(cx).transcript().unwrap());
     let mut said = false;
@@ -221,8 +222,7 @@ fn a_prompt_on_an_older_page_is_sent_again(cx: &mut TestAppContext) {
     });
     assert_eq!(namespace(cx), before);
     view.update(cx, |view, cx| view.retry_failed_turn(thread, cx));
-    pump(&view, cx);
-    assert_eq!(fake.sent.borrow().iter().filter(|prompt| prompt.contains("say a lot")).count(), 2);
+    until(cx, |_| fake.sent.borrow().iter().filter(|prompt| prompt.contains("say a lot")).count() == 2);
 }
 
 /// ⌘-click routes and laid-out link boxes belong to live transcripts. A
