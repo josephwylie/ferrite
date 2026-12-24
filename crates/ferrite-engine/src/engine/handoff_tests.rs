@@ -798,6 +798,7 @@ fn runs_on(mut run: Run) {
     assert_eq!(view.main().transcript().turn_outcome(), Some(&TurnOutcome::Completed));
     let settled = view.children().iter().all(|child| child.status() == AgentStatus::Idle);
     assert!(settled, "what its Subagents said since is heard");
+    run.engine.threads.get_mut(&run.thread).unwrap().writer.write_now().unwrap();
     let log = fs::read_to_string(log_path(&run.dir, run.thread)).unwrap();
     assert_eq!(log.matches("\"type\":\"turn_ended\"").count(), 3, "each turn ends once: {log}");
 }
