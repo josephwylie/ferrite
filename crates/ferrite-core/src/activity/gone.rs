@@ -141,12 +141,16 @@ impl Gone {
         }
     }
 
-    /// `rows` are here.
-    pub(super) fn has_back(&mut self, rows: &[Block]) {
+    /// `rows` are here, and so is how long the calls among them ran.
+    pub(super) fn has_back(&mut self, rows: &[Block], timings: &mut HashMap<String, ToolTiming>) {
         for row in rows {
-            if let Ok(at) = self.find(row.id) {
-                self.changed.take();
-                self.gists.remove(at);
+            let Ok(at) = self.find(row.id) else {
+                continue;
+            };
+            self.changed.take();
+            let gist = self.gists.remove(at);
+            if let Some(HandedBack { call, took: Some(took), .. }) = gist.handed_back() {
+                timings.entry(call.clone()).or_insert(ToolTiming::Done(*took));
             }
         }
     }

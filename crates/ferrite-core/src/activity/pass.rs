@@ -436,7 +436,7 @@ impl SubjectState {
         let runtime = self.transcript.runtime();
         self.transcript.shed();
         self.rebuild(limits);
-        self.gone.has_back(self.transcript.unseen());
+        self.gone.has_back(self.transcript.unseen(), &mut self.timings);
         self.transcript.restore_runtime(runtime);
         carried
     }

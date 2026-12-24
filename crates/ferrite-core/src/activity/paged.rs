@@ -568,7 +568,7 @@ impl SubjectState {
         // A row of a page is named as it was before: nothing starts over.
         self.revision = was.revision;
         self.redraw(was.records, was.transcript.drafts(), limits);
-        self.gone.has_back(self.transcript.unseen());
+        self.gone.has_back(self.transcript.unseen(), &mut self.timings);
         self.transcript
             .set_earlier_dropped(self.truncated || self.start.is_some());
     }
