@@ -341,6 +341,20 @@ fn what_opens_a_thread_is_waited_for_by_that_thread_alone() {
     assert_eq!(pop(), None);
 }
 
+/// A window that opens a long Thread is not behind for that: the bytes of what
+/// it is owed count toward no limit.
+#[test]
+fn what_is_owed_is_outside_the_lag_limit() {
+    let outbox = Outbox::new(400);
+    let connection = Connection { shared: Arc::new((Mutex::new(outbox), Condvar::new())) };
+    let long = text(1, 1, &"word ".repeat(1_000));
+    let owed = connection.owe(ThreadId::new(1), None).unwrap();
+    owed.say(long.clone());
+    connection.send(text(2, 1, "goes on")).unwrap();
+    assert_eq!(connection.pop(), Some(long.clone()));
+    assert_eq!(connection.send(long), Err(Lagged), "the limit is there");
+}
+
 /// An answer comes whenever it does: a stream does not wait for it.
 #[test]
 fn an_answer_holds_nothing_back() {
