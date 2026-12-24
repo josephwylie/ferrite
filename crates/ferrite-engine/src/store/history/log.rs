@@ -43,9 +43,13 @@ impl Log {
         Ok(())
     }
 
-    /// How long its file stays open if nobody reads it.
+    /// How long its file stays open if nobody reads it: no longer once a read
+    /// of it failed.
     pub fn lingers(&self) -> Duration {
-        self.file.as_ref().map_or(Duration::ZERO, |_| open::lingers(self.on_disk.linger))
+        match &self.file {
+            Some(file) if !file.failed.get() => open::lingers(self.on_disk.linger),
+            _ => Duration::ZERO,
+        }
     }
 
     pub fn close(&mut self) {

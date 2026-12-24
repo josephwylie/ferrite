@@ -1,7 +1,7 @@
 //! How long the files of a Thread's log stay open. One rule holds for those
 //! that write it, sync it and read it: a file closes once it was not used for
-//! `LINGER`, or at once where the process has `MOST` open already or nobody is
-//! left to use it.
+//! `LINGER`, or at once where the process has `MOST` open already, nobody is
+//! left to use it, or a use of it failed.
 //!
 //! Opening one costs more than using it: a virus scanner looks at each file
 //! that was opened before it can be read. Keeping each open costs a process

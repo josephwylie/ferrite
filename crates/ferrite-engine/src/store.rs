@@ -5,6 +5,7 @@
 //! buffer in memory and flush on boundary marks (a prompt, turn end, close) or a
 //! timeout — a durable write per delta is impossible by interface shape.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, Write};
@@ -658,6 +659,7 @@ impl LogFile {
         ferrite_core::disk::slow::open_log(&self.path);
         Ok(LogRead {
             file: File::open(&self.path)?.into(),
+            failed: Cell::new(false),
             #[cfg(any(test, feature = "test-support"))]
             opened: self.clone(),
         })
@@ -668,6 +670,8 @@ impl LogFile {
 /// runs, as its opening does.
 struct LogRead {
     file: Open,
+    /// A read of it failed, and each later one may.
+    failed: Cell<bool>,
     #[cfg(any(test, feature = "test-support"))]
     opened: LogFile,
 }
@@ -683,7 +687,12 @@ impl Drop for LogRead {
 impl LogRead {
     fn len(&self) -> io::Result<u64> {
         pump::waits();
-        Ok(self.file.metadata()?.len())
+        Ok(self.heard(self.file.metadata())?.len())
+    }
+
+    fn heard<T>(&self, done: io::Result<T>) -> io::Result<T> {
+        self.failed.set(self.failed.get() || done.is_err());
+        done
     }
 }
 
@@ -691,7 +700,7 @@ impl Read for &LogRead {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         #[cfg(any(test, feature = "test-support"))]
         let _disk = ferrite_core::disk::slow::beside(&self.opened.path);
-        let read = (&*self.file).read(buf)?;
+        let read = self.heard((&*self.file).read(buf))?;
         #[cfg(any(test, feature = "test-support"))]
         if let Some(shared) = &self.opened.shared {
             let counted = &shared.read_bytes;
@@ -703,7 +712,7 @@ impl Read for &LogRead {
 
 impl Seek for &LogRead {
     fn seek(&mut self, to: io::SeekFrom) -> io::Result<u64> {
-        (&*self.file).seek(to)
+        self.heard((&*self.file).seek(to))
     }
 }
 

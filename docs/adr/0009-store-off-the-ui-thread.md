@@ -63,12 +63,15 @@ thread says when a sync is due and tries again what failed.
 **A log's files stay open for 2 s after their last use** (`store/open.rs`):
 the one that writes it, the one that syncs it and the one its desk reads it
 through (ADR 0061). So a burst of writes or a run of page reads opens each
-once, and a Thread that says nothing holds none. Two things close a file
+once, and a Thread that says nothing holds none. Three things close a file
 sooner:
 
 - *Nobody can use it any more.* The Thread is parked or deleted, or its Engine
-  is gone. The file closes once all is synced and read, so on Windows, which
-  moves no folder a file is open in, nobody waits for the 2 s.
+  quits or is gone. The file closes once all is synced and read, so on
+  Windows, which moves no folder a file is open in, nobody waits for the 2 s.
+- *A write, a sync or a read through it failed.* Once a share or a drive went
+  away, its open files stay bad after it is back. The next try opens the log
+  again.
 - *The process has more than 32 open.* It may hold only so many (macOS 256,
   unless it asks for more), and a Server's start uses the log of every open
   Thread at one moment: with 40 of them, 88 files stayed open without this

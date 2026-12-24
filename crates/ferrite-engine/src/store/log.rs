@@ -88,6 +88,7 @@ pub(super) struct Disk {
     /// open from their first use until they rest (`rests`).
     file: Option<Open>,
     synced_through: Option<Open>,
+    /// When a write or a sync last ended.
     used: Instant,
     linger: Duration,
     /// A test has it opened for reading, so that every write fails.
@@ -1031,7 +1032,7 @@ impl Log {
                 return Ok(false);
             };
             disk.synced(len, level);
-            disk.synced_through = Some(file);
+            (disk.synced_through, disk.used) = (Some(file), Instant::now());
             disk.settled()
         };
         for told in settled {
@@ -1075,7 +1076,8 @@ impl Log {
         Ok(())
     }
 
-    /// Whether a log its owner let go of is all on disk.
+    /// Whether a log its owner let go of is all on disk, with no file of it
+    /// left to close.
     pub(super) fn finished(&self) -> bool {
         if self.syncing() {
             return false;
@@ -1087,7 +1089,7 @@ impl Log {
         let pending = lock(&self.pending);
         let written = pending.waiting.is_empty() && pending.unwritable.is_none();
         match slot.as_ref() {
-            Some(disk) => written && disk.finished() && !disk.open(),
+            Some(disk) => written && disk.finished() && !disk.rests(pending.owners > 0),
             // Never opened, or closed.
             None => pending.waiting.is_empty() && !pending.asked(),
         }
@@ -1319,7 +1321,6 @@ impl Write for Torn<'_> {
 impl Disk {
     /// The log, opened to append to unless it is.
     fn file(&mut self) -> io::Result<&mut File> {
-        self.used = Instant::now();
         if self.file.is_none() {
             pump::waits();
             let mut how = OpenOptions::new();
@@ -1340,11 +1341,11 @@ impl Disk {
 
     /// Whether its files are to be closed: they are open, a sync covers all
     /// that was written, and nobody used them for a while, or nobody will as
-    /// the log is not `owned`.
+    /// the log ended or is not `owned`.
     fn rests(&self, owned: bool) -> bool {
         self.open()
             && self.synced >= self.len
-            && (!owned || self.used.elapsed() >= open::lingers(self.linger))
+            && (self.released || !owned || self.used.elapsed() >= open::lingers(self.linger))
     }
 
     /// The log, opened a second time to sync it. On Windows a write waits for
@@ -1541,6 +1542,11 @@ impl Disk {
             let _ = self.file().and_then(|file| file.set_modified(written));
         } else if result.is_ok() {
             self.written = SystemTime::now();
+        }
+        self.used = Instant::now();
+        if result.is_err() {
+            // They may stay bad for good, as after their share went away.
+            (self.file, self.synced_through) = (None, None);
         }
         result
     }
