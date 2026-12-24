@@ -56,12 +56,12 @@ open at any moment (`store/history/window.rs`).
   a Subagent only what its rows say. What it needs of older rows it asks the
   index for, and tests hold those answers to what a whole replay says.
 - **One desk per Thread reads its log** (`engine/history_desk.rs`). It owns
-  the `LogPages`, takes one reading after another on a thread that lives
-  while there are any, and answers off the pump. The log's own writing lane
-  does not do it, because a first pass of a long log would hold back its
-  writes. It has the file open only while it reads, for a process may hold
-  only so many (macOS 256, unless it asks for more). A delete waits for the
-  desk to close it. A park does not, so a history being sent is sent whole.
+  the `LogPages`, takes one reading after another on a thread, and answers off
+  the pump. The log's own writing lane does not do it, because a first pass of
+  a long log would hold back its writes. The thread and the open file last for
+  2 s after the last read (ADR 0009), so the next read does not open it again.
+  A delete has the desk close it at once and waits for that. A park does not
+  wait: a history being sent is sent whole, and the file closes after it.
 - **What was read is let go once its Thread rests.** The desk lets go of the
   index a minute after the last question to a Thread at rest, watched or not,
   and at once for one a Server's start took in. A Thread at work asks again and

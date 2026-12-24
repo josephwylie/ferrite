@@ -9,6 +9,7 @@
 
 use super::documents::Document;
 use super::lanes::{caught, BEHIND};
+use super::open::{self, Open};
 use super::receipt::{wait_all, Receipt, Settles};
 use super::waiting::{Entry, Line, Next, Settled, Unwritten, Waiting};
 use super::worker::lock;
@@ -83,10 +84,13 @@ enum Known {
 
 /// One Thread's log file.
 pub(super) struct Disk {
-    /// To append to: open from a write, or a sync, until a sync covers all
-    /// there is (`rest`). A process may hold only so many files open, and has
-    /// more Threads than that.
-    file: Option<File>,
+    /// To append to, and to sync through while no sync has it. Both are
+    /// open from their first use until they rest (`rests`).
+    file: Option<Open>,
+    synced_through: Option<Open>,
+    /// When a write or a sync last ended.
+    used: Instant,
+    linger: Duration,
     /// A test has it opened for reading, so that every write fails.
     #[cfg(any(test, feature = "test-support"))]
     stuck: bool,
@@ -412,6 +416,13 @@ impl ThreadWriter {
         read(lock(&self.log.disk).as_mut().expect("the log is open"))
     }
 
+    /// Its open file goes bad for good, as one on a share that went away: the
+    /// log takes writes through another.
+    #[cfg(test)]
+    pub(super) fn lose_file(&self) {
+        self.disk(|disk| disk.file = Some(File::open(&disk.path).unwrap().into()));
+    }
+
     /// Make every later write fail, for a test.
     #[cfg(any(test, feature = "test-support"))]
     pub fn break_writes(&self) {
@@ -568,6 +579,9 @@ impl Log {
         }
         *disk = Some(Disk {
             file: None,
+            synced_through: None,
+            used: Instant::now(),
+            linger: store.linger,
             #[cfg(any(test, feature = "test-support"))]
             stuck: false,
             landed: 0,
@@ -821,10 +835,6 @@ impl Log {
         // No commit may land later than whoever asked for it was told it did
         // not.
         let written = caught(|| self.write_entries(disk)).inspect_err(|error| self.refuse_commits(error));
-        // A write waits for a sync that runs unless it has the file already.
-        if !self.syncing() {
-            disk.rest();
-        }
         let mut pending = lock(&self.pending);
         heard(&mut pending.unwritable, &written);
         written
@@ -965,8 +975,9 @@ impl Log {
     pub(super) fn sync(self: &Arc<Self>) {
         // Held by a writer, which pokes the worker again once it is done.
         let due = self.disk.try_lock().is_ok_and(|disk| {
-            let clear = lock(&self.pending).waiting.no_lines();
-            disk.as_ref().is_some_and(|disk| disk.due(clear))
+            let pending = lock(&self.pending);
+            let (clear, owned) = (pending.waiting.no_lines(), pending.owners > 0);
+            disk.as_ref().is_some_and(|disk| disk.due(clear) || disk.rests(owned))
         });
         if !due || self.syncing.swap(true, Ordering::AcqRel) {
             return;
@@ -1021,6 +1032,7 @@ impl Log {
                 return Ok(false);
             };
             disk.synced(len, level);
+            (disk.synced_through, disk.used) = (Some(file), Instant::now());
             disk.settled()
         };
         for told in settled {
@@ -1034,13 +1046,15 @@ impl Log {
     }
 
     /// The syncs' next step: what to sync, how far, or nothing for now.
-    fn next_sync(&self, disk: &mut Disk) -> io::Result<Option<(File, u64, SyncLevel)>> {
+    fn next_sync(&self, disk: &mut Disk) -> io::Result<Option<(Open, u64, SyncLevel)>> {
         // A mark vouches for every line before it, so it follows their sync.
         if disk.wants_mark() {
             self.mark(disk)?;
         }
         let Some((len, level)) = disk.next_sync() else {
-            disk.rest();
+            if disk.rests(lock(&self.pending).owners > 0) {
+                (disk.file, disk.synced_through) = (None, None);
+            }
             return Ok(None);
         };
         Ok(Some((disk.sync_through()?, len, level)))
@@ -1062,7 +1076,8 @@ impl Log {
         Ok(())
     }
 
-    /// Whether a log its owner let go of is all on disk.
+    /// Whether a log its owner let go of is all on disk, with no file of it
+    /// left to close.
     pub(super) fn finished(&self) -> bool {
         if self.syncing() {
             return false;
@@ -1074,7 +1089,7 @@ impl Log {
         let pending = lock(&self.pending);
         let written = pending.waiting.is_empty() && pending.unwritable.is_none();
         match slot.as_ref() {
-            Some(disk) => written && disk.finished(),
+            Some(disk) => written && disk.finished() && !disk.rests(pending.owners > 0),
             // Never opened, or closed.
             None => pending.waiting.is_empty() && !pending.asked(),
         }
@@ -1315,26 +1330,35 @@ impl Disk {
                 how = OpenOptions::new();
                 how.read(true);
             }
-            self.file = Some(once_let_go(|| how.open(&self.path))?);
+            self.file = Some(once_let_go(|| how.open(&self.path))?.into());
         }
         Ok(self.file.as_mut().expect("it was opened"))
     }
 
-    /// Hold no file open once all that was written is synced.
-    fn rest(&mut self) {
-        if self.synced >= self.len {
-            self.file = None;
-        }
+    fn open(&self) -> bool {
+        self.file.is_some() || self.synced_through.is_some()
     }
 
-    /// The log, opened a second time for one sync. On Windows a write waits
-    /// for all of a running sync through its own handle or a clone of it, and
+    /// Whether its files are to be closed: they are open, a sync covers all
+    /// that was written, and nobody used them for a while, or nobody will as
+    /// the log ended or is not `owned`.
+    fn rests(&self, owned: bool) -> bool {
+        self.open()
+            && self.synced >= self.len
+            && (self.released || !owned || self.used.elapsed() >= open::lingers(self.linger))
+    }
+
+    /// The log, opened a second time to sync it. On Windows a write waits for
+    /// all of a running sync through its own handle or a clone of it, and
     /// often for less through another. Opening the file waits for one too, so
     /// it is open to write to as well before the sync begins.
-    fn sync_through(&mut self) -> io::Result<File> {
+    fn sync_through(&mut self) -> io::Result<Open> {
         pump::waits();
         self.file()?;
-        OpenOptions::new().write(true).open(&self.path)
+        match self.synced_through.take() {
+            Some(file) => Ok(file),
+            None => OpenOptions::new().write(true).open(&self.path).map(Open::from),
+        }
     }
 
     fn note_subagents(&mut self, count: usize) {
@@ -1518,6 +1542,11 @@ impl Disk {
             let _ = self.file().and_then(|file| file.set_modified(written));
         } else if result.is_ok() {
             self.written = SystemTime::now();
+        }
+        self.used = Instant::now();
+        if result.is_err() {
+            // They may stay bad for good, as after their share went away.
+            (self.file, self.synced_through) = (None, None);
         }
         result
     }

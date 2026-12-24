@@ -1392,3 +1392,81 @@ fn a_change_waits_for_a_program_that_has_the_log_for_a_moment() {
     renamed.expect("a change").wait().unwrap();
     assert_eq!(store.load(id).unwrap().title(), Some("Renamed"));
 }
+
+/// The process ends after this, so what a log keeps open for later is not
+/// waited for.
+#[test]
+fn a_quit_waits_for_the_syncs_alone() {
+    const DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
+    let dir = scratch("quit-lingering");
+    let store = Store::open(&dir).unwrap().lingering(std::time::Duration::from_secs(3600));
+    let (id, mut writer) = store.create(Provider::Claude, None, main()).unwrap();
+    writer.record_prompt("the last words");
+    let started = std::time::Instant::now();
+    store.quit(DEADLINE);
+    let took = started.elapsed();
+    assert!(took < DEADLINE / 2, "it took {took:?}");
+    assert!(writer.disk(|disk| disk.next_sync()).is_none(), "all is synced");
+    let open = ferrite_core::disk::slow::open_files(&dir.join(id.to_string())).unwrap();
+    assert!(open.is_empty(), "{open:?}");
+}
+
+/// A log someone else took back is no longer the worker's to finish, though
+/// its files stay open.
+#[test]
+fn a_log_with_an_owner_left_is_let_go_of_once_synced() {
+    let store = Store::open(scratch("held-lingering")).unwrap();
+    let store = store.lingering(std::time::Duration::from_secs(3600));
+    let (id, mut writer) = store.create(Provider::Claude, None, main()).unwrap();
+    let _other = store.writer(id).unwrap();
+    writer.record_prompt("hello");
+    drop(writer);
+    store.settle_all();
+}
+
+/// A share or a drive that went away and came back leaves the open file bad
+/// for good: only the log opened again takes what waits.
+#[test]
+fn a_file_that_went_bad_is_opened_again_for_the_next_write() {
+    let store = Store::open(scratch("bad-file")).unwrap();
+    let (id, mut writer) = store.create(Provider::Claude, None, main()).unwrap();
+    writer.lose_file();
+    writer.record_event(&SessionEvent::TextDelta { text: "kept".into() }, None);
+    assert!(writer.write_now().is_err());
+    writer.write_now().unwrap();
+    let kept = Input::Event(SessionEvent::TextDelta { text: "kept".into() });
+    assert_eq!(store.load(id).unwrap().inputs(), [kept]);
+}
+
+#[test]
+fn a_file_that_went_bad_is_opened_again_for_the_next_change() {
+    let store = Store::open(scratch("bad-file-change")).unwrap();
+    let (id, mut writer) = store.create(Provider::Claude, None, main()).unwrap();
+    writer.lose_file();
+    assert!(amend(&mut writer, |facts| facts.title = Some("refused".into())).is_err());
+    assert!(writer.withdrawn().is_some());
+    amend(&mut writer, |facts| facts.title = Some("taken".into())).unwrap();
+    assert_eq!(store.load(id).unwrap().title(), Some("taken"));
+}
+
+/// A sync may take longer than a file stays open unused, and the time it is
+/// unused starts after it.
+#[test]
+fn a_log_stays_open_after_a_sync_however_long_that_took() {
+    const SYNC: std::time::Duration = std::time::Duration::from_millis(400);
+    const LINGER: std::time::Duration = std::time::Duration::from_millis(300);
+    let dir = scratch("slow-sync-lingering");
+    let store = Store::open(&dir).unwrap().lingering(LINGER);
+    let (id, mut writer) = store.create(Provider::Claude, None, main()).unwrap();
+    store.settle_all();
+    *worker::lock(&store.faults().sync_delay) = SYNC;
+    let folder = dir.join(id.to_string());
+    let started = std::time::Instant::now();
+    writer.record_prompt("hello");
+    writer.write_now().unwrap();
+    while !ferrite_core::disk::slow::open_files(&folder).unwrap().is_empty() {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let open = started.elapsed();
+    assert!(open >= SYNC + LINGER, "it closed after {open:?}");
+}

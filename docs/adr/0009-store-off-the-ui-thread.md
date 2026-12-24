@@ -56,12 +56,36 @@ it.
 file, so words go on being written while the drive works. On Windows a write
 through a clone of the first handle waits for the whole sync (32 of 32 on
 NTFS). Through a second one it may still wait for a part of it (6 to 179 ms on
-NTFS under load), and only the log's lane waits. Both handles are open only
-from a write until a sync covers it, and again for the full sync that follows
-within 30 s: a process may hold only so many (macOS 256, unless it asks for
-more), so a Thread that says nothing holds none. Opening the log to write is
+NTFS under load), and only the log's lane waits. Opening the log to write is
 tried for 250 ms while another program has it to itself. The `ferrite-store`
 thread says when a sync is due and tries again what failed.
+
+**A log's files stay open for 2 s after their last use** (`store/open.rs`):
+the one that writes it, the one that syncs it and the one its desk reads it
+through (ADR 0061). So a burst of writes or a run of page reads opens each
+once, and a Thread that says nothing holds none. Three things close a file
+sooner:
+
+- *Nobody can use it any more.* The Thread is parked or deleted, or its Engine
+  quits or is gone. The file closes once all is synced and read, so on
+  Windows, which moves no folder a file is open in, nobody waits for the 2 s.
+- *A write, a sync or a read through it failed.* Once a share or a drive went
+  away, its open files stay bad after it is back. The next try opens the log
+  again.
+- *The process has more than 32 open.* It may hold only so many (macOS 256,
+  unless it asks for more), and a Server's start uses the log of every open
+  Thread at one moment: with 40 of them, 88 files stayed open without this
+  limit. An agent takes three pipes, so 40 agents and 32 files come to 152. A
+  Thread at work uses three files, so 10 of them stay under the limit. It is on
+  files kept for later: one that is being written, synced or read is open
+  whatever the count.
+
+Closing each file as soon as a sync covered it was tried and left. Windows
+Defender looks at a file that was just opened before it can be read, so a page
+read right after a write took 9.1 ms and not 2.8 ms. A write through a handle
+that was just opened also takes longer. A pool
+that closes the file unused longest was rejected: it would need a list of
+every open file, and a lock that each write and read takes.
 
 **One log for each Thread** (`store/log.rs`). Whoever opens or changes a
 Thread is given the same `Log`, parked or not, until all of it is on disk. So
@@ -353,5 +377,7 @@ number.
   taken back. A park that cannot be written is reported afterwards, and the
   Thread will not open until it is.
 - Each busy file costs a thread, and each busy log a second one and a second
-  handle.
+  handle, which it keeps for 2 s.
+- While more than 32 log files are open, each burst of writes and each read
+  opens its file again.
 - Opening an old log costs one pass over all of it, once.

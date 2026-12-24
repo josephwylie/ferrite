@@ -12,6 +12,7 @@ use std::fmt;
 use std::io::{self, BufRead};
 use std::ops::{Range, RangeInclusive};
 use std::sync::Weak;
+use std::time::Duration;
 
 use ferrite_core::activity::{Live, Subject};
 use ferrite_core::header::LoadError;
@@ -151,8 +152,21 @@ impl LogPages {
         self.rest();
     }
 
-    /// Close its file until it is asked something: a process may hold only so
-    /// many open, and has more Threads than that. What was read is kept.
+    /// How long to wait for the next question before its file is closed
+    /// (`rest`).
+    pub fn lingers(&self) -> Duration {
+        self.index.log.lingers()
+    }
+
+    /// Its open file goes bad for good, as one on a share that went away.
+    #[cfg(test)]
+    pub fn lose_file(&mut self) {
+        let log = &mut self.index.log;
+        let how = std::fs::OpenOptions::new().append(true).open(&log.on_disk.path);
+        log.file.as_mut().expect("it was read").file = how.unwrap().into();
+    }
+
+    /// Close its file until it is asked something. What was read is kept.
     pub fn rest(&mut self) {
         self.index.log.close();
     }

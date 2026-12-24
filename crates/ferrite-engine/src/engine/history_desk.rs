@@ -3,7 +3,7 @@
 
 use std::collections::VecDeque;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use ferrite_core::doorbell;
 
@@ -11,17 +11,29 @@ use super::*;
 use crate::store::LogPages;
 
 /// The reads of one Thread's log, made in the order they were asked for, on
-/// a thread that lasts while there are any. The log's file is open as long. To
-/// open, read or close it waits for nothing its writer does but, on Windows, a
-/// sync; its writer never waits for a read. The pump takes this lock, so none
-/// of the three is done under it.
+/// a thread that lasts while there are any, and then for as long as the log's
+/// file stays open (`LogPages::lingers`). Once the last of these is gone, or
+/// one is closed, the file closes after the reads that were asked for.
 #[derive(Clone)]
-pub(super) struct Desk(Arc<Mutex<Reads>>);
+pub(super) struct Desk(Arc<Askers>);
+
+struct Askers(Arc<Room>);
+
+/// What the pump and the thread that reads share. To open, read or close the
+/// file waits for nothing its writer does but, on Windows, a sync; its writer
+/// never waits for a read. The pump takes this lock, so none of the three is
+/// done under it.
+struct Room {
+    reads: Mutex<Reads>,
+    /// Notified of each read asked for, and once this is closed.
+    asked: Condvar,
+}
 
 struct Reads {
-    /// `None` while they are read, and once this is closed.
+    /// `None` while a thread has them. Their file is closed here.
     pages: Option<LogPages>,
     asked: VecDeque<Read>,
+    /// No more is asked for.
     closed: bool,
     /// When the log was last asked for something, unless what was read of it
     /// is let go.
@@ -33,12 +45,16 @@ type Read = Box<dyn FnOnce(&mut LogPages) + Send>;
 impl Desk {
     pub(super) fn new(mut pages: LogPages) -> Self {
         pages.rest();
-        Self(Arc::new(Mutex::new(Reads {
+        let reads = Reads {
             pages: Some(pages),
             asked: VecDeque::new(),
             closed: false,
             used: Some(ferrite_core::clock::instant()),
-        })))
+        };
+        Self(Arc::new(Askers(Arc::new(Room {
+            reads: Mutex::new(reads),
+            asked: Condvar::new(),
+        }))))
     }
 
     /// Have `read` made, after all that was asked before. Its answer never
@@ -48,21 +64,21 @@ impl Desk {
         read: impl FnOnce(&mut LogPages) -> T + Send + 'static,
     ) -> Receiver<T> {
         let (told, answer) = doorbell::channel();
-        let mut reads = self.reads();
+        let mut reads = self.room().reads();
         if !reads.closed {
             reads.used = Some(ferrite_core::clock::instant());
-            self.begin(reads, Box::new(move |pages| drop(told.send(read(pages)))));
+            self.room().begin(reads, Box::new(move |pages| drop(told.send(read(pages)))));
         }
         answer
     }
 
     /// Let go of what was read, unless it was used in the last `keep`.
     pub(super) fn let_go_unused(&self, keep: Duration) {
-        let mut reads = self.reads();
+        let mut reads = self.room().reads();
         let now = ferrite_core::clock::instant();
         let idle = |at: &mut Instant| now.saturating_duration_since(*at) >= keep;
         if reads.asked.is_empty() && reads.used.take_if(idle).is_some() {
-            self.begin(reads, Box::new(LogPages::let_go));
+            self.room().begin(reads, Box::new(LogPages::let_go));
         }
     }
 
@@ -70,10 +86,10 @@ impl Desk {
     /// delete one that is open.
     pub(super) fn close(self) -> Receipt {
         let (told, closed) = Settles::pending();
-        let mut reads = self.reads();
+        let mut reads = self.room().reads();
         reads.closed = true;
         reads.asked.clear();
-        self.begin(
+        self.room().begin(
             reads,
             Box::new(move |pages| {
                 pages.let_go();
@@ -83,21 +99,35 @@ impl Desk {
         closed
     }
 
-    fn begin(&self, mut reads: MutexGuard<Reads>, read: Read) {
+    fn room(&self) -> &Arc<Room> {
+        &self.0 .0
+    }
+}
+
+impl Drop for Askers {
+    fn drop(&mut self) {
+        self.0.reads().closed = true;
+        self.0.asked.notify_one();
+    }
+}
+
+impl Room {
+    fn begin(self: &Arc<Self>, mut reads: MutexGuard<Reads>, read: Read) {
         reads.asked.push_back(read);
-        // Whoever has them reads on until nothing is asked.
-        if let Some(pages) = reads.pages.take() {
-            let desk = self.clone();
-            drop(reads);
-            std::thread::spawn(move || desk.read(pages));
+        match reads.pages.take() {
+            Some(pages) => {
+                let room = self.clone();
+                drop(reads);
+                std::thread::spawn(move || room.read(pages));
+            }
+            None => self.asked.notify_one(),
         }
     }
 
-    fn read(self, mut pages: LogPages) {
+    fn read(&self, mut pages: LogPages) {
         ferrite_core::spawn::serve_the_operator();
         loop {
-            let next = self.reads().asked.pop_front();
-            let Some(read) = next else {
+            let Some(read) = self.next(pages.lingers()) else {
                 pages.rest();
                 let mut reads = self.reads();
                 if reads.asked.is_empty() {
@@ -114,8 +144,16 @@ impl Desk {
         }
     }
 
+    /// The next read, waited for no longer than `linger`, nor once no more is
+    /// asked for.
+    fn next(&self, linger: Duration) -> Option<Read> {
+        let more_may_come = |reads: &mut Reads| reads.asked.is_empty() && !reads.closed;
+        let waited = self.asked.wait_timeout_while(self.reads(), linger, more_may_come);
+        waited.unwrap_or_else(PoisonError::into_inner).0.asked.pop_front()
+    }
+
     fn reads(&self) -> MutexGuard<'_, Reads> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.reads.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -149,5 +187,79 @@ mod tests {
         assert_eq!(read(), page, "it was used just now");
         desk.let_go_unused(Duration::ZERO);
         assert!(read() > page, "it is read again");
+    }
+
+    /// A Thread that says something and is read back, again and again, with
+    /// logs that stay open unused for longer than a test lasts.
+    fn read_back(name: &str) -> (Store, PathBuf, ThreadWriter, Desk, impl FnMut(&mut ThreadWriter, &Desk)) {
+        let dir = std::env::temp_dir().join(name);
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Store::open(&dir).unwrap().lingering(Duration::from_secs(3600));
+        let binding = WorkspaceBinding::Main { checkout: dir.clone() };
+        let (id, writer) = store.create(Provider::Claude, None, binding).unwrap();
+        let desk = Desk::new(store.log_pages(id, &writer));
+        let written = store.clone();
+        let turn = move |writer: &mut ThreadWriter, desk: &Desk| {
+            writer.record_prompt("again");
+            writer.write_now().unwrap();
+            written.settle_all();
+            desk.ask(|pages| pages.opening(None).map(drop)).recv().unwrap().unwrap();
+        };
+        let folder = dir.join(id.to_string());
+        (store, folder, writer, desk, turn)
+    }
+
+    #[test]
+    fn writes_and_reads_in_a_row_open_the_log_once_each() {
+        let (_store, _, mut writer, desk, mut turn) = read_back("ferrite-engine-desk-row");
+        let before = crate::store::logs_opened();
+        for _ in 0..20 {
+            turn(&mut writer, &desk);
+        }
+        // To write, to sync and to read.
+        assert_eq!(crate::store::logs_opened() - before, 3);
+    }
+
+    /// Windows moves no folder a file is open in.
+    #[test]
+    fn a_folder_can_be_moved_once_nobody_uses_its_log() {
+        let (_store, folder, mut writer, desk, mut turn) = read_back("ferrite-engine-desk-moved");
+        turn(&mut writer, &desk);
+        assert!(!ferrite_core::disk::slow::open_files(&folder).unwrap().is_empty());
+        let other = desk.clone();
+        drop(desk);
+        turn(&mut writer, &other);
+        drop(other);
+        writer.close();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !ferrite_core::disk::slow::open_files(&folder).unwrap().is_empty() {
+            assert!(Instant::now() < deadline, "its log is still open");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::fs::rename(&folder, folder.with_extension("moved")).unwrap();
+    }
+
+    /// A share or a drive that went away and came back leaves the open file
+    /// bad for good.
+    #[test]
+    fn a_file_that_went_bad_is_opened_again_for_the_next_read() {
+        let (_store, _, mut writer, desk, mut turn) = read_back("ferrite-engine-desk-bad");
+        turn(&mut writer, &desk);
+        let read = || desk.ask(|pages| pages.opening(None).is_ok()).recv().unwrap();
+        desk.ask(LogPages::lose_file).recv().unwrap();
+        assert!(!read());
+        assert!(read(), "it is opened again");
+    }
+
+    /// Whoever deletes a Thread waits for its log to be closed, and that does
+    /// not wait for more to be asked.
+    #[test]
+    fn a_desk_that_is_closed_has_its_log_closed() {
+        let (_store, folder, mut writer, desk, mut turn) = read_back("ferrite-engine-desk-closed");
+        turn(&mut writer, &desk);
+        let open = || ferrite_core::disk::slow::open_files(&folder).unwrap().len();
+        assert_eq!(open(), 3);
+        desk.close().wait().unwrap();
+        assert_eq!(open(), 2, "its writer still has it");
     }
 }
