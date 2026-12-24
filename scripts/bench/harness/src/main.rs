@@ -109,6 +109,11 @@ const METRICS: &[Metric] = &[
                 what: "the same, 4 KB",
                 run: || scenarios::stream(Transcript::Tail(4_000), 0),
             },
+            Case {
+                name: "plain2k",
+                what: "into one paragraph of 2 KB with inline code and no file chip",
+                run: || scenarios::stream(Transcript::Plain(2_000), 0),
+            },
         ],
     },
     Metric {

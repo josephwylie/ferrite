@@ -7,7 +7,10 @@
 //! Markdown flow reserves the size the renderer returns and wraps the chip
 //! atomically, so the name is measured in the face and size it is drawn in.
 use gpui::prelude::*;
-use gpui::{div, px, rgb, AnyElement, App, Div, Pixels, SharedString, Size, Window};
+use gpui::{
+    canvas, div, px, rgb, AnyElement, App, Div, Pixels, ShapedLine, SharedString, Size,
+    TextAlign, TextRun, Window,
+};
 
 use ferrite_ui::{icons, theme};
 
@@ -40,6 +43,17 @@ impl Metrics {
             height: px(theme::tx_scaled(theme::CTL_XS, size)),
         }
     }
+
+    /// What a chip holds besides its words: its pads, the icon and its gap.
+    fn around(&self) -> Pixels {
+        self.pad * 2. + px(self.icon) + self.gap
+    }
+}
+
+/// A chip's name and, right after it, its location.
+struct Words {
+    name: ShapedLine,
+    location: ShapedLine,
 }
 
 impl Chip<'_> {
@@ -54,42 +68,61 @@ impl Chip<'_> {
         Metrics::at(size).height
     }
 
-    /// The chip's width: its pads, the icon, its gap, the name and the
-    /// location each shaped whole and rounded up with 1px to spare, so a
-    /// name that fits is never ellipsized. Clamped to
-    /// `INLINE_FILE_MIN_W`…`INLINE_FILE_MAX_W`.
-    pub(crate) fn width(&self, size: Pixels, window: &mut Window) -> Pixels {
-        let metrics = Metrics::at(size);
+    /// The words in `room`: where they are wider, the name is cut with an
+    /// ellipsis and the location kept whole.
+    fn words(&self, text_size: Pixels, room: Pixels, window: &Window) -> Words {
         let mut face = window.text_style();
         face.font_family = theme::FONT_CODE.into();
         face.font_weight = theme::W_BODY;
         face.font_style = gpui::FontStyle::Normal;
-        let shaped = |text: &str| {
-            if text.is_empty() {
-                return px(0.);
-            }
-            window
-                .text_system()
-                .shape_line(
-                    SharedString::from(text.to_owned()),
-                    metrics.text,
-                    &[face.to_run(text.len())],
-                    None,
-                )
-                .width()
-                .ceil()
+        let run = |text: &str, ink: u32| TextRun {
+            color: rgb(ink).into(),
+            ..face.to_run(text.len())
         };
-        let text = shaped(self.name) + shaped(self.location) + px(1.);
-        (metrics.pad * 2. + px(metrics.icon) + metrics.gap + text)
+        let shape = |text: SharedString, runs: &[TextRun]| {
+            window.text_system().shape_line(text, text_size, runs, None)
+        };
+        let location = if self.location.is_empty() {
+            ShapedLine::default()
+        } else {
+            shape(self.location.to_owned().into(), &[run(self.location, theme::TEXT_2)])
+        };
+        let whole = SharedString::from(self.name.to_owned());
+        let runs = [run(&whole, self.ink)];
+        let mut name = shape(whole.clone(), &runs);
+        let room = room - location.width();
+        if name.width() > room {
+            let (cut, runs) = window
+                .text_system()
+                .line_wrapper(face.font(), text_size)
+                .truncate_line_end_shaped(whole, &name, room, "…", &runs);
+            name = shape(cut, &runs);
+        }
+        Words { name, location }
+    }
+
+    /// The chip's width: its words, the name and the location each rounded up
+    /// with 1px to spare, and what is around them. At least
+    /// `INLINE_FILE_MIN_W`; a name that would take it past
+    /// `INLINE_FILE_MAX_W` is cut, and the chip is as wide as what is left.
+    pub(crate) fn width(&self, size: Pixels, window: &mut Window) -> Pixels {
+        let metrics = Metrics::at(size);
+        let max = px(theme::INLINE_FILE_MAX_W);
+        let words = self.words(metrics.text, max - metrics.around(), window);
+        let text = words.name.width().ceil() + words.location.width().ceil() + px(1.);
+        (metrics.around() + text)
             .ceil()
-            .clamp(px(theme::INLINE_FILE_MIN_W), px(theme::INLINE_FILE_MAX_W))
+            .clamp(px(theme::INLINE_FILE_MIN_W), max)
     }
 
     /// The chip drawn `width` wide at the top of a line `line` tall, or as
-    /// wide as its owner where that is less, its name ellipsized. It is not
-    /// interactive: its owner wraps it in the press.
+    /// wide as its owner where that is less, its words cut to it (`words`).
+    /// It is not interactive: its owner wraps it in the press.
     pub(crate) fn face(&self, size: Pixels, width: Pixels, line: Pixels) -> Div {
         let metrics = Metrics::at(size);
+        let (icon, ink) = (self.icon, self.ink);
+        let name = SharedString::from(self.name.to_owned());
+        let location = SharedString::from(self.location.to_owned());
         div().w(width).max_w_full().h(line).child(
             div()
                 .flex()
@@ -105,33 +138,37 @@ impl Chip<'_> {
                 .bg(theme::GLASS)
                 .border_1()
                 .border_color(theme::LINE_2)
-                .font_family(theme::FONT_CODE)
-                .font_weight(theme::W_BODY)
-                .text_size(metrics.text)
-                .line_height(metrics.text)
-                .text_color(rgb(self.ink))
-                .whitespace_nowrap()
-                .not_italic()
                 .hover(|style| style.bg(theme::GLASS_HOVER))
                 .child(icons::icon(self.icon, metrics.icon, self.ink))
                 .child(
-                    div()
-                        .flex()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .child(SharedString::from(self.name.to_owned())),
-                        )
-                        .when(!self.location.is_empty(), |name| {
-                            name.child(
-                                div()
-                                    .flex_none()
-                                    .text_color(rgb(theme::TEXT_2))
-                                    .child(SharedString::from(self.location.to_owned())),
-                            )
-                        }),
+                    canvas(
+                        move |bounds, window, _| {
+                            let chip = Chip {
+                                icon,
+                                ink,
+                                name: &name,
+                                location: &location,
+                            };
+                            chip.words(metrics.text, bounds.size.width, window)
+                        },
+                        move |bounds, words, window, cx| {
+                            let mut at = bounds.origin;
+                            for line in [words.name, words.location] {
+                                let _ = line.paint(
+                                    at,
+                                    bounds.size.height,
+                                    TextAlign::Left,
+                                    None,
+                                    window,
+                                    cx,
+                                );
+                                at.x += line.width();
+                            }
+                        },
+                    )
+                    .flex_1()
+                    .min_w_0()
+                    .h(metrics.text),
                 ),
         )
     }

@@ -498,8 +498,11 @@ fn paint_line(
                     first_glyph_x = glyph_origin.x;
                 }
 
-                if wraps.peek() == Some(&&WrapBoundary { run_ix, glyph_ix }) {
-                    wraps.next();
+                if let Some(wrap) = wraps.next_if(|wrap| (wrap.run_ix, wrap.glyph_ix) == (run_ix, glyph_ix)) {
+                    // Ferrite's patch: a line starts where the boundary cuts, which
+                    // may be room before its first glyph (`RunPadding`).
+                    let room = glyph.position.x - wrap.x;
+                    glyph_origin.x -= room;
                     if let Some((underline_origin, underline_style)) = current_underline.as_mut() {
                         if glyph_origin.x == underline_origin.x {
                             underline_origin.x -= max_glyph_size.width.half();
@@ -538,11 +541,11 @@ fn paint_line(
                     glyph_origin.x = aligned_origin_x(
                         origin,
                         align_width.unwrap_or(layout.width),
-                        glyph.position.x,
+                        wrap.x,
                         &align,
                         layout,
                         wraps.peek(),
-                    );
+                    ) + room;
                     glyph_origin.y += line_height;
                     span_start = Some(glyph.position.x);
                 }
@@ -700,9 +703,7 @@ fn paint_line(
 
         let mut last_line_end_x = first_glyph_x + layout.width;
         if let Some(boundary) = wrap_boundaries.last() {
-            let run = &layout.runs[boundary.run_ix];
-            let glyph = &run.glyphs[boundary.glyph_ix];
-            last_line_end_x -= glyph.position.x;
+            last_line_end_x -= boundary.x;
         }
 
         if let Some((mut underline_start, underline_style)) = current_underline.take() {
@@ -779,8 +780,11 @@ fn paint_line_background(
             for (glyph_ix, glyph) in run.glyphs.iter().enumerate() {
                 glyph_origin.x += glyph.position.x - prev_glyph_position.x;
 
-                if wraps.peek() == Some(&&WrapBoundary { run_ix, glyph_ix }) {
-                    wraps.next();
+                if let Some(wrap) = wraps.next_if(|wrap| (wrap.run_ix, wrap.glyph_ix) == (run_ix, glyph_ix)) {
+                    // Ferrite's patch: a line starts where the boundary cuts, which
+                    // may be room before its first glyph (`RunPadding`).
+                    let room = glyph.position.x - wrap.x;
+                    glyph_origin.x -= room;
                     if let Some((background_origin, background_color)) = current_background.as_mut()
                     {
                         if glyph_origin.x == background_origin.x {
@@ -804,11 +808,11 @@ fn paint_line_background(
                     glyph_origin.x = aligned_origin_x(
                         origin,
                         align_width.unwrap_or(layout.width),
-                        glyph.position.x,
+                        wrap.x,
                         &align,
                         layout,
                         wraps.peek(),
-                    );
+                    ) + room;
                     glyph_origin.y += line_height;
                     span_start = Some(glyph.position.x);
                 }
@@ -879,9 +883,7 @@ fn paint_line_background(
 
         let mut last_line_end_x = origin.x + layout.width;
         if let Some(boundary) = wrap_boundaries.last() {
-            let run = &layout.runs[boundary.run_ix];
-            let glyph = &run.glyphs[boundary.glyph_ix];
-            last_line_end_x -= glyph.position.x;
+            last_line_end_x -= boundary.x;
         }
 
         if let Some((mut background_origin, background_color)) = current_background.take() {
@@ -904,18 +906,14 @@ fn paint_line_background(
 fn aligned_origin_x(
     origin: Point<Pixels>,
     align_width: Pixels,
-    last_glyph_x: Pixels,
+    line_start_x: Pixels,
     align: &TextAlign,
     layout: &LineLayout,
     wrap_boundary: Option<&&WrapBoundary>,
 ) -> Pixels {
-    let end_of_line = if let Some(WrapBoundary { run_ix, glyph_ix }) = wrap_boundary {
-        layout.runs[*run_ix].glyphs[*glyph_ix].position.x
-    } else {
-        layout.width
-    };
+    let end_of_line = wrap_boundary.map_or(layout.width, |boundary| boundary.x);
 
-    let mut line_width = end_of_line - last_glyph_x;
+    let mut line_width = end_of_line - line_start_x;
     // Ferrite's patch: a wrapped line's trailing space may not fit; it hangs
     // past the end, where it would push the first letter out of the start.
     if wrap_boundary.is_some() {
@@ -941,6 +939,7 @@ mod tests {
         let wrap = WrapBoundary {
             run_ix: 0,
             glyph_ix: 3,
+            x: px(30.),
         };
         let origin = point(px(100.), px(0.));
         for align in [TextAlign::Left, TextAlign::Center, TextAlign::Right] {

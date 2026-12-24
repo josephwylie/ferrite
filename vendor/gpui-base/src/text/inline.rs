@@ -333,21 +333,16 @@ pub(super) fn selection_for_document_range(
 }
 
 /// Ferrite: the wash under an inline code run, one quad per wrapped line of
-/// it (`lines`, `code_line_bounds`). A line's box starts at its first glyph
-/// and ends where the next glyph starts — past the run's right room on its
-/// last line (`apply_padding_to_layout` moves the run's glyphs `pad` right
-/// and what follows `2 × pad`). So the wash reaches `pad` before the run's
-/// first glyph, on the line it starts on only (a continuation line has no
-/// room before it), and covers both rooms evenly, `overhang` past them.
+/// it (`lines`, `code_line_bounds`). A line's box starts at its first glyph,
+/// `pad` past its left room, and ends past its right room (`RunPadding`), so
+/// the wash covers both rooms evenly, `overhang` past them.
 fn wash_bounds(lines: &[Bounds<Pixels>], wash: InlineCodeWash) -> Vec<Bounds<Pixels>> {
     lines
         .iter()
-        .enumerate()
-        .map(|(index, line)| {
-            let room = if index == 0 { wash.pad } else { px(0.) };
+        .map(|line| {
             Bounds::from_corners(
                 point(
-                    line.left() - room - wash.overhang,
+                    line.left() - wash.pad - wash.overhang,
                     line.top() + wash.inset_y,
                 ),
                 point(line.right() + wash.overhang, line.bottom() - wash.inset_y),
@@ -367,35 +362,33 @@ fn code_line_bounds(
         text,
         range,
         line_height,
-        text_layout.bounds().left(),
+        |index| text_layout.glyph_position(index),
         |index| text_layout.position_for_index(index),
     )
 }
 
-/// `code_line_bounds` over a layout given as its `left` edge and its index
-/// → `position`.
+/// `code_line_bounds` over a layout given as where the glyph at an index
+/// starts and where the text before an index ends. At a soft wrap the two
+/// are on different lines.
 fn line_bounds(
     text: &str,
     range: Range<usize>,
     line_height: Pixels,
-    left: Pixels,
-    position: impl Fn(usize) -> Option<Point<Pixels>>,
+    glyph: impl Fn(usize) -> Option<Point<Pixels>>,
+    end: impl Fn(usize) -> Option<Point<Pixels>>,
 ) -> Vec<Bounds<Pixels>> {
     let mut lines: Vec<Bounds<Pixels>> = Vec::new();
     let range = char_range(text, range);
     let mut offset = range.start;
     for c in text[range].chars() {
         let next = offset + c.len_utf8();
-        if let Some(mut pos) = position(offset) {
-            let next_pos = position(next);
-            // At a soft wrap the index resolves to the end of the earlier
-            // line, but the glyph is drawn at the start of the next one.
-            if let Some(next_pos) = next_pos.filter(|next_pos| next_pos.y > pos.y) {
-                pos = point(left, next_pos.y);
-            }
-            let right = next_pos
-                .filter(|next_pos| next_pos.y == pos.y)
-                .map(|next_pos| next_pos.x)
+        // A line break is drawn on neither line.
+        if c != '\n'
+            && let Some(pos) = glyph(offset)
+        {
+            let right = end(next)
+                .filter(|end| end.y == pos.y)
+                .map(|end| end.x)
                 .unwrap_or(pos.x + line_height.half());
             let glyph = Bounds::from_corners(pos, point(right, pos.y + line_height));
             match lines.last_mut() {
@@ -456,14 +449,13 @@ fn row_bounds(
 /// Ferrite: the per-line spans an underline over `range` draws, as `(line
 /// top, left, right)`, each ending at the right edge of its line's last
 /// non-whitespace glyph — a wrapped link's underline never runs on under
-/// the space it wrapped at. `position` is the layout's index → position
-/// (at a soft wrap an index resolves to the end of the earlier line while
-/// its glyph is drawn at `left` on the next).
+/// the space it wrapped at. `glyph` and `end` are the layout's, as in
+/// `line_bounds`.
 fn underline_spans(
     text: &str,
     range: Range<usize>,
-    left: Pixels,
-    position: impl Fn(usize) -> Option<Point<Pixels>>,
+    glyph: impl Fn(usize) -> Option<Point<Pixels>>,
+    end: impl Fn(usize) -> Option<Point<Pixels>>,
 ) -> Vec<(Pixels, Pixels, Pixels)> {
     let mut spans: Vec<(Pixels, Pixels, Pixels)> = Vec::new();
     // The line being walked: its top, its first glyph's left, and the right
@@ -473,14 +465,8 @@ fn underline_spans(
     let mut offset = range.start;
     for c in text[range].chars() {
         let next = offset + c.len_utf8();
-        if let Some(mut pos) = position(offset) {
-            let next_pos = position(next);
-            if let Some(next_pos) = next_pos.filter(|next_pos| next_pos.y > pos.y) {
-                pos = point(left, next_pos.y);
-            }
-            let right = next_pos
-                .filter(|next_pos| next_pos.y == pos.y)
-                .map(|next_pos| next_pos.x);
+        if let Some(pos) = glyph(offset) {
+            let right = end(next).filter(|end| end.y == pos.y).map(|end| end.x);
             if line.is_some_and(|(top, _, _)| top != pos.y) {
                 if let Some((top, start, Some(stop))) = line.take() {
                     spans.push((top, start, stop));
@@ -616,12 +602,14 @@ impl Inline {
             .unwrap_or_else(|| crate::Theme::global(cx).tokens.colors.primary);
         let text_layout = self.styled_text.layout();
         let line_height = text_layout.line_height();
-        let left = bounds.left();
         let mut stops = Vec::new();
         for (ix, ((range, link), handle)) in runs.iter().zip(handles).enumerate() {
-            let Some((top, start, stop)) = underline_spans(&self.text, range.clone(), left, |at| {
-                text_layout.position_for_index(at)
-            })
+            let Some((top, start, stop)) = underline_spans(
+                &self.text,
+                range.clone(),
+                |at| text_layout.glyph_position(at),
+                |at| text_layout.position_for_index(at),
+            )
             .into_iter()
             .next() else {
                 continue;
@@ -898,7 +886,6 @@ impl Inline {
         let overlaps =
             |a: &Range<usize>, b: &Range<usize>| a.start < b.end && b.start < a.end;
         let line_height = text_layout.line_height();
-        let left = text_layout.bounds().left();
         for (range, style) in &self.underlines {
             if hover_only
                 && self.links.iter().any(|(link, _)| overlaps(link, range))
@@ -911,9 +898,12 @@ impl Inline {
             };
             let metrics = &layout.unwrapped_layout;
             let baseline = (line_height - metrics.ascent - metrics.descent).half() + metrics.ascent;
-            for (top, start, stop) in underline_spans(&self.text, range.clone(), left, |index| {
-                text_layout.position_for_index(index)
-            }) {
+            for (top, start, stop) in underline_spans(
+                &self.text,
+                range.clone(),
+                |index| text_layout.glyph_position(index),
+                |index| text_layout.position_for_index(index),
+            ) {
                 window.paint_underline(
                     point(start, top + baseline + metrics.descent * 0.618),
                     stop - start,
@@ -1622,8 +1612,8 @@ mod tests {
         let last_glyph_end = x(5) + advance;
         assert_eq!(first_glyph - bounds.left(), pad, "the left room");
         assert_eq!(bounds.right() - last_glyph_end, pad, "the right room");
-        // Wrapped: a continuation line has no room before it.
-        let next = Bounds::from_corners(point(px(0.), px(20.)), point(px(30.), px(40.)));
+        // Wrapped: a continuation line has its room too.
+        let next = Bounds::from_corners(point(pad, px(20.)), point(px(30.), px(40.)));
         assert_eq!(super::wash_bounds(&[line, next], wash)[1].left(), px(0.));
     }
 
@@ -1643,7 +1633,8 @@ mod tests {
                 _ => point(px(10.), px(20.)),
             })
         };
-        let spans = underline_spans(text, 0..text.len(), px(0.), at);
+        let glyph = |index| if index == 3 { Some(point(px(0.), px(20.))) } else { at(index) };
+        let spans = underline_spans(text, 0..text.len(), glyph, at);
         assert_eq!(
             spans,
             vec![(px(0.), px(0.), px(10.)), (px(20.), px(0.), px(10.))],
@@ -1720,7 +1711,7 @@ mod tests {
             };
             Some(point(px(x), px(0.)))
         };
-        let boxes = |range| super::line_bounds(text, range, px(20.), px(0.), at);
+        let boxes = |range| super::line_bounds(text, range, px(20.), at, at);
         let line = |left: f32, right: f32| {
             Bounds::from_corners(point(px(left), px(0.)), point(px(right), px(20.)))
         };

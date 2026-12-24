@@ -2230,7 +2230,8 @@ let count = 2;
     /// wide as the prose's, as Geist Mono is wider than the UI face, and
     /// the UI face's `1` half as wide as its other digits without `tnum`, and
     /// its strong weight a tenth wider than its body's. `AV` is shaped half a
-    /// character wider than an `A` and a `V`, as kerning may leave a pair. It
+    /// character wider than an `A` and a `V`, as kerning may leave a pair. A
+    /// letter's raster is as wide as its advance, and a space has none. It
     /// keeps every text it is asked to shape.
     #[derive(Default)]
     pub(crate) struct WideCode {
@@ -2241,6 +2242,7 @@ let count = 2;
         const CODE: gpui::FontId = gpui::FontId(2);
         const TABULAR: gpui::FontId = gpui::FontId(3);
         const STRONG: gpui::FontId = gpui::FontId(4);
+        const SPACE: gpui::GlyphId = gpui::GlyphId(0);
 
         fn scale(font_id: gpui::FontId) -> f32 {
             match font_id {
@@ -2299,7 +2301,15 @@ let count = 2;
             &self,
             params: &gpui::RenderGlyphParams,
         ) -> gpui::Result<gpui::Bounds<gpui::DevicePixels>> {
-            gpui::NoopTextSystem.glyph_raster_bounds(params)
+            if params.glyph_id == Self::SPACE {
+                return Ok(Default::default());
+            }
+            let em = f32::from(params.font_size) * params.scale_factor;
+            let side = |length: f32| gpui::DevicePixels(length.round() as i32);
+            Ok(gpui::Bounds::new(
+                gpui::point(side(0.), side(-em * 0.5)),
+                gpui::size(side(em * 0.6 * Self::scale(params.font_id)), side(em * 0.5)),
+            ))
         }
         fn rasterize_glyph(
             &self,
@@ -2330,7 +2340,11 @@ let count = 2;
                                 x += em * 0.5;
                             }
                             let glyph = gpui::ShapedGlyph {
-                                id: gpui::GlyphId(ch.len_utf16() as u32),
+                                id: if ch == ' ' {
+                                    Self::SPACE
+                                } else {
+                                    gpui::GlyphId(ch.len_utf16() as u32)
+                                },
                                 position: gpui::point(x, px(0.)),
                                 index: start + ix,
                                 is_emoji: false,
@@ -2433,6 +2447,7 @@ let count = 2;
                     .text_size(px(theme::T_MD))
                     .child(
                         Markdown::new("marked-column", self.source.clone(), self.cache.clone())
+                            .pretty()
                             .find(Some(gpui::base::text::TextFind {
                                 needle: "every word".into(),
                                 case_sensitive: true,
@@ -2522,6 +2537,158 @@ let count = 2;
             }
         }
         assert!(out.is_empty(), "{} widths:\n{}", out.len(), out.join("\n"));
+    }
+
+    /// `source` in a column of each of `widths`, and what is painted there:
+    /// the boxes behind its chips and its letters with their ink, the
+    /// column's left edge at 0.
+    fn painted_chips(
+        source: &str,
+        widths: impl IntoIterator<Item = f32>,
+        mut check: impl FnMut(f32, &[gpui::Bounds<f32>], &[(gpui::Bounds<f32>, gpui::Hsla)]),
+    ) {
+        let mut cx = gpui::HeadlessAppContext::new(std::sync::Arc::new(WideCode::default()));
+        cx.update(|cx| {
+            crate::pane::init_components(cx);
+            ferrite_ui::register_fonts(cx);
+        });
+        let mut view = None;
+        let window = cx
+            .open_window(gpui::size(px(900.), px(900.)), |_, cx| {
+                let preview = crate::preview::Preview::new(cx);
+                let column = cx.new(|_| MarkedColumn {
+                    cache: TextCache::default(),
+                    source: source.to_owned().into(),
+                    preview,
+                    width: px(0.),
+                });
+                view = Some(column.clone());
+                column
+            })
+            .unwrap();
+        let view = view.unwrap();
+        for width in widths {
+            cx.update(|cx| {
+                view.update(cx, |view, cx| {
+                    view.width = px(width);
+                    cx.notify();
+                })
+            });
+            cx.run_until_parked();
+            let (boxes, letters) = cx
+                .update_window(window.into(), |_, window, cx| {
+                    let _ = window.draw(cx);
+                    let scale = window.scale_factor();
+                    let in_column = |bounds: gpui::Bounds<gpui::ScaledPixels>| {
+                        let mut bounds = bounds.map(|at| at.0 / scale);
+                        bounds.origin.x -= 100.;
+                        bounds
+                    };
+                    let boxes = window
+                        .painted_quads()
+                        .iter()
+                        .filter(|quad| quad.background == theme::GLASS.hsla().into())
+                        .map(|quad| in_column(quad.bounds))
+                        .collect::<Vec<_>>();
+                    let letters = window
+                        .painted_glyphs()
+                        .into_iter()
+                        .map(|(bounds, ink)| (in_column(bounds), ink))
+                        .collect::<Vec<_>>();
+                    (boxes, letters)
+                })
+                .unwrap();
+            check(width, &boxes, &letters);
+        }
+    }
+
+    /// Two edges painted a device pixel apart or less are one.
+    fn meet(one: f32, other: f32) -> bool {
+        (one - other).abs() <= 1.
+    }
+
+    /// A file chip's `:line` follows its name with no gap, wherever the name
+    /// is cut, and the chip ends its room past the last letter.
+    #[test]
+    fn a_line_number_follows_a_cut_name() {
+        let mut out = Vec::new();
+        for name in [
+            "a.rs",
+            "crates/a.rs",
+            "crates/core/src/ab.rs",
+            "crates/core/src/abc.rs",
+            "crates/core/src/abcd.rs",
+            "crates/core/src/abcdefghijk.rs",
+            "crates/core/src/ab/cd/ef/gh.rs",
+        ] {
+            let source = format!("[{name}:253]({name}:253)");
+            let mut drawn = false;
+            painted_chips(&source, [600., 230., 225., 220., 215.], |width, boxes, letters| {
+                let [chip] = boxes else { panic!("one chip: {boxes:?}") };
+                let number: gpui::Hsla = rgb(theme::TEXT_2).into();
+                let (number, name): (Vec<_>, Vec<_>) =
+                    letters.iter().partition(|(_, ink)| *ink == number);
+                assert_eq!(number.len(), 4, "`:253` is whole");
+                let left = number.iter().map(|(at, _)| at.left()).fold(f32::MAX, f32::min);
+                let right = number.iter().map(|(at, _)| at.right()).fold(0., f32::max);
+                let name = name.iter().map(|(at, _)| at.right()).fold(0., f32::max);
+                if !meet(name, left) {
+                    out.push(format!("{source} at {width}: {} between", left - name));
+                }
+                let room = chip.right() - right;
+                // The chip's width is rounded up to whole pixels.
+                if width == 600. && !(theme::S3 - 1. ..=theme::S3 + 4.).contains(&room) {
+                    out.push(format!("{source} at {width}: {room} after"));
+                }
+                drawn = true;
+            });
+            assert!(drawn);
+        }
+        assert!(out.is_empty(), "{}:\n{}", out.len(), out.join("\n"));
+    }
+
+    /// A code chip has its room either side of its letters on every line it
+    /// is on, whatever the width its paragraph wrapped at. A space the code
+    /// broke at is on the chip too.
+    #[test]
+    fn a_code_chip_has_its_room_on_every_line() {
+        let code = 0.6 * 1.5 * theme::T_MD;
+        let mut out = Vec::new();
+        for source in [
+            "Run `cargo nextest run -p pane` and then `cargo check --workspace --all-targets` once; so `rendered_window` hands `Vec<Block>` over once and `sync_members` reads only what moved.",
+            "`git push --force-with-lease origin HEAD` starts it, then `crates/pane/src/a_name_with_no_place_to_break_in_it/file` ends it",
+        ] {
+            painted_chips(source, (200..640).step_by(7).map(|width| width as f32), |width, boxes, letters| {
+                let mut fail = |what: String| out.push(format!("{source:.12} at {width}: {what}"));
+                let mut held = 0;
+                for chip in boxes {
+                    let inside = letters
+                        .iter()
+                        .map(|(at, _)| at)
+                        .filter(|at| chip.contains(&at.center()))
+                        .collect::<Vec<_>>();
+                    held += inside.len();
+                    if inside.iter().any(|at| !meet(at.size.width, code)) {
+                        fail(format!("prose on {chip:?}"));
+                    }
+                    let left = inside.iter().map(|at| at.left()).fold(f32::MAX, f32::min);
+                    let right = inside.iter().map(|at| at.right()).fold(0., f32::max);
+                    for (side, room) in [("before", left - chip.left()), ("after", chip.right() - right)] {
+                        if !meet(room, theme::S3) && !meet(room, theme::S3 + code) {
+                            fail(format!("{room} {side} the letters"));
+                        }
+                    }
+                    if chip.left() < -1. || chip.right() > width + 1. {
+                        fail(format!("{}..{} drawn", chip.left(), chip.right()));
+                    }
+                }
+                let all = letters.iter().filter(|(at, _)| meet(at.size.width, code)).count();
+                if held != all {
+                    fail(format!("{held} of {all} code letters on a chip"));
+                }
+            });
+        }
+        assert!(out.is_empty(), "{}:\n{}", out.len(), out.join("\n"));
     }
 
     /// A word streamed into a paragraph with a file chip shapes the line it
