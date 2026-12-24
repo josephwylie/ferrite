@@ -88,7 +88,12 @@ fn serve_interposed(
 #[ignore = "writes a fixture"]
 fn write_a_hand_off() {
     let out = std::env::var("FERRITE_HANDOFF_FIXTURE").expect("where to write it");
-    let dir = scratch("write-handoff");
+    std::fs::write(out, serde_json::to_string_pretty(&hand_off("write-handoff")).unwrap() + "\n").unwrap();
+}
+
+/// That fixture, as this build writes it.
+fn hand_off(name: &str) -> serde_json::Value {
+    let dir = scratch(name);
     let text = Arc::<Mutex<String>>::default();
     let written = Arc::clone(&text);
     let (harness, relaunched) = serve_interposed(dir.clone(), move |file| {
@@ -140,9 +145,8 @@ fn write_a_hand_off() {
         .map(|(name, text)| (name, placeless(&text, &dir)))
         .collect();
     let text = placeless(&text.lock().unwrap(), &dir);
-    let fixture = serde_json::json!({ "handoff": text, "store": store });
-    std::fs::write(out, serde_json::to_string_pretty(&fixture).unwrap() + "\n").unwrap();
     drop(taken);
+    serde_json::json!({ "handoff": text, "store": store })
 }
 
 /// What the files under `dir` hold, by their names from there.
@@ -161,6 +165,8 @@ fn files(dir: &Path, within: &str) -> Vec<(String, String)> {
 
 /// Main at 4bf08d4aa, the last build before a prompt was a line in the log.
 const BEFORE_HELD_PROMPTS: &str = include_str!("fixtures/handoff-1.json");
+/// `perf/pump-prompts` at b461aa816, the last build that read each log whole.
+const BEFORE_PAGES: &str = include_str!("fixtures/handoff-2.json");
 
 /// `fixture`'s Store laid out in `dir`, and its hand-off beside it.
 fn lay_out(fixture: &str, dir: &Path) -> PathBuf {
@@ -173,7 +179,7 @@ fn lay_out(fixture: &str, dir: &Path) -> PathBuf {
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(file, placed(text)).unwrap();
     }
-    let file = store.join("handoff-1.json");
+    let file = store.join("handoff.json");
     std::fs::write(&file, placed(&fixture["handoff"])).unwrap();
     file
 }
@@ -182,9 +188,19 @@ fn lay_out(fixture: &str, dir: &Path) -> PathBuf {
 /// not said it read and one for later. Both agents work on, and each reads
 /// each prompt once.
 #[test]
-fn an_update_from_the_build_before_keeps_the_agents_and_their_prompts() {
-    let dir = scratch("older-build");
-    let file = lay_out(BEFORE_HELD_PROMPTS, &dir);
+fn an_update_from_the_build_before_held_prompts_keeps_the_agents_and_their_prompts() {
+    keeps_the_agents_and_their_prompts(BEFORE_HELD_PROMPTS, scratch("older-build"));
+}
+
+/// The same from the build that had held prompts in the log and no pages,
+/// whose hand-off leaves it to the log to say which it holds.
+#[test]
+fn an_update_from_the_build_before_pages_keeps_the_agents_and_their_prompts() {
+    keeps_the_agents_and_their_prompts(BEFORE_PAGES, scratch("older-build-prompts"));
+}
+
+fn keeps_the_agents_and_their_prompts(fixture: &str, dir: PathBuf) {
+    let file = lay_out(fixture, &dir);
     let (spawn, sessions) = Spawn::new(None);
     let [claude, codex] = [0, 1].map(|index| {
         let (provider, events) = doorbell::channel();
@@ -238,6 +254,36 @@ fn an_update_from_the_build_before_keeps_the_agents_and_their_prompts() {
     assert_eq!(harness.told.lock().unwrap().heard, ["CLAUDE WAITS"], "nothing went out twice");
     for (thread, said) in [(first, "CLAUDE STEERS"), (first, "CLAUDE WAITS"), (second, "CODEX STEERS"), (second, "CODEX QUEUED")] {
         assert_eq!(super::restart::logged(&dir, thread, said), 1, "{said} is history once");
+        let log = std::fs::read_to_string(dir.join("threads").join(thread.to_string()).join("log.jsonl")).unwrap();
+        let held = log.lines().filter(|line| line.contains("prompt_held") && line.contains(said)).count();
+        assert_eq!(held, 1, "{said} is held once");
+    }
+}
+
+/// A hand-off of this build says all that one of the build before it did, so
+/// that build reads it too, where an update is taken back.
+#[test]
+fn the_build_before_finds_all_it_said_in_a_hand_off_of_this_one() {
+    let handoff = |fixture: &serde_json::Value| serde_json::from_str(fixture["handoff"].as_str().unwrap()).unwrap();
+    lacks_nothing("", &handoff(&hand_off("lacks-nothing")), &handoff(&serde_json::from_str(BEFORE_PAGES).unwrap()));
+}
+
+/// Every key of `theirs` is in `ours`, but for the one that build defaults.
+fn lacks_nothing(path: &str, ours: &serde_json::Value, theirs: &serde_json::Value) {
+    use serde_json::Value;
+    match (ours, theirs) {
+        (Value::Object(ours), Value::Object(theirs)) => {
+            for (key, theirs) in theirs.iter().filter(|(key, _)| *key != "went_on") {
+                let ours = ours.get(key).unwrap_or_else(|| panic!("{path}.{key} is missing"));
+                lacks_nothing(&format!("{path}.{key}"), ours, theirs);
+            }
+        }
+        (Value::Array(ours), Value::Array(theirs)) => {
+            for (at, (ours, theirs)) in ours.iter().zip(theirs).enumerate() {
+                lacks_nothing(&format!("{path}[{at}]"), ours, theirs);
+            }
+        }
+        _ => {}
     }
 }
 
