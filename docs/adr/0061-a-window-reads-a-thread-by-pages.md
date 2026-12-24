@@ -76,8 +76,10 @@ open at any moment (`store/history/window.rs`).
   to a Thread that rested, for each open Thread at a Server's start, and for
   each held one at a hand-off. Those are read side by side, one per core, so
   the longest log sets how long the windows wait: about a second for 220 MB.
-- On Windows opening a file waits for a sync of it that runs, so an answer may
-  wait for one of its own Thread's. No other window does.
+- On Windows opening a file, reading it and closing it each wait for a sync of
+  it that runs, so an answer may wait for one of its own Thread's. No other
+  window does: the desk does all three with its lock let go, since the pump
+  takes that lock.
 - A Server's own Transcript may start within a turn. What it draws from that
   (a suggestion after a very long answer) has the end of the turn and the
   prompt the index names.
