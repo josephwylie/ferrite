@@ -22,13 +22,13 @@ SOURCES = ["crates/ferrite-engine/src", "crates/ferrite-server/src",
            "crates/ferrite-core/src/git_read.rs", "crates/ferrite-core/src/git_read/files.rs",
            "crates/ferrite-core/src/repository.rs", "crates/ferrite-core/src/changes.rs",
            "crates/ferrite-core/src/file_operations.rs", "crates/ferrite-core/src/spawn.rs"]
-TESTS = re.compile(r"(^|/)tests?(/|\.rs$)|_tests?\.rs$")
 # A bare call that waits for the disk, or for a process to start.
 ASKS = re.compile(r"\bfs::(?!File\b|Metadata\b|Permissions\b)\w+\(|\bFile::(open|create|create_new)\("
                   r"|\bOpenOptions::new\(|\.(try_exists|exists|is_dir|is_file)\(\)"
                   r"|\.(symlink_)?metadata\(\)|(?<!\bdisk::)\bcanonicalize\(|\.(spawn|output)\(\)")
 SAYS = re.compile(r"\bwaits\(\)|\basks\(\)")
 ONLY_TESTS = re.compile(r"#\[cfg\((test|any\(test\b[^\]]*)\)\]")
+TEST_MODULE = re.compile(ONLY_TESTS.pattern + r"\s*(?:pub(?:\([^)]*\))?\s+)?mod (\w+);")
 FN = re.compile(r"\bfn (\w+)")
 
 
@@ -69,13 +69,22 @@ def bare(file: str, source: str) -> Iterator[Bare]:
         yield Bare(file, text.count("\n", 0, call.start()) + 1, name, start)
 
 
+def test_modules(file: str, source: str) -> Iterator[str]:
+    """The modules `file` has for tests alone, each a path without `.rs`."""
+    path = Path(file)
+    home = path.parent if path.name in ("lib.rs", "main.rs", "mod.rs") else path.with_suffix("")
+    return ((home / mark[2]).as_posix() for mark in TEST_MODULE.finditer(code(source)))
+
+
 def files(root: Path) -> Iterator[tuple[str, str]]:
-    for source in SOURCES:
-        path = root / source
-        for file in sorted(path.rglob("*.rs")) if path.is_dir() else [path]:
-            name = file.relative_to(root).as_posix()
-            if not TESTS.search(name):
-                yield name, file.read_text(encoding="utf-8")
+    paths = [path for source in SOURCES for path in ([root / source] if source.endswith(".rs")
+                                                     else sorted((root / source).rglob("*.rs")))]
+    read = {path.relative_to(root).as_posix(): path.read_text(encoding="utf-8") for path in paths}
+    tests = {module for name, source in read.items() for module in test_modules(name, source)}
+    for name, source in read.items():
+        path = Path(name).with_suffix("")
+        if not any(module.as_posix() in tests for module in (path, *path.parents)):
+            yield name, source
 
 
 def main() -> int:

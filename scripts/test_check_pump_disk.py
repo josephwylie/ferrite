@@ -1,6 +1,6 @@
 import unittest
 
-from check_pump_disk import bare, main
+from check_pump_disk import bare, main, test_modules
 
 
 SOURCE = '''use std::fs;
@@ -46,6 +46,11 @@ class PumpDiskTests(unittest.TestCase):
     def test_what_a_caller_says_covers_the_functions_inside_it(self):
         source = "fn outer() {\n    waits();\n    fn inner() { fs::read(path); }\n}\n"
         self.assertEqual(list(bare("a.rs", source)), [])
+
+    def test_a_module_for_tests_alone_is_known_by_its_declaration(self):
+        source = "#[cfg(test)]\nmod lived;\n#[cfg(test)]\npub(crate) mod world;\nmod log;\n"
+        self.assertEqual(list(test_modules("src/history.rs", source)), ["src/history/lived", "src/history/world"])
+        self.assertEqual(list(test_modules("src/api/mod.rs", source)), ["src/api/lived", "src/api/world"])
 
     def test_no_function_is_excused(self):
         for file, name in [
