@@ -27,6 +27,9 @@ pub enum Transcript {
     /// One paragraph: a file chip, then this many bytes of prose and inline
     /// code already in the streamed answer.
     Tail(usize),
+    /// The same paragraph without the file chip, some of its code of several
+    /// words.
+    Plain(usize),
 }
 
 const LONG_ANSWER: usize = 40_000;
@@ -100,12 +103,16 @@ pub fn stream(transcript: Transcript, parked: usize) -> Sample {
                 text: "Looking at the reconcile path now.\n\n".into(),
             },
         )),
-        Transcript::Tail(bytes) => {
-            let mut text = format!("The change in `{}` moves one row.", fixture::checkout_files()[0]);
+        Transcript::Tail(bytes) | Transcript::Plain(bytes) => {
+            let (moved, handed) = match transcript {
+                Transcript::Tail(_) => (format!("`{}`", fixture::checkout_files()[0]), "Vec<Block>"),
+                _ => ("the pane".to_string(), "cargo check --workspace --all-targets"),
+            };
+            let mut text = format!("The change in {moved} moves one row.");
             let mut call = 0;
             while text.len() < bytes {
                 text.push_str(&format!(
-                    " Then `reconcile_{call}` hands `Vec<Block>` over once, and `sync_members` reads it only when the row moved."
+                    " Then `reconcile_{call}` hands `{handed}` over once, and `sync_members` reads it only when the row moved."
                 ));
                 call += 1;
             }
@@ -154,7 +161,7 @@ pub fn stream(transcript: Transcript, parked: usize) -> Sample {
         let word = format!("w{delta:04}");
         let sent = Instant::now();
         let text = match transcript {
-            Transcript::Tail(_) if delta % 4 == 0 => format!(" `{word}`"),
+            Transcript::Tail(_) | Transcript::Plain(_) if delta % 4 == 0 => format!(" `{word}`"),
             _ => format!(" {word}"),
         };
         Served::feed(&feeds, thread, fixture::main_content(STREAMED_ID, ExecutionEvent::TextDelta { text }));
@@ -220,6 +227,7 @@ pub fn stream(transcript: Transcript, parked: usize) -> Sample {
             Transcript::Easy => "2 Blocks",
             Transcript::LongAnswer => "one answer of over 40 KB",
             Transcript::Tail(_) => "one paragraph, its file chip first",
+            Transcript::Plain(_) => "one paragraph, no file chip",
         },
     );
     sample

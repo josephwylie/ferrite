@@ -2875,6 +2875,17 @@ impl Window {
         self.rendered_frame.scene.quads.clone()
     }
 
+    /// Ferrite's patch: where the last drawn frame painted each glyph and
+    /// icon that has a raster, and its ink, in scaled pixels like
+    /// [`Self::painted_quads`].
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn painted_glyphs(&self) -> Vec<(Bounds<ScaledPixels>, Hsla)> {
+        let scene = &self.rendered_frame.scene;
+        let sharp = scene.monochrome_sprites.iter().map(|sprite| (sprite.bounds, sprite.color));
+        let subpixel = scene.subpixel_sprites.iter().map(|sprite| (sprite.bounds, sprite.color));
+        sharp.chain(subpixel).collect()
+    }
+
     /// Set the content size of the window.
     pub fn resize(&mut self, size: Size<Pixels>) {
         self.platform_window.resize(size);
