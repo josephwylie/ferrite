@@ -1,7 +1,7 @@
 //! What acts on a row older than all its Pane draws, or than the page it
 //! holds: it is done all the same, or the Thread says why it cannot be.
 use super::background_work::{drawn, launch_command_in, open_background_tab};
-use super::search_threads::{assert_landed, far_back, go, log, look_for, over, settled, shown};
+use super::search_threads::{far_back, go, log, look_for, over, settled, shown};
 use super::*;
 use ferrite_core::activity::{Subject, DRAWN};
 use ferrite_core::delegate::{DelegateId, Started};
@@ -312,7 +312,7 @@ fn find_steps_through_the_whole_thread(cx: &mut TestAppContext) {
             let turn = turn.map(|at| [3, 150, 397][at - 1]);
             turn.is_some_and(|turn| {
                 let hit = format!("gate opens {turn}.");
-                drawn_far_back(&view, cx).contains(&hit) && painted(cx).contains(&hit)
+                drawn_far_back(&view, cx).contains(&hit) && in_view(&view, |shown| shown.find_state()?.painted, cx)
             })
         });
         steps.push(count(cx).as_bytes()[0] - b'0');
@@ -322,9 +322,16 @@ fn find_steps_through_the_whole_thread(cx: &mut TestAppContext) {
     }
 }
 
-/// The words of the answers on screen.
-fn painted(cx: &mut gpui::VisualTestContext) -> String {
-    cx.update(|window, _| window.debug_text("transcript-answer")).unwrap_or_default().concat()
+/// Whether `words` are marked where the reader sees them.
+fn in_view(
+    view: &Entity<CockpitView>,
+    words: impl FnOnce(&ferrite_pane::transcript::TranscriptView) -> Option<gpui::Bounds<gpui::Pixels>>,
+    cx: &mut gpui::VisualTestContext,
+) -> bool {
+    shown(view, cx).read_with(cx, |transcript, _| {
+        let area = transcript.scroll().bounds();
+        words(transcript).is_some_and(|words| words.top() >= area.top() && words.bottom() <= area.bottom())
+    })
 }
 
 /// A quote goes back to the message it was cited from, however far back that
@@ -348,9 +355,12 @@ fn go_to_source_reads_a_message_far_back(cx: &mut TestAppContext) {
     tick(cx);
     let chip = cx.debug_bounds("cite-chip-0-source").expect("the quote's chip");
     cx.simulate_click(chip.center(), gpui::Modifiers::none());
-    assert_landed(&view, cx);
+    until(cx, |cx| {
+        settled(&view, cx);
+        in_view(&view, |shown| shown.cited_painted(), cx)
+    });
     assert!(far_back(&view, cx));
-    assert!(painted(cx).contains("gate opens 3."));
+    assert!(drawn_far_back(&view, cx).contains("gate opens 3."));
 }
 
 /// A prompt far back is taken back to: the Thread ends before it, and its
@@ -364,10 +374,10 @@ fn a_prompt_far_back_is_edited(cx: &mut TestAppContext) {
     transcript.update(cx, |_, cx| cx.emit(ferrite_pane::transcript::TranscriptEvent::Edit(prompt)));
     keep(cx, |cx| {
         settled(&view, cx);
-        !drawn_far_back(&view, cx).contains("question 3.")
+        !drawn_far_back(&view, cx).contains("answer 3.")
     });
     let left = drawn_far_back(&view, cx);
-    assert!(left.contains("answer 2.") && !left.contains("answer 3."), "{left}");
+    assert!(left.contains("answer 2."), "{left}");
     assert!(!far_back(&view, cx));
     let words = view.read_with(cx, |view, cx| view.panes[view.focused(cx)].read(cx).composer.read(cx).text().to_string());
     assert_eq!(words, "question 3.");

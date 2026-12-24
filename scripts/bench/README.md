@@ -15,6 +15,7 @@ target/release/ferrite-bench.exe stream-delta   # suspect 1
 target/release/ferrite-bench.exe typing
 target/release/ferrite-bench.exe switch         # suspect 2
 target/release/ferrite-bench.exe open-subagent
+target/release/ferrite-bench.exe scroll-back
 target/release/ferrite-bench.exe link-bytes
 target/release/ferrite-bench.exe server-start   # suspect 3
 target/release/ferrite-bench.exe nav-parked     # suspect 4
@@ -50,6 +51,7 @@ together with its `ferrited`.
 | `typing` | `long`: one finished reply of 3,000 lines of Markdown (prose, lists, short code blocks). `short`: the same, 30 lines, so what the length costs is `long` less `short`. The rest are `long` with a side chat open in the Panel, its first question asked: `beside` types in the Thread's prompt box and `inside` in the side chat's, its agent idle after a reply of 30 lines; `beside-live` and `inside-live` do the same while its agent streams a few letters every 25 ms. What the side chat costs is each less `long`, where the Panel shows its Overview. | 200 letters typed one at a time into the prompt box, 60 ms apart, the Thread idle and at its newest line. Per letter: from the key going down to the end of the first frame that shows it (`key_to_frame_ms`, its p95 and its worst). Two kinds of letter are also timed apart, since they redraw the transcript and the rest do not: the first after a click (`first_key_to_frame_ms`: going from mouse to keyboard refreshes the whole window) and those that wrap onto a new line, so the prompt box grows and the transcript shrinks (`grown_key_to_frame_ms`). Also every draw until the next letter (`draws_per_letter`), and the window thread's work until then (`window_ms_per_letter`). Both are also taken over 50 paces of 60 ms with nothing typed (`still_draws_per_pace`, `still_window_ms_per_pace`): what a stream draws on its own. |
 | `switch` | `4mb` and `50kb` of log, warm. `child180mb`: 180 MB of log, cold. `child180mb-warm`: the same log, warm | From a click on the Thread's nav row to the first frame that draws its last answer (`click_to_drawn_ms`), and the window's busy time in between. In a warm case another client had the Server revive the Thread seconds before, and the Server holds a revived Thread for 60 s. The click finds its index in memory, so these time the newest page's trip to the window and the window's work, not the log's read. `child180mb` is cold: the Thread is parked, and the click on its row in the Parked shelf has the Server read the log. It also reports `server_load_ms`, from the click until the Server tells its clients the Thread is open, and `server_load_thread_cpu_ms`, how long the Server's busiest thread ran by then: the one that reads the log. What it is short of the first is waiting (Windows only, looked at every 10 ms). Every case reports the working set of the Server's process before the click and its peak, and that of the window's process before the click and once the answer is drawn. |
 | `open-subagent` | `child180mb`: in the log of `switch child180mb`, a Subagent of the last turn, finished | From a click on the Subagent's row, in its turn's unfolded work, to the first frame that draws its report: the window holds none of its rows and asks the Server for them. |
+| `scroll-back` | `child180mb`: Main of `switch child180mb-warm`'s Thread | The wheel, 120 px every 16.7 ms, from the live end up to the first prompt (`up_`) and back down (`down_`). Per frame: how long the window worked in it (`frame_ms`, its p99 and its worst) and how many worked for longer than a frame (`frames_late`), how many showed the end of the rows there are (`frames_waited`), and the furthest a prompt in view stood from where the wheel took it (`off_px`). The window's private memory every 40 turns (`private_<n>_mb`). Then the same history with no window over it, each step with nothing else to wait for: from a look at the first row drawn until those above it are here, all the way up (`above_ms`, `above_worst_ms`), the most rows drawn at once (`most_rows_drawn`), from the live end to the first line in one jump (`to_start_ms`), and a search of all of it (`find_ms`). |
 | `link-bytes` | `singly`: each delta is heard before the next is said. `behind`: the window hears none before all are said, so those that wait for it are sent as one | The bytes and the messages that carry 1,000 stream deltas of 5 letters to a window that watches the Thread. |
 | `server-start` | `n20` and `n1` open Threads, about 2 MB logs each. `big1`: one, with `child180mb`'s log | From spawning `ferrited server` to the window welcome and to the first API answer (`thread.list`). Then the same start in this process, timed in parts: Store opened, Engine made, each Thread revived, with how long the thread that does it ran (`inproc_revive_cpu_ms`). |
 | `nav-parked` | `parked500` and `parked0` parked Threads | The `stream-delta` measurement on the easy transcript. Work done once at window start is timed apart, as `settle_ms`; `settle_git_starts` counts the git processes the window started by then. |
@@ -67,6 +69,7 @@ How each metric checks that the work really ran:
 - `pages` and `agents`: the oldest Block must have a row.
 - `switch`: the last answer must be absent before the click and drawn after it. In a cold case the Server must open the Thread after the click, not before.
 - `open-subagent`: the report must be drawn after the click and the row, which is Main's, no longer.
+- `scroll-back`: the first prompt must be drawn at the top and the last answer at the end again, and a prompt must have been followed from frame to frame. The search must find the first prompt, and only it.
 - `link-bytes`: the messages must carry every delta's words, in turn.
 - `server-start`: the API must list N Threads.
 - `idle`: the card must show its Changes row, and the edit must change it.
@@ -78,8 +81,8 @@ A miss counts as an error.
 
 ## How it drives the app
 
-`stream-delta`, `nav-parked`, `typing`, `switch` and `open-subagent` set up the app like this:
-- The production Server pump (`ferrite_server::fixture_machine`) serves a socket. For `switch` and `open-subagent` it runs in a process of its own (`ferrite-bench serve <store>`), for the others on a thread.
+`stream-delta`, `nav-parked`, `typing`, `switch`, `open-subagent` and `scroll-back` set up the app like this:
+- The production Server pump (`ferrite_server::fixture_machine`) serves a socket. For `switch`, `open-subagent` and `scroll-back` it runs in a process of its own (`ferrite-bench serve <store>`), for the others on a thread.
 - A client attaches over that socket as this computer's Server.
 - That client feeds the production Cockpit window, drawn off-screen with `ferrite --headless`'s app (real DirectWrite shaping, 1440x900).
 - The bench plays the agent: it sends production-shaped `SessionEvent`s down each Session.

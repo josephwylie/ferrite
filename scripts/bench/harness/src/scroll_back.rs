@@ -18,6 +18,9 @@ use crate::{median, Sample};
 const FRAME: Duration = Duration::from_micros(16_667);
 /// What the wheel scrolls each frame: a screen of 1080 lines in nine of them.
 const NOTCH: f32 = 120.;
+/// How many frames in which nothing moves are the end of the way: many screens
+/// of the wheel.
+const STILL: usize = 30;
 /// How many turns go by between two looks at the process's memory.
 const TURNS: usize = 40;
 
@@ -44,27 +47,32 @@ struct Way {
 
 impl Way {
     /// `notch` a frame until nothing moves any more.
-    fn go(window: &mut Window, notch: f32) -> Self {
+    fn go(window: &mut Window, pane: &str, notch: f32) -> Self {
         let mut way = Self::default();
         let boundary = if notch > 0. { "earlier-boundary" } else { "later-boundary" };
         let mut still = 0;
         let mut measured = prompt(window).map(|(turn, _)| turn);
-        while still < 30 && way.frames.len() < 100_000 {
+        let mut words = window.text(pane);
+        while still < STILL && way.frames.len() < 100_000 {
             let before = prompt(window);
             let started = Instant::now();
             window.wheel(notch);
             let mut busy = started.elapsed();
+            let wheel = busy;
+            let (mut tasks, mut frame) = (Duration::ZERO, Duration::ZERO);
             while started.elapsed() < FRAME {
-                busy += window.step().busy();
+                let step = window.step();
+                busy += step.busy();
+                tasks += step.tasks;
+                frame += step.frame;
                 std::thread::sleep(Duration::from_millis(1));
             }
+            if ms(busy) > 60. { eprintln!("SLOW {} {:.0} wheel {:.0} tasks {:.0} frame {:.0} waits {}", way.frames.len(), ms(busy), ms(wheel), ms(tasks), ms(frame), window.bounds(boundary).is_some()); }
             let after = prompt(window);
             let waits = window.bounds(boundary).is_some();
-            if before == after && !waits {
-                still += 1;
-                continue;
-            }
-            still = 0;
+            let drawn = window.text(pane);
+            still = if before == after && drawn == words && !waits { still + 1 } else { 0 };
+            words = drawn;
             way.frames.push(ms(busy));
             way.waited += usize::from(waits);
             let Some(((was, from), (is, to))) = before.zip(after) else { continue };
@@ -77,6 +85,7 @@ impl Way {
                 way.memory.push(private_mb());
             }
         }
+        way.frames.truncate(way.frames.len() - still);
         way
     }
 
@@ -172,14 +181,15 @@ pub fn scroll_back(kept: PathBuf) -> Sample {
     }
     window.run_for(Duration::from_millis(500));
     sample.set("private_open_mb", private_mb());
-    let up = Way::go(&mut window, NOTCH);
+    let pane = format!("pane-body-{long}");
+    let up = Way::go(&mut window, &pane, NOTCH);
     window.shot("scroll-back-start");
     if prompt(&mut window).is_none() || !window.text("transcript-prompt").iter().any(|words| words.contains("step 0 of")) {
         eprintln!("bench: the wheel never came to the first prompt");
         sample.errors += 1;
     }
     sample.set("private_start_mb", private_mb());
-    let down = Way::go(&mut window, -NOTCH);
+    let down = Way::go(&mut window, &pane, -NOTCH);
     window.shot("scroll-back-end");
     if !window.answer_shows(&marker) {
         eprintln!("bench: the wheel never came back to the last answer");

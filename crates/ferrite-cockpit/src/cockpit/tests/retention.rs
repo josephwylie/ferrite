@@ -216,14 +216,8 @@ fn a_prompt_on_an_older_page_is_sent_again(cx: &mut TestAppContext) {
     });
     assert_eq!(namespace(cx), before);
     view.update(cx, |view, cx| view.retry_failed_turn(thread, cx));
-    let began = std::time::Instant::now();
-    until(cx, |cx| {
-        let sent = fake.sent.borrow().iter().filter(|prompt| prompt.contains("say a lot")).count();
-        let last = view.read_with(cx, |view, cx| view.cockpit.read(cx).thread(thread).map(|open| open.transcript().blocks().iter().rev().take(3).map(|row| format!("{:?}", row.body).chars().take(120).collect::<String>()).collect::<Vec<_>>()));
-        eprintln!("DBG {:?} {sent} {last:?}", began.elapsed());
-        assert!(began.elapsed().as_secs() < 30);
-        sent == 2
-    });
+    let sent = |fake: &Fake| fake.sent.borrow().iter().filter(|it| it.contains("say a lot")).count();
+    until(cx, |_| sent(&fake) == 2);
 }
 
 /// ⌘-click routes and laid-out link boxes belong to live transcripts. A

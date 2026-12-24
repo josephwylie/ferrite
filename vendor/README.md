@@ -9,11 +9,11 @@ Its Apache-2.0 license and upstream README are retained in that directory.
 
 Rendering patches:
 
-- `Inline::text_line_bounds` returns immediately when its
-text layout is entirely outside the content mask. This avoids per-character
-hitbox calculations for clipped transcript paragraphs during streaming.
-The original function already clipped every returned hitbox to that mask;
-selection calculation and copying of offscreen text remain unchanged.
+- `Inline` finds where a press begins a selection from the wrap boundaries of
+  the rows in view (`row_bounds`). Upstream asks the layout for the position of
+  every character, each of which walks every glyph before it: a paragraph of
+  1 MB on screen held a frame for minutes. Selection and copying of offscreen
+  text are unchanged.
 
 - `TextViewState` parses a small append on the UI thread (`MAX_SYNC_PARSE_BYTES`,
   counting the open last block it re-parses), so a streamed word is drawn in
