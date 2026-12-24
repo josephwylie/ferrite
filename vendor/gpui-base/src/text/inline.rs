@@ -1026,19 +1026,28 @@ pub(super) fn highlight_fits(text: &str, ix: usize, range: &Range<usize>) -> boo
         && text.is_char_boundary(range.end)
 }
 
-/// Ferrite: `text` as it is shaped, the runs `highlights` cut it into and the
-/// room around its inline code (`INLINE_CODE_MARK`): code in `code_font`,
-/// `code_pad` either side of each run of it. `Inline` draws these and
-/// `InlineFlow` wraps by them, so a line is as wide drawn as it was wrapped.
+/// Ferrite: what a text is shaped as. `Inline` draws it and `InlineFlow`
+/// wraps by it, so a line is as wide drawn as it was wrapped.
+pub(super) struct ShapedRuns {
+    pub(super) runs: Vec<gpui::TextRun>,
+    pub(super) pads: Vec<gpui::RunPadding>,
+    /// Kept off `runs`, which an underline would split: `Inline` paints them
+    /// per line, trimmed of the whitespace a wrap leaves at a line's end.
+    pub(super) underlines: Vec<(Range<usize>, gpui::UnderlineStyle)>,
+}
+
+/// Ferrite: `text` cut into runs by `highlights`, its inline code
+/// (`INLINE_CODE_MARK`) in `code_font` with `code_pad` either side.
 pub(super) fn shaped_runs(
     text: &str,
     highlights: &[(Range<usize>, HighlightStyle)],
     text_style: &gpui::TextStyle,
     code_font: Option<&SharedString>,
     code_pad: Pixels,
-) -> (Vec<gpui::TextRun>, Vec<gpui::RunPadding>) {
+) -> ShapedRuns {
     let mut runs = Vec::new();
     let mut pads = Vec::new();
+    let mut underlines = Vec::new();
     let mut ix = 0;
     for (range, highlight) in highlights {
         if !highlight_fits(text, ix, range) {
@@ -1059,13 +1068,26 @@ pub(super) fn shaped_runs(
                 });
             }
         }
+        if let Some(underline) = run.underline.take() {
+            underlines.push((
+                range.clone(),
+                gpui::UnderlineStyle {
+                    color: Some(underline.color.unwrap_or(run.color)),
+                    ..underline
+                },
+            ));
+        }
         runs.push(run);
         ix = range.end;
     }
     if ix < text.len() {
         runs.push(text_style.to_run(text.len() - ix));
     }
-    (runs, pads)
+    ShapedRuns {
+        runs,
+        pads,
+        underlines,
+    }
 }
 
 impl Element for Inline {
@@ -1087,34 +1109,17 @@ impl Element for Inline {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
-        let (mut runs, pads) = shaped_runs(
+        let shaped = shaped_runs(
             &self.text,
             &self.highlights,
             &window.text_style(),
             self.code_font.as_ref(),
             self.code_wash.map_or(px(0.), |wash| wash.pad),
         );
-        // Ferrite: an underline is painted per line by `paint`, trimmed of
-        // the whitespace a wrap leaves at a line's end.
-        self.underlines.clear();
-        let mut start = 0;
-        for run in &mut runs {
-            let end = start + run.len;
-            if let Some(underline) = run.underline.take() {
-                self.underlines.push((
-                    start..end,
-                    gpui::UnderlineStyle {
-                        color: Some(underline.color.unwrap_or(run.color)),
-                        ..underline
-                    },
-                ));
-            }
-            start = end;
-        }
-
+        self.underlines = shaped.underlines;
         self.styled_text = StyledText::new(self.text.clone())
-            .with_runs(runs)
-            .with_padding(pads);
+            .with_runs(shaped.runs)
+            .with_padding(shaped.pads);
         let (layout_id, _) =
             self.styled_text
                 .request_layout(global_element_id, inspector_id, window, cx);

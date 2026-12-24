@@ -8,7 +8,7 @@ use gpui::{
     GlobalElementId, HighlightStyle, InspectorElementId, InteractiveElement as _, IntoElement,
     LayoutId, LineWrapper, ObjectFit, ParentElement as _, Pixels, SharedString, SharedUri, Size,
     StatefulInteractiveElement as _, Styled, StyledImage as _, TextStyle, TextWrap, WhiteSpace,
-    Window, WrappedLine, img, point, prelude::FluentBuilder as _, px, relative, size,
+    Window, img, point, prelude::FluentBuilder as _, px, relative, size,
 };
 
 use crate::{
@@ -20,7 +20,7 @@ use crate::{
 };
 
 use super::{
-    inline::{Inline, InlineState, shaped_runs},
+    inline::{Inline, InlineState, ShapedRuns, shaped_runs},
     node::LinkMark,
     utils::image_source,
 };
@@ -64,6 +64,7 @@ pub(crate) struct InlineFlowLayoutState {
 
 #[derive(Default)]
 struct InlineFlowLayout {
+    wrap_width: Option<Pixels>,
     fragments: Vec<PositionedFragment>,
     size: Size<Pixels>,
 }
@@ -355,6 +356,13 @@ impl Element for InlineFlow {
                 } else {
                     None
                 };
+                // One draw asks for the same width several times.
+                if let Ok(state) = layout_ref.lock()
+                    && let Some(layout) = &*state
+                    && layout.wrap_width == wrap_width
+                {
+                    return layout.size;
+                }
                 let mut image_sizes = image_sizes.clone();
                 if let Some(width) = wrap_width {
                     for (item, size) in measure_items.iter().zip(&mut image_sizes) {
@@ -685,8 +693,8 @@ struct Break {
     /// Where the line that ends here stops drawing: the spaces of the prose
     /// after it hang past the column.
     ink_end: usize,
-    /// How far into the unwrapped line the next line starts, and this one
-    /// stops drawing.
+    /// About how far into the unwrapped line the next line starts, and this
+    /// one stops drawing: where to look for a line's end, not whether it fits.
     x: Pixels,
     ink_x: Pixels,
 }
@@ -815,6 +823,7 @@ impl FlowMeasure<'_> {
         }
 
         InlineFlowLayout {
+            wrap_width,
             fragments,
             size: size(max_width, y),
         }
@@ -862,9 +871,7 @@ impl FlowMeasure<'_> {
                     let links = slice_ranges(links, local.start, local.end, |range, link| {
                         (range, link.clone())
                     });
-                    let width = self
-                        .shape(text.clone(), &highlights, window)
-                        .map_or(Pixels::ZERO, |line| line.width());
+                    let width = self.shaped_width(text.clone(), &highlights, window);
                     LineFragmentLayout {
                         item_ix,
                         size: size(layout_unit(width), line_height),
@@ -899,34 +906,38 @@ impl FlowMeasure<'_> {
         self.image_sizes[item_ix].expect("an element is measured before it is laid out")
     }
 
-    /// `text` shaped as its `Inline` shapes it, unwrapped.
-    fn shape(
-        &self,
-        text: SharedString,
-        highlights: &[(Range<usize>, HighlightStyle)],
-        window: &mut Window,
-    ) -> Option<WrappedLine> {
-        let (runs, pads) = shaped_runs(
-            &text,
+    fn shaped_runs(&self, text: &str, highlights: &[(Range<usize>, HighlightStyle)]) -> ShapedRuns {
+        shaped_runs(
+            text,
             highlights,
             self.text_style,
             self.code_font,
             self.code_pad,
-        );
+        )
+    }
+
+    /// The width of `text` shaped as its `Inline` shapes it, unwrapped.
+    fn shaped_width(
+        &self,
+        text: SharedString,
+        highlights: &[(Range<usize>, HighlightStyle)],
+        window: &mut Window,
+    ) -> Pixels {
+        let shaped = self.shaped_runs(&text, highlights);
         window
             .text_system()
             .shape_text_padded(
                 text,
                 self.text_style.font_size.to_pixels(window.rem_size()),
-                &runs,
-                &pads,
+                &shaped.runs,
+                &shaped.pads,
                 None,
                 TextWrap::Greedy,
                 None,
             )
-            .ok()?
-            .into_iter()
-            .next()
+            .ok()
+            .and_then(|lines| lines.first().map(|line| line.width()))
+            .unwrap_or_default()
     }
 
     fn line_ranges(&self, wrap_width: Option<Pixels>, window: &mut Window) -> Vec<Range<usize>> {
@@ -973,18 +984,18 @@ impl FlowMeasure<'_> {
         let mut at = 0;
         while at + 1 < breaks.len() {
             let start = &breaks[at];
-            // Where the unwrapped line reaches is a first guess. It leaves
-            // out room at a line's ends, so each line is measured by itself.
-            let reach = start.x + wrap_width + self.code_pad;
-            let near = at + 1 + breaks[at + 1..].partition_point(|end| end.ink_x <= reach);
             let mut last_fit = |kind| {
-                (at + 1..near)
-                    .rev()
+                let column = start.x + wrap_width;
+                let ends = (at + 1..breaks.len())
+                    .take_while(|&end| breaks[end].ink_x <= column + wrap_width)
                     .filter(|&end| breaks[end].kind <= kind)
-                    .find(|&end| {
-                        let ink = start.at..breaks[end].ink_end.max(start.at);
-                        self.line_width(ink, window) <= wrap_width
-                    })
+                    .collect::<Vec<_>>();
+                let guess = ends.partition_point(|&end| breaks[end].ink_x <= column);
+                last_fitting(ends.len(), guess.saturating_sub(1), |ix| {
+                    let ink = start.at..breaks[ends[ix]].ink_end.max(start.at);
+                    self.line_width(ink, window) <= wrap_width
+                })
+                .map(|ix| ends[ix])
             };
             let end = last_fit(BreakKind::Word)
                 .or_else(|| last_fit(BreakKind::CodeWord))
@@ -995,8 +1006,11 @@ impl FlowMeasure<'_> {
         }
     }
 
-    /// Every place `hard_line` may break, from its start to its end.
+    /// Every place `hard_line` may break, from its start to its end. Its `x`s
+    /// add up each character's own width, so that a word streamed into a long
+    /// line shapes none of the text before it.
     fn breaks(&self, hard_line: Range<usize>, window: &mut Window) -> Vec<Break> {
+        let font_size = self.text_style.font_size.to_pixels(window.rem_size());
         let mut breaks = Breaks::new(hard_line.start);
         let mut x = Pixels::ZERO;
         for (item_ix, item, item_start, local) in self.items_in(hard_line.clone()) {
@@ -1008,29 +1022,58 @@ impl FlowMeasure<'_> {
                 x += self.element_size(item_ix).width;
                 continue;
             };
-            let text = SharedString::from(text[local.clone()].to_string());
+            let text = &text[local.clone()];
             let highlights = slice_ranges(highlights, local.start, local.end, |range, style| {
                 (range, *style)
             });
-            let Some(line) = self.shape(text.clone(), &highlights, window) else {
-                continue;
-            };
             let mut code = highlights
                 .iter()
                 .filter(|(_, style)| style.fade_out == crate::text::style::INLINE_CODE_MARK)
+                .map(|(range, _)| range)
                 .peekable();
-            let mut glyphs = line.runs().iter().flat_map(|run| &run.glyphs).peekable();
-            for (ix, c) in text.char_indices() {
-                while code.next_if(|(range, _)| range.end <= ix).is_some() {}
-                while glyphs.next_if(|glyph| glyph.index < ix).is_some() {}
-                let in_code = code.peek().is_some_and(|(range, _)| range.start <= ix);
-                let glyph_x = glyphs.peek().map_or(line.width(), |glyph| glyph.position.x);
-                breaks.push(c, in_code, item_start + local.start + ix, x + glyph_x);
+            let mut chars = text.char_indices().peekable();
+            let mut run_end = 0;
+            for run in self.shaped_runs(text, &highlights).runs {
+                run_end += run.len;
+                let mut face = window.text_system().line_wrapper(run.font, font_size);
+                while let Some((ix, c)) = chars.next_if(|(ix, _)| *ix < run_end) {
+                    while code.next_if(|code| code.end <= ix).is_some() {
+                        x += self.code_pad;
+                    }
+                    if code.peek().is_some_and(|code| code.start == ix) {
+                        x += self.code_pad;
+                    }
+                    let in_code = code.peek().is_some_and(|code| code.start <= ix);
+                    breaks.push(c, in_code, item_start + local.start + ix, x);
+                    x += face.width_for_char(c);
+                }
             }
-            x += line.width();
+            x += self.code_pad * code.count() as f32;
         }
         breaks.end(hard_line.end, x)
     }
+}
+
+/// The last of `0..len` that `fits`. All before it must fit too. The nearer
+/// it is to `guess`, the fewer are tried.
+fn last_fitting(len: usize, guess: usize, mut fits: impl FnMut(usize) -> bool) -> Option<usize> {
+    let mut open = 0..len;
+    let mut next = guess;
+    let mut step = 1;
+    while !open.is_empty() {
+        if !open.contains(&next) {
+            next = open.start + open.len() / 2;
+        }
+        if fits(next) {
+            open.start = next + 1;
+            next += step;
+        } else {
+            open.end = next;
+            next = next.saturating_sub(step);
+        }
+        step *= 2;
+    }
+    open.start.checked_sub(1)
 }
 
 /// The step a browser lays an inline box out in, 1/64px.
@@ -1158,6 +1201,25 @@ fn slice_ranges<T, U>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_last_that_fits_is_found_from_any_guess_in_few_tries() {
+        for len in 0..200 {
+            for fitting in 0..=len {
+                for guess in 0..len.max(1) {
+                    let mut tries = 0;
+                    let last = super::last_fitting(len, guess, |ix| {
+                        tries += 1;
+                        ix < fitting
+                    });
+                    assert_eq!(last, fitting.checked_sub(1));
+                    let near = last.is_some_and(|last| last.abs_diff(guess) <= 1);
+                    let most = if near { 4 } else { 16 };
+                    assert!(tries <= most, "{tries} tries: {fitting} of {len} from {guess}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn inline_image_without_explicit_size_scales_intrinsic_ratio_to_line_height() {
