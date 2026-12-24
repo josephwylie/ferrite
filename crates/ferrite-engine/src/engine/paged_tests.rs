@@ -181,6 +181,29 @@ fn a_thread_whose_log_cannot_be_read_back_stays_held() {
     assert!(engine.ready(thread).is_none(), "its log is read once more");
 }
 
+/// A window that opens a Thread once a switch of it was refused is not shown
+/// that switch, though nothing was published since the disk said no.
+#[test]
+fn a_window_is_not_shown_a_switch_the_disk_refused() {
+    let (_clock, mut engine, thread, _said) = served("refused-switch");
+    let state = engine.threads.get_mut(&thread).unwrap();
+    let before = plain_text(state.transcript().blocks());
+    let (told, saved) = Settles::pending();
+    let end = state.writer.end();
+    let notice = ActivityInput::Replay(Input::Notice("switched".into()));
+    state.activity.hear_committed(Heard::new(Some(end), notice), saved);
+    assert_ne!(plain_text(state.transcript().blocks()), before, "the premise: it is heard");
+    told.settle(Err("the disk is full".into()));
+
+    let link = Connection::unserved();
+    let owed = link.owe(thread, None).unwrap();
+    engine.open_for_window(thread, owed).unwrap();
+    let told = format!("{:?}", engine.take_messages());
+    assert!(!told.contains("switched"), "{told}");
+    settle(&mut engine, thread, "its log was never read again");
+    assert_eq!(plain_text(engine.threads[&thread].transcript().blocks()), before);
+}
+
 /// A Thread whose few rows say much is held by its newest page too, and one
 /// rewound to before that page still says what it last answered: its log
 /// does, until the page that has it is here.

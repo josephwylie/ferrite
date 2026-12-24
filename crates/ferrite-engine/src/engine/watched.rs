@@ -30,8 +30,9 @@ impl Engine {
         }
         self.hold(thread);
         let state = self.threads.get_mut(&thread)?;
-        if let Some(saved) = state.activity.unsaved.take() {
-            let _ = saved.wait();
+        if !state.activity.may_tell() {
+            let _ = state.activity.unsaved.as_ref().map(Receipt::wait);
+            state.activity.may_tell();
         }
         self.publish();
         let seq = self.published.get(&thread).map_or(0, |published| published.seq);
