@@ -581,7 +581,10 @@ fn content(
         drop_target,
         thread: open,
     };
+    let shown = pane.read(cx);
+    let draws = shown.transcript().is_some_and(|transcript| transcript.read(cx).draws_rows());
     let wiring = pane::PaneWiring {
+        reading: !draws && open.awaits(&shown.selected),
         transcript: retained_transcript,
         attachments,
         menu,

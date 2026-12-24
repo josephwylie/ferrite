@@ -564,7 +564,7 @@ impl CockpitView {
         let unread = open.history_unread().is_some();
         // What it drew stands until the rows it is to draw come. A passage has
         // its own.
-        let waits = !unread && !(open.history_loaded() && subject_view.retained());
+        let waits = open.awaits(&subject);
         let lacks = waits && self.panes[index].read(cx).shown_passage().is_none();
         if lacks && self.panes[index].read(cx).transcript().is_some_and(|it| it.read(cx).draws_rows()) {
             return;

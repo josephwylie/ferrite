@@ -250,6 +250,13 @@ impl<'a> ThreadView<'a> {
         self.history.reader().timing(subject, call)
     }
 
+    /// Whether the last rows of `subject` are still on their way, so that what
+    /// `last` has says nothing of them.
+    pub fn awaits(&self, subject: &Subject) -> bool {
+        let held = self.activity().subject(subject).is_some_and(|it| it.retained());
+        self.history_unread().is_none() && !(self.history_loaded() && held)
+    }
+
     /// Why some of its history is not here, while it cannot be read.
     pub fn history_unread(&self) -> Option<&'a str> {
         self.history.unread()

@@ -673,6 +673,8 @@ pub struct PaneWiring {
     /// An empty Thread's hero (`Hero`): it stands centred over its body
     /// until the first prompt.
     pub start: Option<Hero>,
+    /// Its rows are on their way and it draws none meanwhile.
+    pub reading: bool,
     /// The Thread details card, laid over the body's top right.
     pub details: Option<AnyElement>,
     /// What the Thread offers when its provider lost the conversation it
@@ -730,6 +732,7 @@ pub fn render_pane(
         menu,
         toolbar,
         start,
+        reading,
         details,
         resume_offer,
     } = wiring;
@@ -797,6 +800,17 @@ pub fn render_pane(
                     .flex()
                     .flex_col()
                     .child(start_block(hero, None))
+            }))
+            .children(reading.then(|| {
+                let words = components::quiet("pane-reading", "Reading\u{2026}");
+                // Most histories are here before anyone would read it.
+                let words = ferrite_ui::motion::fade_in(
+                    "pane-reading-in",
+                    words,
+                    ferrite_ui::motion::FADE_QUICK.after(150),
+                    1.,
+                );
+                div().absolute().inset_0().flex().flex_col().text_size(px(T_MD)).child(words)
             }))
             .children(details),
     );

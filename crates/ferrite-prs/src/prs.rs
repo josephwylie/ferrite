@@ -45,7 +45,7 @@ use ferrite_core::protocol::{
 };
 use ferrite_core::pull_request::PrTarget;
 use ferrite_core::ProjectKey;
-use ferrite_ui::components::{led, text_button, ButtonKind};
+use ferrite_ui::components::{led, quiet, text_button, ButtonKind};
 use ferrite_ui::icons;
 use ferrite_ui::list_row::two_line_row;
 use ferrite_ui::source::Source;
@@ -505,8 +505,8 @@ impl PrsView {
                     self.retry(project, cx),
                 )
                 .into_any_element(),
-                None if reading => quiet("prs-reading", "Reading\u{2026}"),
-                None => quiet("prs-none", "No pull requests"),
+                None if reading => quiet("prs-reading", "Reading\u{2026}").into_any_element(),
+                None => quiet("prs-none", "No pull requests").into_any_element(),
             };
         };
         if list.rows.is_empty() {
@@ -517,7 +517,8 @@ impl PrsView {
                     WirePrFilter::Closed => "No closed pull requests",
                     WirePrFilter::All => "No pull requests",
                 },
-            );
+            )
+            .into_any_element();
         }
         let stale = failure.map(|failure| {
             div()
@@ -720,20 +721,6 @@ fn notice(id: &'static str, title: SharedString, hint: SharedString, action: Any
                 .child(hint),
         )
         .child(action)
-}
-
-/// A list's quiet word in its place: reading, or none to list.
-fn quiet(id: &'static str, text: &'static str) -> AnyElement {
-    use ferrite_ui::theme::*;
-    div()
-        .debug_selector(move || id.into())
-        .flex_1()
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_color(rgb(TEXT_2))
-        .child(text)
-        .into_any_element()
 }
 
 /// The way past a list's cap: the repository's PR index, when one of the
