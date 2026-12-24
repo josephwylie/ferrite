@@ -7,8 +7,8 @@ pub(super) struct Record {
     pub(super) sequence: u64,
     /// This prompt joined a turn that had one.
     pub(super) steer: bool,
-    /// Its Session ended inside a turn here (`SubjectState::cuts_turn`).
-    pub(super) cut_turn: bool,
+    /// A turn ran as it was heard, and it says so (`SubjectState::in_turn`).
+    pub(super) in_turn: bool,
     /// Said of what is over (`SubjectState::past`).
     pub(super) past: bool,
     /// The last of the deltas that joined it.
@@ -411,7 +411,7 @@ impl SubjectState {
             }
             return transcript::Update::default();
         }
-        let cut_turn = self.cuts_turn(&input);
+        let in_turn = self.in_turn(&input);
         let undrafted = self.settle_drafts(&input);
         let newest = self.transcript.blocks().last().map(|block| block.id);
         let grown = self.grow_last(&input, &stream, &content_id, sequence);
@@ -446,7 +446,7 @@ impl SubjectState {
             self.records.push_back(Record {
                 sequence,
                 steer,
-                cut_turn,
+                in_turn,
                 past: self.past,
                 last: sequence,
                 stream,
@@ -723,7 +723,7 @@ impl SubjectState {
     /// (`Input::Joined`).
     pub(super) fn retire(&mut self, over: Input, sequence: u64) -> Retired {
         let ran = self.transcript.ran();
-        let cut_turn = self.cuts_turn(&over);
+        let in_turn = self.in_turn(&over);
         let undrafted = self.settle_drafts(&over);
         let newest = self.transcript.blocks().last().map(|block| block.id);
         self.begin(sequence);
@@ -740,7 +740,7 @@ impl SubjectState {
                 newest,
             );
             self.record(over, sequence, reach);
-            self.records.back_mut().expect("just recorded").cut_turn = cut_turn;
+            self.records.back_mut().expect("just recorded").in_turn = in_turn;
         }
         Retired { update, ended }
     }
@@ -775,12 +775,17 @@ impl SubjectState {
         rows
     }
 
-    /// Whether `over` ends a Session inside a turn, which leaves a row. A
-    /// rebuild cannot tell: words told whole since stand where their item
-    /// began, and so may no longer show that the turn ran.
-    pub(super) fn cuts_turn(&self, over: &Input) -> bool {
-        let ends = matches!(over, Input::Revived | Input::Event(SessionEvent::Closed { .. }));
-        ends && self.transcript.turn_state().runs()
+    /// Whether `input` is heard inside a turn, for what reads otherwise there:
+    /// the end of a Session, which leaves a row, and a prompt, which the turn
+    /// goes on with. A rebuild cannot tell: words told whole since stand where
+    /// their item began, or were taken back, and so may no longer show that
+    /// the turn ran.
+    pub(super) fn in_turn(&self, input: &Input) -> bool {
+        let tells = matches!(
+            input,
+            Input::Revived | Input::Event(SessionEvent::Closed { .. }) | Input::Prompt(_) | Input::Wake(_)
+        );
+        tells && self.transcript.turn_state().runs()
     }
 
     /// Keep an input the Transcript has taken, for a rebuild to take again.
@@ -789,7 +794,7 @@ impl SubjectState {
         self.records.push_back(Record {
             sequence,
             steer: false,
-            cut_turn: false,
+            in_turn: false,
             past: false,
             last: sequence,
             stream: None,
@@ -834,7 +839,7 @@ impl SubjectState {
             if record.past {
                 self.transcript.swap_past();
             }
-            if record.cut_turn {
+            if record.in_turn {
                 self.transcript.run();
             }
             let newest = self.transcript.blocks().last().map(|block| block.id);
@@ -951,7 +956,7 @@ impl SubjectState {
                         kept.push_back(Record {
                             sequence: old_sequence,
                             steer: false,
-                            cut_turn: false,
+                            in_turn: false,
                             past: self.past,
                             last: sequence,
                             stream: stream.clone(),

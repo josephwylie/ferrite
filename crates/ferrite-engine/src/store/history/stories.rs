@@ -680,3 +680,28 @@ fn a_message_after_what_is_told_of_before_starts_its_own_paragraph() {
         .agent(None, started("next call"))
         .lives();
 }
+
+#[test]
+fn next_steps_a_prompt_answered_stay_as_words_before_them_settle() {
+    let offers = ExecutionEvent::ToolStarted {
+        id: "offers".into(),
+        name: "mcp__ferrite__next_steps".into(),
+        input: serde_json::json!({ "next": ["Commit"] }),
+    };
+    let thought = ExecutionEvent::ThinkingSnapshot { text: "a thought".into() };
+    let failed = Input::Event(SessionEvent::TurnEnded {
+        outcome: TurnOutcome::Error("failed".into()),
+        cost_usd: None,
+    });
+    Story::new()
+        .main(Some("thought"), thought)
+        .main(None, ExecutionEvent::Retract { ids: vec!["thought".into()] })
+        .main(None, offers)
+        .prompt("ask")
+        .input(failed)
+        .says("answer")
+        .main(Some("answer"), ExecutionEvent::TextSnapshot { text: "the answer".into() })
+        .main(None, started("call"))
+        .then([Step::Open])
+        .lives();
+}
