@@ -2185,6 +2185,7 @@ fn child_completion_survives_a_history_read_already_in_flight() {
     cockpit
         .engine_mut()
         .evict_history(thread.thread(), &subject);
+    cockpit.pump();
     let finish = cockpit.engine_mut().gate_history();
     assert!(cockpit.ensure_subject_history(thread, &subject).unwrap());
     emit(ActivityEvent::Content {
@@ -2233,6 +2234,7 @@ fn child_completion_survives_a_history_read_already_in_flight() {
     cockpit
         .engine_mut()
         .evict_history(thread.thread(), &subject);
+    cockpit.pump();
     let finish = cockpit.engine_mut().gate_history();
     assert!(cockpit.ensure_subject_history(thread, &subject).unwrap());
     finish(cockpit.engine().store());
@@ -2289,6 +2291,7 @@ fn child_tool_duration_survives_a_history_read_already_in_flight() {
         cockpit
             .engine_mut()
         .evict_history(thread.thread(), &subject);
+        cockpit.pump();
         let finish = cockpit.engine_mut().gate_history();
         assert!(cockpit.ensure_subject_history(thread, &subject).unwrap());
         emit("completion", completed(native_duration));
@@ -2326,6 +2329,7 @@ fn child_tool_duration_survives_a_history_read_already_in_flight() {
         cockpit
             .engine_mut()
         .evict_history(thread.thread(), &subject);
+        cockpit.pump();
         let finish = cockpit.engine_mut().gate_history();
         assert!(cockpit.ensure_subject_history(thread, &subject).unwrap());
         finish(cockpit.engine().store());
