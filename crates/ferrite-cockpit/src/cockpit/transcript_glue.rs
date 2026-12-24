@@ -984,6 +984,10 @@ impl CockpitView {
         let mut read = Vec::new();
         if let Some(open) = self.cockpit.read(cx).thread(thread) {
             let pane = self.panes[index].read(cx);
+            // Rows on their way back name what is open among them.
+            if open.awaits(&pane.selected) {
+                return;
+            }
             // What a passage stands in for is drawn again once it goes.
             let last = open.last(&pane.selected).rows.into_iter();
             for block in last.chain(drawn_rows(pane, &open)) {

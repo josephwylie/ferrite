@@ -574,12 +574,20 @@ fn a_subagent_says_it_is_read_until_its_rows_come(cx: &mut TestAppContext) {
     agents.say(0, SessionEvent::Activity(ActivityEvent::Discovered(info)));
     let event = ExecutionEvent::Text { text: "what atlas found\n\n".into() };
     agents.say(0, SessionEvent::Activity(ActivityEvent::Content { key: key.clone(), id: None, event }));
+    let input = serde_json::json!({ "command": "ls" });
+    let event = ExecutionEvent::ToolStarted { id: "look".into(), name: "Bash".into(), input };
+    agents.say(0, SessionEvent::Activity(ActivityEvent::Content { key: key.clone(), id: None, event }));
     agents.say(0, SessionEvent::TextDelta { text: "main goes on\n\n".into() });
     until(cx, |cx| shows(&view, theirs, "main goes on", cx));
 
     let held = hold_box_once(settings_dir("subagent-waits"));
     view.update(cx, |view, cx| view.open_subagent(theirs, Subject::Subagent(key), cx));
     until(cx, |cx| cx.debug_bounds("pane-reading").is_some());
+    // What was open there before its rows went stays so until they are back.
+    let opened = ferrite_pane::pane::DisclosureId::Tool("look".into());
+    let pane = view.read_with(cx, |view, _| view.panes[view.pane_for(theirs).unwrap()].clone());
+    pane.update(cx, |pane, _| pane.toggle_tool(&opened));
+    view.update(cx, |view, cx| view.prune_tool_disclosures(theirs, cx));
     held.let_go();
     until(cx, |cx| {
         view.read_with(cx, |view, cx| {
@@ -589,4 +597,5 @@ fn a_subagent_says_it_is_read_until_its_rows_come(cx: &mut TestAppContext) {
     });
     tick(cx);
     assert!(cx.debug_bounds("pane-reading").is_none());
+    assert!(pane.read_with(cx, |pane, _| pane.tool_expanded(&opened)));
 }
