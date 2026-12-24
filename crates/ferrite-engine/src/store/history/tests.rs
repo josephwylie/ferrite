@@ -15,7 +15,7 @@ use ferrite_core::{SessionEvent, ThreadId};
 
 use super::world::World;
 use super::*;
-use crate::store::compat_tests::{plant, scratch, FIXTURES};
+use crate::store::compat_tests::{lines_from, plant, scratch, FIXTURES};
 use crate::store::revive_tests::write_thread;
 use crate::store::{Store, ThreadWriter};
 
@@ -160,8 +160,9 @@ fn a_log_is_read_on_from_wherever_its_writer_had_come_to() {
         let mut history = read(&store, id, cuts);
         std::fs::write(&path, &log).unwrap();
         history.read_on(END).unwrap();
-        let read = (history.end, history.index.last);
-        assert_eq!(read, (log.len() as u64, last), "{written} bytes were there");
+        assert_eq!(history.index.last, last, "{written} bytes were there");
+        let unread = lines_from(Place::at(history.end), std::str::from_utf8(&log).unwrap());
+        assert_eq!(unread, "", "{written} bytes were there");
     }
 }
 
@@ -190,7 +191,8 @@ fn a_damaged_line_is_passed_over() {
 }
 
 /// A log an earlier build wrote reads by pages as it replays, a torn last line
-/// and one from before Subagents among them.
+/// and one from before Subagents among them, and no row of it goes by another
+/// name once it is brought up to date.
 #[test]
 fn an_older_schemas_log_is_read_by_pages() {
     for (name, log, _, _) in FIXTURES {
@@ -198,9 +200,17 @@ fn an_older_schemas_log_is_read_by_pages() {
         plant(&dir, 5, log);
         let store = Store::open(&dir).unwrap();
         let id = ThreadId::new(5);
+        let names = || -> Vec<_> {
+            let mut history = read(&store, id, CUTS);
+            history.read_on(END).unwrap();
+            let whole = history.reload().unwrap();
+            whole.view().main().transcript().blocks().iter().map(|row| row.id).collect()
+        };
+        let before = names();
         // It is brought up to date before anybody reads it by pages.
         drop(store.writer(id).unwrap());
         store.settle_all();
+        assert_eq!(names()[..before.len()], before, "{name}");
         assert!(check(&store, id, 0) > 0, "{name}");
     }
 }

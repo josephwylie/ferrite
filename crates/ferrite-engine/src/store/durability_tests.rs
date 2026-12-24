@@ -1,7 +1,7 @@
 //! ADR 0009's mechanics: one writing process per store, how syncs order
 //! the log, and how repair and upgrade keep every committed byte.
 
-use super::compat_tests::{amend, amend_parked, plant, scratch};
+use super::compat_tests::{amend, amend_parked, lines_from, plant, scratch};
 use super::*;
 use ferrite_core::thread_log::LogRecord;
 
@@ -641,7 +641,7 @@ fn a_failed_amendment_never_lands_later() {
     writer.write_fully().unwrap();
     let after = fs::read_to_string(&log).unwrap();
     assert!(!after.contains("refused"), "taken back off the log");
-    assert!(after[later.offset() as usize..].starts_with(r#"{"type":"prompt","text":"later"#));
+    assert!(lines_from(later, &after).starts_with(r#"{"type":"prompt","text":"later"#));
     // Where it would stand is a line that says nothing.
     assert_eq!(store.load(id).unwrap().activity_inputs().len(), 4);
     assert_eq!(store.peek(id).unwrap().title, None);
@@ -1271,10 +1271,10 @@ fn a_line_stands_where_the_writer_said_it_would() {
     writer.write_fully().unwrap();
     let log = fs::read_to_string(dir.join(id.to_string()).join("log.jsonl")).unwrap();
     for (place, text) in told {
-        let at = place.offset() as usize;
-        assert_eq!(&log[at - 1..at], "\n", "{text} at {at}");
-        let line = log[at..].lines().next().unwrap();
-        assert!(line.contains(&text), "{text} at {at}: {line}");
+        let from = lines_from(place, &log);
+        assert!(log[..log.len() - from.len()].ends_with('\n'), "{text} at {place:?}");
+        let line = from.lines().next().unwrap();
+        assert!(line.contains(&text), "{text} at {place:?}: {line}");
     }
     let marks = log.matches(r#"{"type":"mark""#).count();
     assert!(marks >= 5, "{marks} marks to stand among");

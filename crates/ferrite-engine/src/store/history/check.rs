@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::io::{self, BufRead};
+use std::io;
 use std::path::Path;
 use std::sync::Weak;
 use std::time::{Duration, Instant};
@@ -512,9 +512,9 @@ impl LogPages {
 
     /// Every record of the log, in order.
     fn each(&self, mut heard: impl FnMut(Run, Record) -> io::Result<()>) -> io::Result<()> {
-        let mut lines = self.index.log.lines_from(0)?;
+        let mut at = Place::FIRST.offset();
+        let mut lines = self.index.log.lines_from(at)?;
         let mut bytes = Vec::new();
-        let mut at = lines.read_until(b'\n', &mut bytes)? as u64;
         while let Some((line, record)) = super::next::<Record>(&mut lines, &mut bytes, at)? {
             at = line.end();
             if let Some(record) = record {

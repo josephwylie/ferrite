@@ -4,6 +4,7 @@ use ferrite_core::activity::{
     TranscriptCoverage,
 };
 use ferrite_core::{Decision, ToolResult, TurnOutcome};
+use super::compat_tests::lines_from;
 use super::log::write_on;
 use std::time::Duration;
 
@@ -355,7 +356,7 @@ fn child_completion_flushes_after_main_idle_without_cross_actor_coalescing() {
     );
     let snapshot = store.load(thread).unwrap();
     assert_eq!(&replay_events(&snapshot)[..3], &facts);
-    assert_eq!(writer.end().offset(), fs::metadata(store.log_path(thread)).unwrap().len());
+    assert_eq!(lines_from(writer.end(), &fs::read_to_string(store.log_path(thread)).unwrap()), "");
 }
 
 #[test]
@@ -568,7 +569,7 @@ fn a_line_that_could_not_be_written_stays_and_lands_where_it_was_said_to() {
     );
     let log = fs::read_to_string(store.log_path(thread)).unwrap();
     for (place, text) in [(first, "first"), (second, "second")] {
-        let line = &log[place.unwrap().offset() as usize..];
+        let line = lines_from(place.unwrap(), &log);
         assert!(line.lines().next().unwrap().contains(text), "{text} in {line}");
     }
 }

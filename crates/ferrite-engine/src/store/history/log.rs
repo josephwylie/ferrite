@@ -3,8 +3,9 @@
 
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 
+use ferrite_core::header::LoadError;
 use ferrite_core::thread_log::page::{Line, Place};
-use ferrite_core::thread_log::LogRecord;
+use ferrite_core::thread_log::{Header, LogRecord, SCHEMA_VERSION};
 use serde::de::DeserializeOwned;
 
 use super::Run;
@@ -18,6 +19,8 @@ pub(super) struct Log {
     /// `None` while nobody reads it, for an open file is one Windows may not
     /// delete, and while there is none.
     pub file: Option<LogRead>,
+    /// How long its header is, which no place counts (`Place`).
+    header: u64,
     /// What the writer held when this was last read on, and where that
     /// stands. The file may have it too by now, and has it the same.
     held: Vec<u8>,
@@ -29,6 +32,7 @@ impl Log {
         Self {
             on_disk,
             file: None,
+            header: 0,
             held: Vec::new(),
             held_at: u64::MAX,
         }
@@ -37,7 +41,9 @@ impl Log {
     /// Open its file, unless it is.
     pub fn open(&mut self) -> io::Result<()> {
         if self.file.is_none() {
-            self.file = Some(self.on_disk.open()?);
+            let file = self.on_disk.open()?;
+            self.header = header_of(&file)?;
+            self.file = Some(file);
         }
         Ok(())
     }
@@ -57,7 +63,7 @@ impl Log {
         let on_disk: Box<dyn Read> = match &self.file {
             Some(file) => {
                 let mut file: &LogRead = file;
-                file.seek(SeekFrom::Start(at))?;
+                file.seek(SeekFrom::Start(self.header + at - Place::FIRST.offset()))?;
                 Box::new(file.take(self.held_at.saturating_sub(at)))
             }
             None => Box::new(io::empty()),
@@ -94,6 +100,34 @@ impl Log {
         }
         Ok(read)
     }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Log {
+    /// Its header, which it has once it is open.
+    pub fn header(&self) -> io::Result<Vec<u8>> {
+        let mut file = self.file.as_ref().ok_or_else(|| io::Error::other("it is not open"))?;
+        let mut header = Vec::new();
+        file.seek(SeekFrom::Start(0))?;
+        file.take(self.header).read_to_end(&mut header)?;
+        Ok(header)
+    }
+}
+
+/// How long the header of `file` is. One of a newer Ferrite's is refused.
+fn header_of(mut file: &LogRead) -> io::Result<u64> {
+    file.seek(SeekFrom::Start(0))?;
+    let mut line = Vec::new();
+    BufReader::new(file).read_until(b'\n', &mut line)?;
+    let header: Header =
+        serde_json::from_slice(&line).map_err(|_| io::Error::other("it has no readable header"))?;
+    if header.schema > SCHEMA_VERSION {
+        return Err(io::Error::other(LoadError::FutureSchema {
+            found: header.schema,
+            supported: SCHEMA_VERSION,
+        }));
+    }
+    Ok(line.len() as u64)
 }
 
 /// The line at `at`, read into `bytes`, once its writer wrote it to the end.

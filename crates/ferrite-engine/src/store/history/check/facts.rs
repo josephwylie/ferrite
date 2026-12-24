@@ -6,6 +6,7 @@ use std::io::{self, Read};
 use ferrite_core::activity::{Activity, ActivityView, Subject};
 use ferrite_core::digest::Digest;
 use ferrite_core::header::LoadError;
+use ferrite_core::thread_log::page::Place;
 use ferrite_core::ThreadId;
 
 use super::{subjects, who, Report};
@@ -130,9 +131,9 @@ impl LogPages {
 
     /// The log as far as it was read.
     fn bytes(&self) -> io::Result<Vec<u8>> {
-        let mut bytes = Vec::new();
-        let lines = self.index.log.lines_from(0)?;
-        lines.take(self.end).read_to_end(&mut bytes)?;
+        let mut bytes = self.index.log.header()?;
+        let lines = self.index.log.lines_from(Place::FIRST.offset())?;
+        lines.take(self.end - Place::FIRST.offset()).read_to_end(&mut bytes)?;
         Ok(bytes)
     }
 }

@@ -56,8 +56,8 @@ pub(super) struct Line {
 #[derive(Default)]
 pub(super) struct Waiting {
     entries: VecDeque<Entry>,
-    /// Where the first line here will stand, which is where the log ends.
-    /// `None` until its file is opened.
+    /// Where the first line here will stand (`Place`), which is where the log
+    /// ends. `None` until its file is opened.
     at: Option<u64>,
     /// How long the lines here are.
     len: usize,
