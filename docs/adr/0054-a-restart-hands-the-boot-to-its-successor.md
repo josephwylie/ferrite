@@ -161,7 +161,7 @@ monotonic clock does not.
 | `Envelope` | `ferrite-server` | `version`, `log_schema` (that of its Threads' logs), a handle to the predecessor (Windows only), and every process by its handles alone. Every version of the document holds this part, so a successor that cannot take the rest still ends each process. |
 | `left` | `ferrite-server` | The open Threads left out, and why. |
 | `engine` | `ferrite_engine::engine::handoff` | `EngineHandoff`: the `BootIdentity` (`boot_id`, the zero of `at_ms`, `revision`, the next Session generation), the Notifications, the count of Attention changes, and one `ThreadHandoff` per Thread. |
-| `ThreadHandoff` | `ferrite_engine::engine::handoff` | The Thread's generation, what its windows were last told, its Activity's runtime, its live state (`ThreadLive`), and the hand-off of each of its Sessions. The prompts and where to resume (`Recalled`) are in its log too, and are carried to spare a read of all of it. |
+| `ThreadHandoff` | `ferrite_engine::engine::handoff` | The Thread's generation, what its windows were last told, its Activity's runtime, its live state (`ThreadLive`), and the hand-off of each of its Sessions. The prompts, where to resume, and which prompts the log holds for no agent or for which one (`Recalled`) are in its log too, and are carried to spare a read of all of it. A document without them has them read from the log's index. |
 | `SessionHandoff` | `ferrite_engine::providers::handoff` | `CliHandoff`: the provider, the `ProcessHandoff` (pid, stdin, stdout and stderr, plus the process and job handles on Windows), the bytes read from stdout and not yet parsed, and the adapter's state, which is private to the provider that froze it. |
 | `server` | `ferrite-server` | `ServerHandoff`: each handed-over Thread's ring, the pending Decisions that the windows were told of, the wakes that wait for their Thread, what the Factory decided and has not carried out, and the last request of each kind handed to a window (`Numbering`). |
 
@@ -209,6 +209,29 @@ Server's other threads from starting a child in that moment, such as a
 `git` or `gh` they run. Such a child holds the pipes until it exits. The
 successor adopts the descriptors and sets close-on-exec again.
 
+#### Unix: a document that cannot be read
+
+The old Server became the new one, so there is nobody to refuse the
+document to. `take`, told of no predecessor, goes on alone:
+
+1. It ends every process in the `Envelope`, each with the group it leads,
+   and waits for it to exit. A turn it ran is cut off where it was.
+2. It deletes the document and starts a new boot on the Store. A window
+   drops its mirrors and reads each Thread again.
+3. It reopens every Thread that was open, from its log, as ADR 0025 does.
+   A turn cut off reads as interrupted, and each pending Decision is closed.
+   The next prompt starts an agent on the same conversation.
+4. The log holds each prompt no agent was known to have read. ADR 0009 says
+   what comes back to the Composer, and with which warning.
+
+What only the document held is lost: the wakes that waited for their Thread,
+what the Factory had decided and not carried out, and the words of an agent
+that no log had yet. The Subagents it hosted for other machines end with the
+rest.
+
+The document is unreadable to the build that `exec` started only if that
+build is older, or damaged by hand. An update reads the version before it.
+
 ### The successor continues the boot
 
 `Engine::try_continue` opens an Engine on the same Store and takes the
@@ -253,9 +276,8 @@ are listed last.
   the `version`, the `log_schema`, each Thread's own state, each adapter's
   (`EngineHandoff::check`), and the Server's. On Windows one it cannot
   read is refused there. It exits, and the old Server thaws the Engine as
-  in the first case, so no agent ends. On Unix `exec` left no old Server.
-  The successor ends every process in the `Envelope` and reopens the
-  Threads.
+  in the first case, so no agent ends. On Unix `exec` left no old Server
+  (see "Unix: a document that cannot be read").
 - **Handles that do not adopt.** Adoption is whole or nothing. If one Session's
   handles fail, the successor ends every process the hand-off holds.
 - **A Thread whose log does not read back.** The successor ends its
@@ -559,16 +581,19 @@ order.
 - Every provider adapter freezes and thaws its own state. The default
   `Session::freeze` answers `Unsupported`, so the Threads of an adapter
   without one end and are reopened on a restart.
-- The document has a `VERSION` (1). A field that an earlier build does not say is
+- The document has a `VERSION` (2), and a build names those it reads
+  (`READS`, 1 and 2). A field that an earlier build does not say is
   derived from the rest, or has a default that is safe to assume. No field
   says where in a log something stands: a build with a newer schema writes
   an older log anew as it opens it, and every place moves. A build
   that writes what the last one would not read, or would read wrong,
   raises `VERSION`. It keeps a document of the last one, made by that
-  build, as a test's fixture (`handoff-v1` in both crates' fixtures).
-- A build from before `log_schema` was said ends the agents of a document it
-  cannot read, on every platform. It reads this build's: what it does not
-  know there it passes over.
+  build, as a test's fixture
+  (`crates/ferrite-server/src/tests/older_build.rs`, and `handoff-v1` in
+  the Engine's fixtures).
+- A build from before version 2 ends the agents of a document it cannot
+  read, on every platform. So a restart back into one is the restart of
+  ADR 0025, and it opens no log of a newer schema (ADR 0009).
 - `welcome`'s `instance` is an optional generation-1 field with its own
   fixture, `welcome_instance.json`. `instance_uptime_ms` is another, with
   `welcome_instance_uptime.json`. `send`'s and `queue`'s `prompt_id` are

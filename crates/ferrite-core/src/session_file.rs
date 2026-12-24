@@ -29,19 +29,24 @@ pub struct Found {
 }
 
 /// Where the vendors write session files, per the layouts the import
-/// fixtures capture: `~/.claude/projects/<slug>/<session>.jsonl` and
-/// `~/.codex/sessions/<date dirs>/rollout-*.jsonl`. Windows spells the
-/// home directory USERPROFILE, not HOME.
+/// fixtures capture: `projects/<slug>/<session>.jsonl` in `~/.claude` and
+/// `sessions/<date dirs>/rollout-*.jsonl` in `~/.codex`, or wherever
+/// `CLAUDE_CONFIG_DIR` and `CODEX_HOME` put those folders.
 pub fn default_roots() -> Vec<(Provider, PathBuf)> {
-    let home = PathBuf::from(
-        std::env::var("HOME")
-            .or_else(|_| std::env::var("USERPROFILE"))
-            .unwrap_or_else(|_| ".".into()),
-    );
     vec![
-        (Provider::Claude, home.join(".claude").join("projects")),
-        (Provider::Codex, home.join(".codex").join("sessions")),
+        (Provider::Claude, vendor_dir("CLAUDE_CONFIG_DIR", ".claude").join("projects")),
+        (Provider::Codex, vendor_dir("CODEX_HOME", ".codex").join("sessions")),
     ]
+}
+
+/// The folder a vendor keeps its files in: where `variable` puts it, else
+/// `folder` in the home directory, which Windows spells USERPROFILE.
+pub fn vendor_dir(variable: &str, folder: &str) -> PathBuf {
+    let var = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from);
+    var(variable).unwrap_or_else(|| {
+        let home = var("HOME").or_else(|| var("USERPROFILE")).unwrap_or_else(|| ".".into());
+        home.join(folder)
+    })
 }
 
 /// Candidate session files under the vendors' roots: every `.jsonl` in
@@ -52,6 +57,7 @@ pub fn default_roots() -> Vec<(Provider, PathBuf)> {
 /// candidate really is an adoptable session stays the parser's verdict,
 /// not the filename's.
 pub fn candidates(roots: &[(Provider, PathBuf)], cap: usize) -> Vec<Candidate> {
+    crate::disk::pump::waits();
     fn walk(provider: Provider, dir: &Path, into: &mut Vec<Candidate>) {
         let Ok(entries) = std::fs::read_dir(dir) else {
             return;

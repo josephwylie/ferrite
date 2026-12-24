@@ -1,16 +1,14 @@
 //! Stable identities for native transcript text views. GPUI owns selection,
 //! hit testing, highlight painting and copy; Ferrite only identifies runs.
-use ferrite_core::{
-    transcript::{Block, BlockId},
-    ThreadId,
-};
+use ferrite_core::transcript::BlockId;
+#[cfg(any(test, feature = "test-support"))]
+use ferrite_core::ThreadId;
 use gpui::base::{TextSelectionDocument, TextSelectionDocumentMember};
 use gpui::{HighlightStyle, SharedString};
 use std::{cell::RefCell, collections::HashMap, ops::Range, rc::Rc};
 
 #[cfg(any(test, feature = "test-support"))]
-type Registry =
-    std::rc::Rc<RefCell<std::collections::HashMap<ThreadId, Vec<(BlockId, u32, bool, String)>>>>;
+type Registry = Rc<RefCell<HashMap<ThreadId, crate::transcript::Texts>>>;
 
 #[derive(Clone, Default)]
 pub struct TranscriptText {
@@ -18,36 +16,23 @@ pub struct TranscriptText {
     registry: Registry,
 }
 impl TranscriptText {
-    pub fn overlay_scoped(
-        &self,
-        _thread: ThreadId,
-        namespace: SharedString,
-        _: &[Block],
-        cache: crate::rich::TextCache,
-    ) -> TextRuns {
-        TextRuns {
-            #[cfg(any(test, feature = "test-support"))]
-            thread: _thread,
-            namespace,
-            cache,
-            block: RefCell::new(None),
-            next_ordinal: RefCell::new(0),
-            document: None,
-            find: None,
-            hidden: HashMap::new(),
-            behind: RefCell::new(Vec::new()),
-            members: RefCell::new(None),
-            #[cfg(any(test, feature = "test-support"))]
-            registry: self.registry.clone(),
-        }
+    /// The texts of `thread`'s transcript, for `registered` to read.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn register(&self, thread: ThreadId, texts: &crate::transcript::Texts) {
+        self.registry.borrow_mut().insert(thread, texts.clone());
     }
+
     #[cfg(any(test, feature = "test-support"))]
     pub fn registered(&self, thread: ThreadId) -> Vec<(BlockId, u32, bool, String)> {
-        self.registry
-            .borrow()
-            .get(&thread)
-            .cloned()
-            .unwrap_or_default()
+        let registry = self.registry.borrow();
+        let Some(texts) = registry.get(&thread) else {
+            return Vec::new();
+        };
+        let rows = texts.rows();
+        let texts = rows.iter().flat_map(|row| &row.texts);
+        texts
+            .map(|text| (text.block, text.ordinal, true, text.source.to_string()))
+            .collect()
     }
 }
 
@@ -55,6 +40,9 @@ impl TranscriptText {
 /// member's key) and its source as drawn.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RunText {
+    /// The block it is of, and its place among the block's lines.
+    pub block: BlockId,
+    pub ordinal: u32,
     pub key: SharedString,
     pub source: SharedString,
     markdown: bool,
@@ -98,8 +86,6 @@ pub struct FindMarks {
 }
 
 pub struct TextRuns {
-    #[cfg(any(test, feature = "test-support"))]
-    thread: ThreadId,
     namespace: SharedString,
     cache: crate::rich::TextCache,
     block: RefCell<Option<BlockId>>,
@@ -111,10 +97,22 @@ pub struct TextRuns {
     /// The disclosures the text being collected sits behind (`behind`).
     behind: RefCell<Vec<crate::pane::DisclosureId>>,
     members: RefCell<Option<(Vec<TextSelectionDocumentMember>, Vec<RunText>)>>,
-    #[cfg(any(test, feature = "test-support"))]
-    registry: Registry,
 }
 impl TextRuns {
+    pub fn new(namespace: SharedString, cache: crate::rich::TextCache) -> Self {
+        Self {
+            namespace,
+            cache,
+            block: RefCell::new(None),
+            next_ordinal: RefCell::new(0),
+            document: None,
+            find: None,
+            hidden: HashMap::new(),
+            behind: RefCell::new(Vec::new()),
+            members: RefCell::new(None),
+        }
+    }
+
     pub fn with_document(mut self, document: TextSelectionDocument) -> Self {
         self.document = Some(document);
         self
@@ -155,19 +153,9 @@ impl TextRuns {
             self.members.borrow().is_none(),
             "nested transcript text capture"
         );
-        #[cfg(any(test, feature = "test-support"))]
-        self.registry.borrow_mut().insert(self.thread, Vec::new());
         *self.members.borrow_mut() = Some(Default::default());
         build();
         self.members.borrow_mut().take().unwrap_or_default()
-    }
-
-    /// How many texts the capture in progress holds.
-    pub fn captured(&self) -> usize {
-        self.members
-            .borrow()
-            .as_ref()
-            .map_or(0, |(_, texts)| texts.len())
     }
 
     /// A lazy list may measure the same row more than once in one frame.
@@ -181,7 +169,7 @@ impl TextRuns {
     /// only find notes it (`copied` false).
     fn collect(
         &self,
-        block: BlockId,
+        (block, ordinal): (BlockId, u32),
         id: &SharedString,
         source: &str,
         markdown: bool,
@@ -189,6 +177,8 @@ impl TextRuns {
     ) {
         if let Some((members, texts)) = self.members.borrow_mut().as_mut() {
             let text = RunText {
+                block,
+                ordinal,
                 key: id.clone(),
                 source: source.to_owned().into(),
                 markdown,
@@ -227,16 +217,8 @@ impl TextRuns {
     }
 
     pub fn answer(&self, first: BlockId, source: SharedString) -> crate::rich::Markdown {
-        #[cfg(any(test, feature = "test-support"))]
-        if self.members.borrow().is_some() {
-            self.registry
-                .borrow_mut()
-                .entry(self.thread)
-                .or_default()
-                .push((first, 0, true, source.to_string()));
-        }
         let id: SharedString = format!("markdown-{}-{first:?}", self.namespace).into();
-        self.collect(first, &id, &source, true, true);
+        self.collect((first, 0), &id, &source, true, true);
         let find = self.marks(&id);
         crate::rich::Markdown::new(id, source, self.cache.clone())
             .selection_document(self.document.clone())
@@ -244,16 +226,8 @@ impl TextRuns {
     }
 
     pub fn output(&self, block: BlockId, part: &str, text: &str) -> crate::rich::Output {
-        #[cfg(any(test, feature = "test-support"))]
-        if self.members.borrow().is_some() {
-            self.registry
-                .borrow_mut()
-                .entry(self.thread)
-                .or_default()
-                .push((block, 0, true, text.to_string()));
-        }
         let id: SharedString = format!("output-{}-{block:?}-{part}", self.namespace).into();
-        self.collect(block, &id, text, false, false);
+        self.collect((block, 0), &id, text, false, false);
         crate::rich::Output {
             find: self.marks(&id),
             id,
@@ -265,16 +239,8 @@ impl TextRuns {
     }
 
     pub fn markdown(&self, block: BlockId, source: String) -> crate::rich::Markdown {
-        #[cfg(any(test, feature = "test-support"))]
-        if self.members.borrow().is_some() {
-            self.registry
-                .borrow_mut()
-                .entry(self.thread)
-                .or_default()
-                .push((block, 0, true, source.clone()));
-        }
         let id: SharedString = format!("thinking-{}-{block:?}", self.namespace).into();
-        self.collect(block, &id, &source, true, true);
+        self.collect((block, 0), &id, &source, true, true);
         let find = self.marks(&id);
         crate::rich::Markdown::new(id, source, self.cache.clone())
             .selection_document(self.document.clone())
@@ -295,16 +261,8 @@ impl TextRuns {
         }
         let ordinal = *self.next_ordinal.borrow();
         *self.next_ordinal.borrow_mut() += 1;
-        #[cfg(any(test, feature = "test-support"))]
-        if self.members.borrow().is_some() {
-            self.registry
-                .borrow_mut()
-                .entry(self.thread)
-                .or_default()
-                .push((block, ordinal, true, text.to_string()));
-        }
         let id: SharedString = format!("literal-{}-{block:?}-{ordinal}", self.namespace).into();
-        self.collect(block, &id, &text, false, true);
+        self.collect((block, ordinal), &id, &text, false, true);
         crate::rich::Literal {
             find: self.marks(&id),
             id,

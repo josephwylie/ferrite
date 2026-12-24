@@ -7,11 +7,12 @@
 use std::collections::HashSet;
 
 use ferrite_core::transcript::BlockId;
-use gpui::App;
+use gpui::{App, Context};
 
 use super::arrival::Arrival;
-use super::rows::{RowId, RowKind, TranscriptRows};
+use super::rows::{RowId, TranscriptRows};
 use super::TranscriptView;
+use crate::pane::DisclosureId;
 
 /// A turn's work on its way under its fold.
 pub(super) struct FoldAway {
@@ -39,12 +40,14 @@ impl TranscriptView {
     /// `previous` (the rows until now) had the turn's `Working for` and
     /// not it. Its row and the prompt it stands under.
     pub(super) fn new_fold(&self, previous: &TranscriptRows) -> Option<(RowId, BlockId)> {
-        let ran = previous.rows().iter().any(|row| row.kind() == RowKind::Working);
+        // The turn still runs, or none ran: the look back over the rows for a
+        // fold is for a turn's end alone.
+        previous.running().filter(|_| self.rows.running() != previous.running())?;
         let (id, prompt) = self.rows.rows().iter().rev().find_map(|row| match row.id() {
             RowId::TurnFold(prompt) => Some((row.id().clone(), *prompt)),
             _ => None,
         })?;
-        (ran && !previous.rows().iter().any(|row| *row.id() == id)).then_some((id, prompt))
+        previous.position(&id).is_none().then_some((id, prompt))
     }
 
     /// A turn ended and its fold took rows that were on screen (in
@@ -86,7 +89,7 @@ impl TranscriptView {
         if self
             .fold_away
             .as_ref()
-            .is_some_and(|fold| self.input.shape().open_folds.contains(&fold.prompt))
+            .is_some_and(|fold| self.input.expanded.contains(&DisclosureId::Turn(fold.prompt)))
         {
             self.fold_away = None;
         }
@@ -107,13 +110,13 @@ impl TranscriptView {
     }
 
     /// The work has shut: the fold is shut in the rows' shape too.
-    pub(super) fn settle_fold_away(&mut self, cx: &App) {
+    pub(super) fn settle_fold_away(&mut self, cx: &mut Context<Self>) {
         let now = cx.background_executor().now();
         if self.fold_away.as_ref().is_none_or(|fold| fold.clock.moving(now)) {
             return;
         }
         self.fold_away = None;
-        self.reproject();
+        self.reproject(cx);
     }
 
     /// Whether a turn's work is folding away (`folding`).

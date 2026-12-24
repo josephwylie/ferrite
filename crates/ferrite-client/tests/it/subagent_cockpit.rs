@@ -919,7 +919,8 @@ fn stale_request_after_replacement(replacement: Replacement) {
             assert_eq!(h.cockpit.sweep().len(), 1);
         }
         Replacement::ParkAndRevive => {
-            let _ = h.cockpit.queue(h.thread, "unpersisted queue".to_owned());
+            let _ = h.cockpit.send(h.thread, "running".to_owned());
+            let _ = h.cockpit.queue(h.thread, "unread queue".to_owned());
             h.cockpit.park(h.thread).now().unwrap();
             assert_eq!(
                 h.cockpit.subagent_count(h.thread).unwrap(),

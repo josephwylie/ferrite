@@ -66,10 +66,10 @@ pub fn final_answer(blocks: &[Block]) -> Option<Range<usize>> {
 /// The answer whose last section is `blocks[last]`, as the blocks it spans:
 /// back from it across its sections and what it reads across, up to the
 /// first block that is neither.
-pub fn answer_run(blocks: &[Block], last: usize) -> Range<usize> {
+pub fn answer_run(blocks: &[impl std::borrow::Borrow<Block>], last: usize) -> Range<usize> {
     let start = blocks[..last]
         .iter()
-        .rposition(|block| matches!(InAnswer::of(block), InAnswer::Trails | InAnswer::Ends))
+        .rposition(|block| matches!(InAnswer::of(block.borrow()), InAnswer::Trails | InAnswer::Ends))
         .map_or(0, |at| at + 1);
     start..last + 1
 }

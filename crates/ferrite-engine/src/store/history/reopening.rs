@@ -5,7 +5,7 @@ use std::io;
 
 use ferrite_core::activity::{Reader, RewindTarget, Subject};
 use ferrite_core::thread_log::page::Place;
-use ferrite_core::thread_log::{LogRecord, Record};
+use ferrite_core::thread_log::{HeldPrompt, LogRecord, Record};
 use ferrite_core::transcript::{Block, TurnResult};
 
 use super::{LogPages, Run, Unread, END};
@@ -23,6 +23,10 @@ pub struct Reopening {
     pub prompts: Vec<String>,
     /// Whether one was ever sent.
     pub prompted: bool,
+    /// The prompts no agent is known to have read, the first held first.
+    pub held: Vec<HeldPrompt>,
+    /// The ids its prompts were sent under.
+    pub sent: Vec<String>,
 }
 
 impl LogPages {
@@ -36,7 +40,17 @@ impl LogPages {
             owed: resumption.owed().map(|owed| self.carry(owed)).transpose()?,
             prompts: self.prompts()?,
             prompted: resumption.prompted,
+            held: self.held_prompts()?,
+            sent: resumption.sent.clone(),
         })
+    }
+
+    fn held_prompts(&self) -> io::Result<Vec<HeldPrompt>> {
+        let read = |line| -> io::Result<Record> {
+            let mut lines = self.index.log.lines(&[line])?;
+            Ok(lines.remove(0).record.into())
+        };
+        Ok(self.index.resumption.held.try_map(read)?.prompts())
     }
 
     /// Where a rewind to before the prompt sent under `id` cuts, and the words
@@ -53,7 +67,7 @@ impl LogPages {
         };
         let sent = self.lines_at([target.prompt.line()])?.pop();
         Ok(sent.and_then(|sent| match sent.into() {
-            Record::Prompt { text } | Record::Wake { text, .. } => Some((target, text)),
+            Record::Prompt { text, .. } | Record::Wake { text, .. } => Some((target, text)),
             _ => None,
         }))
     }
@@ -92,7 +106,7 @@ impl LogPages {
         let sent = rows.iter().filter(|row| row.is_prompt());
         let lines = self.lines_at(sent.map(|row| row.id().line()))?;
         let prompts = lines.into_iter().filter_map(|line| match line.into() {
-            Record::Prompt { text } => Some(text),
+            Record::Prompt { text, .. } => Some(text),
             _ => None,
         });
         Ok(prompts.collect())

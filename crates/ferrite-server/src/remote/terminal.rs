@@ -32,6 +32,7 @@ pub(super) async fn serve(mut socket: WebSocket, gateway: Gateway, session: Stri
 }
 
 async fn run(socket: &mut WebSocket, gateway: &Gateway, session: &str) -> std::io::Result<()> {
+    ferrite_core::disk::pump::waits();
     let first = tokio::time::timeout(Duration::from_secs(10), socket.next())
         .await
         .map_err(std::io::Error::other)?;

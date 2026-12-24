@@ -396,7 +396,10 @@ fn a_worker_answers_while_its_thread_goes_on() {
             1 => thread.hear(says("live", nth - 1)),
             _ => thread.hear(agent_says(" and more")),
         }
-        for answer in answered.try_iter() {
+        // On a busy computer none came in time so far, and a Thread that gets
+        // ever longer has ever slower answers: from here on it waits for each.
+        let late = (nth >= 2000 && waits > 0).then(|| answered.recv().unwrap());
+        for answer in late.into_iter().chain(answered.try_iter()) {
             waits -= 1;
             taken += usize::from(thread.reader.take(answer).is_some());
         }

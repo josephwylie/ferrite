@@ -21,6 +21,30 @@ pub const SHORT: u64 = 5 * GB;
 /// A gigabyte as disks are sold and said.
 pub const GB: u64 = 1_000_000_000;
 
+/// The caller is about to ask the disk something of a path. A folder can be
+/// on a drive that sleeps or a share that is gone, and then the answer takes
+/// as long as a sync, so it is one more wait the pump may not make.
+#[track_caller]
+pub fn asks() {
+    pump::waits();
+    #[cfg(any(test, feature = "test-support"))]
+    slow::look();
+}
+
+/// Whether anything is at `path`.
+#[track_caller]
+pub fn exists(path: &Path) -> bool {
+    asks();
+    path.exists()
+}
+
+/// `path` as the disk spells it, every link on it followed.
+#[track_caller]
+pub fn canonicalize(path: &Path) -> io::Result<PathBuf> {
+    asks();
+    dunce::canonicalize(path)
+}
+
 /// What a volume holds and has left, in bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Space {
@@ -175,24 +199,23 @@ pub fn rename_over(from: &Path, to: &Path) -> io::Result<()> {
     };
     let (old, new) = (wide(from), wide(to));
     let until = std::time::Instant::now() + READER_DONE;
-    // SAFETY: both paths are NUL-terminated wide strings alive for the call.
-    while unsafe {
-        MoveFileExW(
-            old.as_ptr(),
-            new.as_ptr(),
-            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-        )
-    } == 0
-    {
-        let error = io::Error::last_os_error();
+    let replace = || {
+        let flags = MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH;
+        // SAFETY: both paths are NUL-terminated wide strings alive for the call.
+        match unsafe { MoveFileExW(old.as_ptr(), new.as_ptr(), flags) } {
+            0 => Err(io::Error::last_os_error()),
+            _ => Ok(()),
+        }
+    };
+    #[cfg(any(test, feature = "test-support"))]
+    let replace = || slow::renaming(from, to, replace);
+    while let Err(error) = replace() {
         let held = matches!(error.raw_os_error(), Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION));
         if !held || std::time::Instant::now() >= until {
             return Err(error);
         }
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    #[cfg(any(test, feature = "test-support"))]
-    slow::renamed(from, to);
     Ok(())
 }
 

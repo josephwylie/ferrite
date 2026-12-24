@@ -82,8 +82,8 @@ impl Spawner for Stoppables {
 }
 
 /// A Server whose API is asked by hand, between pumps of its Engine.
-struct Peer {
-    server: Server,
+pub(super) struct Peer {
+    pub(super) server: Server,
     answers: Receiver<Vec<u8>>,
     asks: Asks,
     queued: Queued,
@@ -91,7 +91,7 @@ struct Peer {
     dir: PathBuf,
 }
 
-fn peer(name: &str) -> Peer {
+pub(super) fn peer(name: &str) -> Peer {
     let dir = scratch(name);
     let (providers, started) = mpsc::channel();
     let spawner = Stoppables {
@@ -176,7 +176,7 @@ fn at_work(peer: &mut Peer) -> (ThreadId, doorbell::Sender<SessionEvent>) {
     let (thread, provider) = peer.open();
     let engine = &mut peer.server.engine;
     engine
-        .execute(&Op::Send {
+        .execute_saved(&Op::Send {
             thread,
             text: "go".into(),
             prompt_id: None,
@@ -185,7 +185,7 @@ fn at_work(peer: &mut Peer) -> (ThreadId, doorbell::Sender<SessionEvent>) {
     provider.send(text("working")).unwrap();
     engine.pump();
     engine
-        .execute(&Op::Queue {
+        .execute_saved(&Op::Queue {
             thread,
             text: "and then this".into(),
             prompt_id: None,

@@ -124,6 +124,7 @@ impl Watches {
 }
 
 pub fn execute(request: Request, watches: &Watches) -> Result<Reply, String> {
+    crate::disk::pump::waits();
     match request {
         Request::Read { root, scope } => {
             let root = root_path(&root)?;
@@ -192,6 +193,7 @@ pub fn execute(request: Request, watches: &Watches) -> Result<Reply, String> {
 }
 
 fn root_path(root: &Path) -> Result<PathBuf, String> {
+    crate::disk::pump::waits();
     if !root.is_absolute() {
         return Err("A Changes workspace needs an absolute path".into());
     }
@@ -220,6 +222,7 @@ fn plain(error: String) -> String {
 }
 
 fn validate_path(root: &Path, path: &str) -> Result<(), String> {
+    crate::disk::pump::waits();
     if path.is_empty()
         || path.contains(['\0', '\\'])
         || Path::new(path)
@@ -250,6 +253,7 @@ fn validate_path(root: &Path, path: &str) -> Result<(), String> {
 }
 
 fn git(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+    crate::disk::pump::waits();
     let output = Command::new("git")
         .current_dir(root)
         .args(args)

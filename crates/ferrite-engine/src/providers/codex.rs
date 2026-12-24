@@ -31,7 +31,7 @@ pub(crate) use queue::is_steer_id;
 
 use ferrite_core::spawn::{AgentEnvironment, NoConsoleWindow};
 use std::collections::HashMap;
-use std::io::{self, Write};
+use std::io;
 use std::path::PathBuf;
 use std::process::{ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
@@ -47,6 +47,7 @@ use ferrite_core::{ControlKind, DecisionAnswer, PermissionModeChoice, SessionCon
 
 use super::handoff::{self, CliHandoff, Held};
 use super::lines::{Lines, Next};
+use super::outbox::{names_files, write_line, Outbox};
 use super::process::{self, Process};
 use super::readers::{self, send, settled_stderr, Gone, Owing, Readers, Reading, Stderr, StderrTail};
 use super::{FileSearchReply, ForkAck, ForkRequest, RewindAck, RewindRequest};
@@ -283,6 +284,8 @@ struct Shared {
     /// Held open for the life of the Session: closing it ends the Session,
     /// so multi-turn depends on this staying alive.
     stdin: Arc<Mutex<ChildStdin>>,
+    /// What the Session itself writes there.
+    outbox: Outbox<ChildStdin>,
     stderr_tail: Arc<Mutex<StderrTail>>,
     models: Arc<Mutex<Vec<ferrite_core::ModelInfo>>>,
     /// Ordinary host requests and Main's native interrupt target. Child turns
@@ -314,6 +317,8 @@ impl Shared {
             "a rewind or a fork"
         } else if self.owed.any() {
             "a tool's answer"
+        } else if self.outbox.busy() {
+            "a prompt's file"
         } else {
             return Ok(());
         };
@@ -395,6 +400,7 @@ impl CodexSession {
     }
 
     fn spawn_once(program: &str, config: &CodexConfig) -> Result<Self, CodexSpawnError> {
+        ferrite_core::disk::pump::waits();
         let mut command = ferrite_core::spawn::agent(program);
         command
             .arg("app-server")
@@ -549,9 +555,11 @@ impl CodexSession {
         let stdout = Lines::new(stdout, unread)?;
         let stderr_tail = Arc::new(Mutex::new(carried.stderr));
         let stderr = Stderr::new(stderr, carried.stderr_unread, Arc::clone(&stderr_tail))?;
+        let stdin = Arc::new(Mutex::new(stdin));
         let shared = Shared {
             process: Arc::new(Mutex::new(process)),
-            stdin: Arc::new(Mutex::new(stdin)),
+            outbox: Outbox::new(Arc::clone(&stdin)),
+            stdin,
             stderr_tail,
             models: Arc::new(Mutex::new(carried.models)),
             requests: Arc::new(Mutex::new(carried.requests)),
@@ -833,22 +841,22 @@ impl CodexSession {
     /// turn — the server folds it in at the next tool boundary, as the
     /// Codex CLI's Enter does — and otherwise it joins the after-turn queue.
     pub fn enqueue(&mut self, client_id: &str, text: &str) -> io::Result<()> {
-        let input = wire::input_items(text, &lock(&self.shared.skills), self.cwd.as_deref());
-        let turn = lock(&self.shared.requests).current_turn.clone();
-        let request = {
-            let mut queue = lock(&self.shared.queue);
-            if !queue.supported {
-                return Err(io::Error::new(
-                    io::ErrorKind::Unsupported,
-                    "Codex has not confirmed native queue support",
-                ));
-            }
+        self.running()?;
+        if !lock(&self.shared.queue).supported {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Codex has not confirmed native queue support",
+            ));
+        }
+        let client_id = client_id.to_owned();
+        self.write_prompt(text, move |shared, input| {
+            let turn = lock(&shared.requests).current_turn.clone();
+            let mut queue = lock(&shared.queue);
             match turn {
-                Some(turn) => queue.steer(client_id, serde_json::json!(input), &turn),
-                None => queue.add(client_id, serde_json::json!(input)),
+                Some(turn) => queue.steer(&client_id, input, &turn),
+                None => queue.add(&client_id, input),
             }
-        };
-        self.write_line(&request)
+        })
     }
 
     pub fn cancel_queued(&mut self, id: &str) -> io::Result<()> {
@@ -867,11 +875,11 @@ impl CodexSession {
     }
 
     fn start_turn(&mut self, id: Option<&str>, text: &str) -> io::Result<()> {
-        let input = wire::input_items(text, &lock(&self.shared.skills), self.cwd.as_deref());
+        self.running()?;
         // The Pane makes its own compact preview; request the detailed
         // provider summary so expanding it can reveal additional text.
         let mut params =
-            serde_json::json!({"threadId": self.thread_id, "input": input, "summary": "detailed"});
+            serde_json::json!({"threadId": self.thread_id, "summary": "detailed"});
         if let Some(id) = id {
             params["clientUserMessageId"] = serde_json::json!(id);
         }
@@ -884,12 +892,10 @@ impl CodexSession {
         self.apply_project_roots(&mut params);
         let id = self.take_request_id();
         lock(&self.shared.requests).start(id)?;
-        let result = self.write_line(&serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "method": "turn/start",
-            "params": params,
-        }));
+        let result = self.write_prompt(text, move |_, input| {
+            params["input"] = input;
+            serde_json::json!({"jsonrpc": "2.0", "id": id, "method": "turn/start", "params": params})
+        });
         if result.is_err() {
             lock(&self.shared.requests).discard(id);
         }
@@ -1170,25 +1176,33 @@ impl CodexSession {
         }
     }
 
+    /// Write the request `request` makes of `text`'s typed input items.
+    fn write_prompt(
+        &mut self,
+        text: &str,
+        request: impl FnOnce(&Shared, serde_json::Value) -> serde_json::Value + Send + 'static,
+    ) -> io::Result<()> {
+        let (shared, cwd, text) = (self.shared.clone(), self.cwd.clone(), text.to_owned());
+        self.shared.outbox.write_made(names_files(&text, cwd.as_deref()), move || {
+            let input = wire::input_items(&text, &lock(&shared.skills), cwd.as_deref());
+            request(&shared, serde_json::json!(input))
+        })
+    }
+
     fn write_line(&mut self, value: &serde_json::Value) -> io::Result<()> {
+        self.running()?;
+        self.shared.outbox.write(value)
+    }
+
+    fn running(&self) -> io::Result<()> {
         if self.frozen {
             return Err(io::Error::new(
                 io::ErrorKind::BrokenPipe,
                 "this Session was handed over",
             ));
         }
-        write_request(&self.shared.stdin, value)
+        Ok(())
     }
-}
-
-/// Session commands and reader-owned history requests share one writer. Hold
-/// its lock for the complete JSON-RPC frame so neither can interleave bytes.
-fn write_request(stdin: &Mutex<ChildStdin>, value: &serde_json::Value) -> io::Result<()> {
-    let mut line = serde_json::to_string(value).map_err(io::Error::other)?;
-    line.push('\n');
-    let mut stdin = lock(stdin);
-    stdin.write_all(line.as_bytes())?;
-    stdin.flush()
 }
 
 /// A Session awaiting its handshake, its reader fed by hand (`LineProbe`):
@@ -1412,7 +1426,7 @@ impl Reader {
         if lock(&shared.rewinds).owns(&frame) {
             let next = lock(&shared.rewinds).observe(&frame);
             if let Some(request) = next {
-                if let Err(error) = write_request(stdin, &request) {
+                if let Err(error) = write_line(stdin, &request) {
                     lock(&shared.rewinds).write_failed(error);
                 }
             }
@@ -1437,7 +1451,7 @@ impl Reader {
                 send(sender, event)?;
             }
             if let Some(request) = update.request {
-                if let Err(error) = write_request(stdin, &request) {
+                if let Err(error) = write_line(stdin, &request) {
                     send(sender, catalogs.write_failed(&request, &error))?;
                 }
             }
@@ -1449,7 +1463,7 @@ impl Reader {
                 send(sender, event)?;
             }
             if let Some(request) = update.request {
-                if let Err(error) = write_request(stdin, &request) {
+                if let Err(error) = write_line(stdin, &request) {
                     lock(&shared.controls).discard(&request);
                     send(
                         sender,
@@ -1464,7 +1478,7 @@ impl Reader {
             send(sender, event)?;
         }
         for request in queue_requests {
-            let _ = write_request(stdin, &request);
+            let _ = write_line(stdin, &request);
         }
         let (response, interrupt) = {
             let mut requests = lock(&shared.requests);
@@ -1473,7 +1487,7 @@ impl Reader {
             (response, interrupt)
         };
         if let Some(interrupt) = interrupt {
-            if let Err(error) = write_request(stdin, &interrupt) {
+            if let Err(error) = write_line(stdin, &interrupt) {
                 lock(&shared.requests).discard(interrupt["id"].as_u64().expect("host request ID"));
                 send(
                     sender,
@@ -1496,7 +1510,12 @@ impl Reader {
             return send(sender, reply);
         }
         let update = activity.observe(frame);
-        publish_activity(update, activity, sender, stdin)
+        publish_activity(update, activity, sender, stdin)?;
+        // After the end of the turn they missed.
+        for missed in lock(&shared.queue).missed() {
+            send(sender, missed)?;
+        }
+        Ok(())
     }
 
     /// The thread the handshake started or resumed, from its answer: the
@@ -1571,7 +1590,7 @@ fn publish_activity(
         send(sender, event)?;
     }
     for request in update.requests {
-        if write_request(stdin, &request).is_err() {
+        if write_line(stdin, &request).is_err() {
             for event in router.request_failed(&request).events {
                 send(sender, event)?;
             }
@@ -1673,6 +1692,7 @@ fn spawn_error(program: &str, e: io::Error) -> CodexSpawnError {
 }
 
 fn check_version(program: &str) -> Result<(), CodexSpawnError> {
+    ferrite_core::disk::pump::waits();
     let output = Command::new(program)
         .arg("--version")
         .no_console_window()
@@ -1826,6 +1846,30 @@ mod tests {
     use std::time::Instant;
 
     use super::*;
+    use crate::providers::line_probe;
+
+    #[test]
+    fn a_prompt_with_a_picture_is_sent_without_waiting_for_the_disk() {
+        let dir = std::env::temp_dir().join(format!("ferrite-codex-prompt-files-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let picture = dir.join("a.png");
+        std::fs::write(&picture, b"a picture").unwrap();
+        let (process, pipes, echo) = line_probe::echoing_cli();
+        let (mut session, ..) =
+            CodexSession::open(process, pipes, Vec::new(), Carried::default(), &CodexConfig::default(), None, None).unwrap();
+        lock(&session.shared.queue).supported = true;
+        let text = ferrite_core::prompt_files::compose("look", &[picture]);
+        {
+            let _pump = ferrite_core::disk::pump::serving();
+            session.send_as("one", &text).unwrap();
+            session.enqueue("two", "and this").unwrap();
+        }
+        drop(session);
+        let said = line_probe::told(echo);
+        assert_eq!((&said[0]["method"], &said[0]["params"]["clientUserMessageId"]), (&"turn/start".into(), &"one".into()));
+        assert!(said[0]["params"]["input"].as_array().unwrap().iter().any(|item| item["type"] == "localImage"));
+        assert_eq!((&said[1]["method"], &said[1]["params"]["clientUserMessageId"]), (&"thread/queue/add".into(), &"two".into()));
+    }
 
     #[test]
     fn a_handshake_wait_expires_but_provider_errors_return_immediately() {

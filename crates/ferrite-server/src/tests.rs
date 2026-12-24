@@ -37,6 +37,7 @@ mod machine_load;
 mod machine_restart;
 mod remote_handover;
 mod remote_operations;
+mod older_build;
 mod owned;
 mod restart;
 mod pages;
@@ -105,6 +106,22 @@ struct Scripted {
     parked: Parked,
     /// Frozen for a restart: it tells its provider nothing more.
     frozen: bool,
+    memory: Memory,
+}
+
+/// The file the providers keep of the prompts their agents read, as Claude
+/// keeps a session's: none unless a test names one.
+#[derive(Clone, Default)]
+struct Memory(Arc<Mutex<Option<PathBuf>>>);
+
+impl Memory {
+    fn read(&self, id: &str, text: &str) {
+        if let Some(file) = &*self.0.lock().unwrap() {
+            let entry = serde_json::json!({ "type": "user", "uuid": id, "message": { "role": "user", "content": text } });
+            let mut file = std::fs::OpenOptions::new().append(true).create(true).open(file).unwrap();
+            io::Write::write_all(&mut file, format!("{entry}\n").as_bytes()).unwrap();
+        }
+    }
 }
 
 /// The providers' pipes while their Sessions are frozen, by each Session's
@@ -151,6 +168,11 @@ impl Session for Scripted {
         let mut told = self.told.lock().unwrap();
         told.prompts.push(text.into());
         told.heard.push(text.into());
+        Ok(())
+    }
+    fn send_as(&mut self, id: &str, text: &str) -> io::Result<()> {
+        self.send(text)?;
+        self.memory.read(id, text);
         Ok(())
     }
     fn interrupt(&mut self) -> io::Result<()> {
@@ -279,6 +301,7 @@ struct Spawn {
     placed: Placed,
     installed: Installed,
     parked: Parked,
+    memory: Memory,
 }
 
 impl Spawn {
@@ -301,6 +324,7 @@ impl Spawn {
             placed: Placed::default(),
             installed: Installed::default(),
             parked: Parked::default(),
+            memory: Memory::default(),
         };
         (spawn, started)
     }
@@ -340,6 +364,7 @@ impl Spawn {
             index,
             parked: self.parked.clone(),
             frozen: false,
+            memory: self.memory.clone(),
         }
     }
 }
@@ -753,10 +778,14 @@ impl Window {
 }
 
 fn open(window: &mut Window, harness: &Harness) -> (ThreadId, doorbell::Sender<SessionEvent>) {
+    open_on(window, harness, Provider::Claude)
+}
+
+fn open_on(window: &mut Window, harness: &Harness, provider: Provider) -> (ThreadId, doorbell::Sender<SessionEvent>) {
     let reply = window.command(
         1,
         Op::Open {
-            provider: Provider::Claude,
+            provider,
             workspace: WireChoice::Main {
                 checkout: harness.dir.clone(),
             },
@@ -2095,8 +2124,16 @@ fn pump_engine_until(engine: &mut Engine, what: &str, done: impl Fn(&Engine) -> 
     let deadline = Instant::now() + PATIENCE;
     while !done(engine) {
         assert!(Instant::now() < deadline, "{what}");
+        engine.settle_saves();
         engine.pump();
     }
+}
+
+/// An agent says it read the prompt it was handed under `client_id`.
+fn reads_queued(agent: &doorbell::Sender<SessionEvent>, client_id: String) {
+    agent
+        .send(SessionEvent::Queue(ferrite_core::QueueEvent::Started { historical: false, client_id, text: None }))
+        .unwrap();
 }
 
 /// The operator's prompts in `thread`'s transcript, in order.
@@ -2182,9 +2219,10 @@ fn a_boot_reopens_every_open_thread_without_starting_its_agent() {
 fn a_boot_starts_the_agent_of_a_thread_with_queued_prompts() {
     let dir = scratch("open-queued");
     let store = dir.join("threads");
-    let (spawner, _providers) = spawn();
+    let (spawner, providers) = spawn();
     let mut first = engine(&store, spawner);
     let idle = open_in(&mut first, &dir);
+    providers.recv().unwrap();
     let queued = first
         .open(
             Provider::Codex,
@@ -2194,13 +2232,16 @@ fn a_boot_starts_the_agent_of_a_thread_with_queued_prompts() {
         )
         .unwrap();
     agent_starts(&mut first, queued);
+    let init = SessionEvent::Init { session_id: "codex-1".into(), model: "codex-model".into() };
+    providers.recv().unwrap().send(init).unwrap();
+    pump_engine_until(&mut first, "the Init never landed", |engine| {
+        engine.thread(queued).unwrap().provider_session().is_some()
+    });
     first.halt_sessions();
     drop(first);
-    std::fs::write(
-        store.join(queued.to_string()).join("queue.json"),
-        r#"{"pending":{"client-1":"after this, run the tests"},"consumed":[]}"#,
-    )
-    .unwrap();
+    let held = r#"{"type":"prompt_held","id":"client-1","text":"after this, run the tests","to":{"provider":"codex","session":"codex-1"}}"#;
+    let log = store.join(queued.to_string()).join("log.jsonl");
+    std::io::Write::write_all(&mut std::fs::OpenOptions::new().append(true).open(log).unwrap(), format!("{held}\n").as_bytes()).unwrap();
 
     let (spawner, resumed) = spawn();
     let mut next = engine(&store, spawner);
@@ -2931,11 +2972,10 @@ fn prompts_queued_while_the_agent_starts_wait_for_it() {
     );
 
     gate.send(()).unwrap();
-    pump_engine_until(&mut engine, "the agent never started", |engine| {
-        !engine.thread(thread).unwrap().starting()
+    pump_engine_until(&mut engine, "second never reached its queue", |_| {
+        queued.lock().unwrap().len() == 1
     });
     assert_eq!(prompts(&engine, thread), vec!["first"]);
-    assert_eq!(queued.lock().unwrap().len(), 1, "second waits in its queue");
 }
 
 /// Claude can queue a prompt only once its first turn has started. What
@@ -2958,10 +2998,9 @@ fn prompts_wait_for_a_provider_that_cannot_queue_yet() {
     assert!(engine.queue(thread, "third".into()));
 
     gate.send(()).unwrap();
-    pump_engine_until(&mut engine, "the agent never started", |engine| {
-        !engine.thread(thread).unwrap().starting()
+    pump_engine_until(&mut engine, "first never went out", |engine| {
+        !prompts(engine, thread).is_empty()
     });
-    engine.pump();
     assert_eq!(prompts(&engine, thread), vec!["first"]);
     assert_eq!(
         engine.thread(thread).unwrap().queued_all(),
@@ -3010,12 +3049,16 @@ fn prompts_sent_right_behind_the_first_wait_for_a_new_agent_to_queue() {
         let _ = engine.send(thread, "first".into());
         assert!(engine.queue(thread, "second".into()), "{provider:?}: held, not refused");
         assert!(engine.queue(thread, "third".into()));
-        engine.pump();
+        pump_engine_until(&mut engine, "first never went out", |_| {
+            !told.lock().unwrap().heard.is_empty()
+        });
         assert_eq!(told.lock().unwrap().heard, ["first"]);
         assert_eq!(engine.thread(thread).unwrap().queued_all(), ["third", "second"]);
 
         can_queue.store(true, std::sync::atomic::Ordering::SeqCst);
-        engine.pump();
+        pump_engine_until(&mut engine, "the rest never went out", |_| {
+            told.lock().unwrap().heard.len() == 3
+        });
         assert_eq!(told.lock().unwrap().heard, ["first", "second", "third"], "{provider:?}: once, in order");
         drop(agent);
     }
@@ -3164,7 +3207,9 @@ fn a_thread_parked_again_is_read_again() {
 
     engine.saved(|why| why, |engine| engine.revive(thread, None).map_err(|error| error.to_string())).unwrap();
     let _ = engine.send(thread, "again".into());
-    agent_starts(&mut engine, thread);
+    pump_engine_until(&mut engine, "it never went out", |engine| {
+        !prompts(engine, thread).is_empty()
+    });
     engine.park(thread).unwrap();
     assert_eq!(next_parked(&mut engine)[0].turns, Some(1));
 }
@@ -3871,6 +3916,7 @@ fn a_held_prompt_keeps_a_plain_wait_waiting() {
     caller.ask("3", "agent.wait", serde_json::json!({ "thread": thread }));
     caller.quiet();
     gate.send(()).unwrap();
+    assert_eq!(told_prompts(&harness, 1), ["review"]);
     caller.quiet();
     turn_ends(&provider);
     let settled = caller.next();
@@ -4071,6 +4117,7 @@ fn a_thread_reports_what_a_coordinator_reads_of_it() {
     );
 
     // A turn that ends is counted, and named by the count it ended at.
+    told_prompts(&harness, 1);
     provider
         .send(SessionEvent::TurnEnded {
             outcome: ferrite_core::TurnOutcome::Completed,
@@ -4294,7 +4341,7 @@ fn a_revived_thread_counts_on_from_its_boot() {
         boot.as_str().is_some_and(|boot| !boot.is_empty()),
         "{started}"
     );
-    let turn = |caller: &mut Caller, id: &str| {
+    let turn = |caller: &mut Caller, id: &str, prompts: usize| {
         let provider = harness
             .sessions
             .recv_timeout(PATIENCE)
@@ -4304,6 +4351,7 @@ fn a_revived_thread_counts_on_from_its_boot() {
             "agent.prompt",
             serde_json::json!({ "thread": thread, "text": "go", "until": ["working"], "timeout_ms": 8000 }),
         );
+        told_prompts(&harness, prompts);
         provider
             .send(SessionEvent::TurnEnded {
                 outcome: ferrite_core::TurnOutcome::Completed,
@@ -4319,7 +4367,7 @@ fn a_revived_thread_counts_on_from_its_boot() {
             std::thread::sleep(Duration::from_millis(20));
         }
     };
-    let (first, _provider) = turn(&mut caller, "2");
+    let (first, _provider) = turn(&mut caller, "2", 1);
     let handled = first["result"]["thread"]["completion_seq"]
         .as_u64()
         .unwrap();
@@ -4341,7 +4389,7 @@ fn a_revived_thread_counts_on_from_its_boot() {
         revived["result"]["thread"].get("completion_seq").is_none(),
         "{revived}"
     );
-    let (second, _provider) = turn(&mut caller, "5");
+    let (second, _provider) = turn(&mut caller, "5", 2);
     let info = &second["result"]["thread"];
     assert!(
         info["completion_seq"].as_u64().unwrap() > handled,
@@ -4539,6 +4587,61 @@ fn a_thread_opened_while_its_worktree_goes_opens_on_main() {
     let open = caller.answer("3", "thread.get", serde_json::json!({ "thread": thread }));
     assert!(open["result"]["thread"]["worktree"].is_null(), "{open}");
     assert!(!tree.exists());
+}
+
+/// A new Thread asked for in a worktree that is being removed waits for that
+/// to be over, and does not start in a directory that is gone.
+#[test]
+fn no_thread_starts_in_a_worktree_that_is_being_removed() {
+    let harness = start("started-while-removed");
+    let repo = repo_in(&harness.dir);
+    let mut caller = call(&harness);
+    let create = serde_json::json!({ "cwd": repo, "branch": "going", "base": "main" });
+    let created = caller.answer("1", "worktree.create", create);
+    let tree = PathBuf::from(created["result"]["worktree"]["path"].as_str().unwrap());
+
+    caller.ask("2", "worktree.remove", serde_json::json!({ "path": tree }));
+    caller.ask("3", "thread.start", serde_json::json!({ "cwd": tree }));
+    let answers = [caller.next(), caller.next()];
+    for answer in &answers {
+        assert_eq!(answer.get("error").is_some(), answer["id"] == "3", "{answers:?}");
+    }
+    assert!(!tree.exists());
+    assert!(harness.sessions.try_recv().is_err(), "no agent started");
+}
+
+/// A Thread from before the registry, bound to an unregistered worktree,
+/// takes its clean tree with it, once no other Thread works there. The pump
+/// runs none of the git.
+#[test]
+fn deleting_a_legacy_worktree_thread_removes_its_tree() {
+    use ferrite_engine::workspace::git_for_tests as git;
+    let dir = scratch("delete-legacy-worktree");
+    let repo = repo_in(&dir);
+    let tree = dir.join("legacy-tree");
+    git(&repo, &["worktree", "add", "-q", "-b", "legacy", tree.to_str().unwrap()]);
+    let (thread, fork) = {
+        let store = Store::open(dir.join("threads")).unwrap();
+        let binding = ferrite_core::checkout::WorkspaceBinding::Worktree { repo: repo.clone(), path: tree.clone() };
+        let (thread, mut writer) = store.create(Provider::Claude, None, binding).unwrap();
+        let fork = store.fork(store.log_at(thread, &mut writer), None, None).unwrap();
+        (thread, fork)
+    };
+    let harness = serve_in(dir.clone(), None);
+    let mut window = attach(&harness.address);
+    let mut delete = |id, thread| window.command(id, Op::Delete { thread });
+    let deleted = |reply: ServerMessage| matches!(reply, ServerMessage::Reply { error: None, .. });
+
+    assert!(deleted(delete(1, fork)));
+    assert!(tree.exists(), "the Thread it was forked from works there");
+    std::fs::write(tree.join("notes.txt"), "mine\n").unwrap();
+    assert!(!deleted(delete(2, thread)), "it holds uncommitted work");
+    assert!(dir.join("threads").join(thread.to_string()).exists(), "nothing went");
+    std::fs::remove_file(tree.join("notes.txt")).unwrap();
+    assert!(deleted(delete(3, thread)));
+    assert!(!tree.exists(), "the clean tree is removed");
+    assert!(!dir.join("threads").join(thread.to_string()).exists());
+    assert!(!git(&repo, &["branch", "--list", "legacy"]).trim().is_empty(), "its branch stays");
 }
 
 /// Herdr's worktree rules: a Thread starts in a new worktree on the branch
@@ -5572,7 +5675,7 @@ fn a_thread_nobody_uses_holds_only_its_digest_until_used() {
     assert!(said(&engine).is_empty());
     started.lock().unwrap().clear();
     engine
-        .execute(&Op::Send {
+        .execute_saved(&Op::Send {
             thread,
             text: "and the docs".into(),
             prompt_id: None,
@@ -5758,7 +5861,14 @@ fn a_thread_read_back_stays_held_a_minute() {
 fn a_revived_thread_is_still_held_when_its_window_watches_it() {
     let (mut engine, thread, _, clock, _providers) = let_go("revive-then-watch");
     engine.park(thread).unwrap();
-    engine.take_messages();
+    // Its row in the list of parked Threads is read off the pump: not in what
+    // is counted below.
+    let deadline = Instant::now() + PATIENCE;
+    let listed = |message: &ServerMessage| matches!(message, ServerMessage::Parked { threads, .. } if !threads.is_empty());
+    while !engine.take_messages().iter().any(listed) {
+        assert!(Instant::now() < deadline, "its row never came");
+        engine.pump();
+    }
 
     let start = engine.log_bytes_read();
     engine.saved(|why| why, |engine| engine.revive(thread, None).map_err(|error| error.to_string())).unwrap();

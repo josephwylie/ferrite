@@ -56,6 +56,7 @@ impl Owner {
 
     #[cfg(target_os = "linux")]
     fn listening(&self) -> io::Result<Vec<(u16, String)>> {
+        ferrite_core::disk::pump::waits();
         let ports: BTreeMap<u64, u16> = listeners()?
             .into_iter()
             .filter(|listener| listener.here())
@@ -90,6 +91,7 @@ impl Owner {
 
     #[cfg(target_os = "macos")]
     fn listening(&self) -> io::Result<Vec<(u16, String)>> {
+        ferrite_core::disk::pump::waits();
         use ferrite_core::spawn::NoConsoleWindow as _;
         let mut held: BTreeMap<u32, Vec<u16>> = BTreeMap::new();
         for listener in listeners()? {

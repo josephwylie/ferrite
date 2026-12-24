@@ -75,9 +75,11 @@ impl NextSteps {
 
 /// The next steps on offer: the last a turn placed, with a step and no
 /// prompt after it. The operator has gone past any other: it is spent.
-pub fn offered(blocks: &[Block]) -> Option<&NextSteps> {
+pub fn offered<'a>(
+    blocks: impl IntoIterator<Item = &'a Block, IntoIter: DoubleEndedIterator>,
+) -> Option<&'a NextSteps> {
     blocks
-        .iter()
+        .into_iter()
         .rev()
         .find_map(|block| match &block.body {
             Body::Prompt(_) => Some(None),

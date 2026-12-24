@@ -10,19 +10,28 @@ mod fold_away;
 mod message_menu;
 mod find;
 mod landing;
+mod named;
+mod older;
+mod pages;
 mod pill;
+mod project;
 mod render_row;
 mod reply;
 mod row_view;
 #[cfg(any(test, feature = "test-support"))]
 pub use find::FindState;
 mod rows;
-pub use rows::gated;
+mod runs;
+pub use runs::gated;
 mod scroll;
+mod splice;
+mod stretch;
+mod texts;
 mod turns;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Instant;
 
 use ferrite_core::{
@@ -35,18 +44,18 @@ use gpui::{
 };
 
 use self::{
-    actions::answer_times,
     arrival::Arrival,
-    rows::{live_anchor, RowId, RowKind, RowShape, TranscriptRow, TranscriptRows},
+    rows::{Open, RowId, RowKind, RowShape, TranscriptRow, TranscriptRows},
     scroll::{EaseStep, EaseTarget, Settled},
+    texts::TextChange,
 };
 pub use self::scroll::TranscriptScroll;
+pub(crate) use self::texts::Texts;
 use crate::{
-    file_links::{LinkedProse, TargetContext},
     pane::{self, DisclosureId, DisclosureState, Grid},
     preview::Preview,
     rich::TextCache,
-    select::{RunText, TextRuns, TranscriptText},
+    select::TranscriptText,
 };
 use ferrite_ui::{pointer::Pointer, theme};
 use std::{cell::Cell, rc::Rc};
@@ -141,35 +150,29 @@ pub enum ScrollTarget {
     TurnPrompt { turn: usize, offset: f32 },
 }
 
-/// The paths a call names, read from the Thread's checkout: inside it,
-/// relative (`Read(src/stats.rs)`, `Update(src/stats.rs)`), as Claude Code
-/// prints them — Claude reports every
-/// path absolute. A path outside the checkout stays whole.
-fn relative_paths(input: &mut TranscriptInput) {
-    let Some(root) = input.presentation.workspace.clone() else {
-        return;
-    };
-    for block in &mut input.body.blocks {
-        if let Body::Tool(tool) = &mut block.body {
-            relative_call(tool, &root);
-        }
+/// One call's path argument, relative inside `root` (`relative_argument`).
+pub(crate) fn relative_call(tool: &mut ferrite_core::transcript::ToolBlock, root: &std::path::Path) {
+    if let Some(inside) = relative_argument(tool, root).map(|inside| inside.to_string_lossy().into_owned()) {
+        tool.summary = inside;
     }
 }
 
-/// One call's path argument, relative inside `root`. The diffs keep their
+/// The path a call names, read from the Thread's checkout `root`: inside
+/// it, relative (`Read(src/stats.rs)`, `Update(src/stats.rs)`), as Claude
+/// Code prints them. Claude reports every path absolute; one outside the
+/// checkout stays whole. The diffs keep their
 /// whole paths: a hunk's section is read off the file on disk
 /// (`pane::file_section`); so does a picture's, which its row draws from
 /// the file (`pane::tools::shown_image`).
-pub(crate) fn relative_call(tool: &mut ferrite_core::transcript::ToolBlock, root: &std::path::Path) {
+fn relative_argument<'a>(
+    tool: &'a ferrite_core::transcript::ToolBlock,
+    root: &std::path::Path,
+) -> Option<&'a std::path::Path> {
     if !pane::tools::argument_is_path(tool) || tool.image {
-        return;
+        return None;
     }
-    if let Some(inside) =
-        crate::file_links::inside_checkout(std::path::Path::new(&tool.summary), root)
-            .filter(|rest| !rest.as_os_str().is_empty())
-    {
-        tool.summary = inside.to_string_lossy().into_owned();
-    }
+    crate::file_links::inside_checkout(std::path::Path::new(&tool.summary), root)
+        .filter(|rest| !rest.as_os_str().is_empty())
 }
 
 /// The presentation itself is the cache identity. Catalogues and cited sources
@@ -218,9 +221,6 @@ pub struct TranscriptPresentation<'a> {
     /// The Block each sent Quote row was cited from, by its words
     /// (`ferrite_core::cited_sources`): the row offers Go to source.
     pub cited: std::borrow::Cow<'a, std::collections::BTreeMap<String, BlockId>>,
-    /// A muted line standing under the first prompt, which no block says:
-    /// `Model Haiku 5.5` in a subagent's drill-in.
-    pub note: Option<SharedString>,
     /// Earlier history these blocks do not hold: a boundary row heads them.
     pub earlier: Option<Earlier>,
     /// The Thread on another machine that delegated this one (Main's
@@ -236,6 +236,37 @@ pub struct TranscriptPresentation<'a> {
 }
 
 impl TranscriptPresentation<'_> {
+    /// An idle transcript with nothing said of it.
+    pub fn plain(thread: ThreadId, namespace: SharedString, cx: &mut App) -> Self {
+        Self {
+            disclosure_focus: cx.focus_handle(),
+            selection_scope: gpui::base::TextSelectionScopeId::new(),
+            thread,
+            namespace,
+            content_revision: (0, 0, 0),
+            display_revision: 0,
+            signal_status: None,
+            focused: false,
+            reading_size: Default::default(),
+            working: None,
+            unread: Vec::new(),
+            tail: None,
+            pending_call: None,
+            workspace: None,
+            solo: false,
+            agents: Default::default(),
+            rewind: None,
+            quotes: false,
+            reply_to: SharedString::default(),
+            skills: Default::default(),
+            cited: Default::default(),
+            earlier: None,
+            parent: None,
+            queued: 0,
+            passage: false,
+        }
+    }
+
     fn into_owned(self) -> TranscriptPresentation<'static> {
         TranscriptPresentation {
             skills: std::borrow::Cow::Owned(self.skills.into_owned()),
@@ -258,10 +289,13 @@ impl TranscriptPresentation<'_> {
     }
 }
 
-/// Built only when the presentation changes. The retained render window and
-/// disclosure snapshot never need cloning for an unchanged root render.
+/// Built only when the presentation changes. The pages and disclosure
+/// snapshot never need cloning for an unchanged root render.
 pub struct TranscriptBody {
-    pub blocks: Vec<Block>,
+    /// The Blocks, oldest page first, the last page the newest. A page that
+    /// is the same `Arc` as before is unchanged: its rows are kept as they
+    /// are.
+    pub pages: Vec<Arc<[Block]>>,
     /// The handle retained for the Pane's lifetime, shared by its Subjects.
     pub preview: Preview,
     pub expanded: HashSet<DisclosureId>,
@@ -270,7 +304,9 @@ pub struct TranscriptBody {
 
 struct TranscriptInput {
     presentation: TranscriptPresentation<'static>,
-    body: TranscriptBody,
+    preview: Preview,
+    expanded: HashSet<DisclosureId>,
+    target: Option<DisclosureId>,
 }
 
 /// What a Delegate's divider says of the Thread that delegated it (T3's
@@ -313,9 +349,21 @@ pub struct Unread {
 }
 
 impl TranscriptInput {
+    /// The input, and the pages its rows are projected from.
+    fn new(presentation: TranscriptPresentation<'_>, body: TranscriptBody) -> (Self, Vec<Arc<[Block]>>) {
+        let TranscriptBody { pages, preview, expanded, target } = body;
+        let input = Self {
+            presentation: presentation.into_owned(),
+            preview,
+            expanded,
+            target,
+        };
+        (input, pages)
+    }
+
     /// What the rows are projected with.
     fn shape(&self) -> RowShape {
-        let mut shape = RowShape {
+        RowShape {
             top_pad: if self.presentation.solo {
                 theme::S7
             } else {
@@ -333,34 +381,33 @@ impl TranscriptInput {
                 .working
                 .clone()
                 .filter(|_| self.presentation.pending_call.is_none()),
-            live_open: false,
-            open_folds: self
-                .body
-                .expanded
-                .iter()
-                .filter_map(|id| match id {
-                    DisclosureId::Turn(prompt) => Some(*prompt),
-                    _ => None,
-                })
-                .collect(),
+            open: Open::These(
+                self.expanded
+                    .iter()
+                    .filter(|id| matches!(id, DisclosureId::Turn(_) | DisclosureId::Group(_) | DisclosureId::Live(_)))
+                    .cloned()
+                    .collect(),
+            ),
             unread: self.presentation.unread.clone(),
             tail: self.presentation.tail.clone(),
             pending_call: self.presentation.pending_call.clone(),
-            note: self.presentation.note.clone(),
             earlier: self.presentation.earlier,
             parent: self.presentation.parent.clone(),
-            delegates: self.presentation.agents.delegate_calls(),
+            agents: self.presentation.agents.clone(),
+            workspace: self.presentation.workspace.clone(),
+            held_open: Default::default(),
+            withheld: Default::default(),
             spent: Default::default(),
-        };
-        shape.live_open = live_anchor(&self.body.blocks, &shape)
-            .is_some_and(|anchor| self.body.expanded.contains(&anchor));
-        shape
+        }
     }
 }
 
 #[derive(Clone, Debug)]
 pub enum TranscriptEvent {
     ToggleDisclosure(DisclosureId),
+    /// An older page brought a fold over the work being read: it stands
+    /// open, where a new one is shut.
+    HoldOpen(DisclosureId),
     /// ⌘-click on a path target: open it in a reader pane beside the
     /// Thread (`CockpitView::open_beside`).
     OpenReader {
@@ -414,6 +461,11 @@ pub struct TranscriptView {
     /// history window growing at its head and a row scrolled back into view
     /// never do.
     arrivals: HashMap<RowId, Arrival>,
+    /// The folds that stand open because older pages brought them over work
+    /// being read (`older`).
+    held_open: HashSet<DisclosureId>,
+    /// The rows older pages brought that are not drawn yet (`older`).
+    withheld: HashSet<RowId>,
     /// A turn's work folding away under its fold at its end.
     fold_away: Option<fold_away::FoldAway>,
     /// When the streaming answer last grew: its new words fade in by the
@@ -423,9 +475,6 @@ pub struct TranscriptView {
     /// When the turn last ended: every streamed fade still running lands
     /// within `motion::STREAM_LAND` of it (Claude's fast finish).
     landed_at: Option<Instant>,
-    /// When each turn's answer finished (its turn end's `completed_at`), by
-    /// the turn's last prose block: the time among the answer's actions.
-    answer_times: HashMap<BlockId, String>,
     scroll: TranscriptScroll,
     rich: TextCache,
     selection_source: TranscriptText,
@@ -451,9 +500,6 @@ pub struct TranscriptView {
     landing: Option<landing::Landing>,
     #[cfg(any(test, feature = "test-support"))]
     disclosure_bounds: Rc<std::cell::RefCell<HashMap<DisclosureId, gpui::Bounds<gpui::Pixels>>>>,
-    /// The answers with their path targets linked, against the checkout
-    /// and the paths this window's calls named.
-    linked: LinkedProse,
     /// Room past the last row so a prompt jump can put its prompt at the top
     /// of a transcript shorter than that (a board Pane with its first prompt
     /// scrolled away, R2): see `Runway`.
@@ -479,8 +525,7 @@ pub struct TranscriptView {
     /// Each open group's list scroll, by its group, kept while the
     /// transcript lives.
     group_lists: std::cell::RefCell<HashMap<DisclosureId, Rc<pane::tools::GroupList>>>,
-    /// The texts copy and find read, in row order, each with its row.
-    texts: Vec<(usize, RunText)>,
+    texts: Texts,
     /// The find bar, while it is open (⌘F).
     find: Option<find::TranscriptFind>,
     /// The Cite button a finished selection offers (`reply`).
@@ -511,7 +556,7 @@ struct Runway {
 impl EventEmitter<TranscriptEvent> for TranscriptView {}
 
 impl TranscriptView {
-    pub(crate) fn empty(
+    pub fn empty(
         thread: ThreadId,
         namespace: SharedString,
         preview: Preview,
@@ -519,36 +564,9 @@ impl TranscriptView {
         cx: &mut Context<Self>,
     ) -> Self {
         Self::new(
-            TranscriptPresentation {
-                disclosure_focus: cx.focus_handle(),
-                selection_scope: gpui::base::TextSelectionScopeId::new(),
-                thread,
-                namespace,
-                content_revision: (0, 0, 0),
-                display_revision: 0,
-                signal_status: None,
-                focused: false,
-                reading_size: Default::default(),
-                working: None,
-                unread: Vec::new(),
-                tail: None,
-                pending_call: None,
-                workspace: None,
-                solo: false,
-                agents: Default::default(),
-                rewind: None,
-                quotes: false,
-                reply_to: SharedString::default(),
-                skills: Default::default(),
-                cited: Default::default(),
-                note: None,
-                earlier: None,
-                parent: None,
-                queued: 0,
-                passage: false,
-            },
+            TranscriptPresentation::plain(thread, namespace, cx),
             TranscriptBody {
-                blocks: Vec::new(),
+                pages: Vec::new(),
                 preview,
                 expanded: HashSet::new(),
                 target: None,
@@ -566,22 +584,16 @@ impl TranscriptView {
         selection_source: TranscriptText,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut input = TranscriptInput {
-            presentation: presentation.into_owned(),
-            body,
-        };
-        input.presentation.agents.apply(&mut input.body.blocks);
-        relative_paths(&mut input);
-        let rows = TranscriptRows::new(
-            &input.body.blocks,
+        let (input, pages) = TranscriptInput::new(presentation, body);
+        let mut rows = TranscriptRows::default();
+        rows.reconcile(
+            pages,
             &input.shape(),
             Grid::of(input.presentation.reading_size).size,
         );
         let scroll = TranscriptScroll::new(rows.len());
         scroll.scroll_to_bottom();
         let scope = input.presentation.selection_scope;
-        let linked = LinkedProse::new(target_context(&input));
-        let times = answer_times(&input.body.blocks);
         // Chromium came up (the first visual asked for it): draw the
         // visuals that were waiting.
         cx.observe_global::<crate::visual::engine::Visuals>(|_, cx| cx.notify())
@@ -594,10 +606,11 @@ impl TranscriptView {
             input,
             rows,
             arrivals: HashMap::new(),
+            held_open: HashSet::new(),
+            withheld: HashSet::new(),
             fold_away: None,
             streamed_at: None,
             landed_at: None,
-            answer_times: times,
             scroll,
             rich,
             selection_source,
@@ -613,7 +626,6 @@ impl TranscriptView {
             landing: None,
             #[cfg(any(test, feature = "test-support"))]
             disclosure_bounds: Default::default(),
-            linked,
             runway: Rc::default(),
             jump_to_new_prompt: false,
             send_anchor: None,
@@ -622,7 +634,7 @@ impl TranscriptView {
             list_w: Rc::default(),
             list_h: Rc::default(),
             group_lists: Default::default(),
-            texts: Vec::new(),
+            texts: Texts::default(),
             find: None,
             reply: None,
             holds_selection: false,
@@ -631,7 +643,7 @@ impl TranscriptView {
             row_views: HashMap::new(),
         };
         view.register_scope(cx);
-        view.sync_members(cx);
+        view.sync_texts(&TextChange::every(), cx);
         let owner = cx.entity_id();
         cx.on_release(move |view: &mut Self, cx| view.forget_namespace(owner, cx))
             .detach();
@@ -697,25 +709,20 @@ impl TranscriptView {
         if self.input.presentation == presentation {
             return false;
         }
-        let mut input = TranscriptInput {
-            presentation: presentation.into_owned(),
-            body: body(),
-        };
-        input.presentation.agents.apply(&mut input.body.blocks);
-        relative_paths(&mut input);
+        let (mut input, pages) = TranscriptInput::new(presentation, body());
         self.reader_took_scrollbar(cx);
         let before = &self.input.presentation;
         let streams_on = input.presentation.streams_on(before);
         let after = &input.presentation;
         let namespace_changed = before.namespace != after.namespace;
         // An agent's standing is its call's: it changes the blocks.
+        let thread_changed = before.thread != after.thread;
         let content_changed = namespace_changed
-            || before.thread != after.thread
+            || thread_changed
             || before.content_revision != after.content_revision
             || before.agents != after.agents
             || before.skills != after.skills;
-        let disclosure_changed = self.input.body.expanded != input.body.expanded
-            || self.input.body.target != input.body.target;
+        let disclosure_changed = self.input.expanded != input.expanded || self.input.target != input.target;
         let reading_changed = before.reading_size != after.reading_size;
         // The answer above the working row drops its actions row while the
         // turn runs: its height changes when the turn starts or ends.
@@ -723,31 +730,29 @@ impl TranscriptView {
         let working_ended = working_toggled && after.working.is_none();
         let shape_changed = self.input.shape() != input.shape();
         let display_changed = before != after || disclosure_changed;
-        let workspace_changed = before.workspace != after.workspace;
         // What a row draws besides itself: with none of it changed, a delta
         // draws again only the rows it changed.
-        let last = |input: &TranscriptInput| input.body.blocks.last().map(|block| block.id);
-        let mut rows_alone = streams_on
+        let newest = pages.last().and_then(|page| page.last()).map(|block| block.id);
+        let rows_alone = streams_on
             && !disclosure_changed
-            && last(&self.input) == last(&input)
+            && self.rows.blocks().next_back().map(|block| block.id) == newest
             && self.find_marks().is_none()
             && self.landing.is_none()
             && self.fold_away.is_none();
         if namespace_changed {
             self.forget_namespace(cx.entity_id(), cx);
         }
-        self.input = input;
+        let before = std::mem::replace(&mut self.input, input);
+        self.held_open.retain(|fold| self.input.expanded.contains(fold));
+        // A shut fold is opened from its row.
+        self.withheld.retain(|row| match row {
+            _ if namespace_changed => false,
+            RowId::TurnFold(prompt) => self.held_open.contains(&DisclosureId::Turn(*prompt)),
+            _ => true,
+        });
         self.selection_source = selection_source;
         if namespace_changed {
             self.register_scope(cx);
-        }
-        if content_changed || workspace_changed {
-            rows_alone &= !self.linked.resolve_against(target_context(&self.input));
-        }
-        if content_changed {
-            let times = answer_times(&self.input.body.blocks);
-            rows_alone &= times == self.answer_times;
-            self.answer_times = times;
         }
         // The turn ended: what still fades lands quickly from here.
         if working_ended {
@@ -772,12 +777,12 @@ impl TranscriptView {
                 self.fold_away = None;
             }
             self.drop_fold_away();
-            changed_rows = self.reproject();
+            changed_rows = self.project(pages, !namespace_changed, cx);
             // A turn's end: its fold rises in as its work on screen shuts.
             if !namespace_changed {
                 self.note_turn_end(&previous, cx);
                 if self.start_fold_away(&previous, cx) {
-                    self.reproject();
+                    self.reproject(cx);
                 }
             }
             let sent = self.send_anchor.clone();
@@ -792,9 +797,13 @@ impl TranscriptView {
             }
             let send_pending = std::mem::take(&mut self.jump_to_new_prompt);
             // What was moving the old history's viewport has nothing to
-            // move in the new one.
+            // move in the new one. The same Thread's reader stays put.
             if namespace_changed {
+                let place = self.scroll.reading_place().filter(|_| !thread_changed);
                 self.revoke_automatic_movement();
+                if let Some(place) = place {
+                    self.scroll.keep_at(place);
+                }
             }
             if send_pending {
                 self.navigate(Navigate::Prompt { eased: true }, cx);
@@ -812,11 +821,9 @@ impl TranscriptView {
                 self.streamed_at = Some(cx.background_executor().now());
             }
             self.note_arrivals(tail, send_pending && !namespace_changed, &previous, &read, cx);
-            let live: HashSet<&str> = self
-                .input
-                .body
-                .blocks
-                .iter()
+            let rows = &self.rows;
+            let drawn = rows.visual_rows().iter().filter_map(|&at| rows.get(at)?.blocks().first());
+            let live: HashSet<&str> = drawn
                 .filter_map(|block| crate::visual::visual_of(block).map(|v| v.id.as_str()))
                 .collect();
             self.visuals.retain(&|id| live.contains(id));
@@ -826,8 +833,8 @@ impl TranscriptView {
                 self.scroll.remeasure_all();
             }
             self.document.set_scope(self.selection_scope(), cx);
-            if content_changed || disclosure_changed || shape_changed || workspace_changed {
-                self.sync_members(cx);
+            if content_changed || disclosure_changed || shape_changed {
+                self.sync_texts(&TextChange::between(&before, &self.input), cx);
             }
             if content_changed {
                 let rows = &self.rows;
@@ -881,7 +888,7 @@ impl TranscriptView {
     }
     /// Whether it has rows of its Subject to draw.
     pub fn draws_rows(&self) -> bool {
-        !self.input.body.blocks.is_empty()
+        self.rows.blocks().next().is_some()
     }
 
     pub(crate) fn transcript_focus(&self) -> FocusHandle {
@@ -931,14 +938,14 @@ impl TranscriptView {
     }
 
     pub(crate) fn tool_state(&self, call: impl Into<DisclosureId>) -> DisclosureState {
-        if self.input.body.expanded.contains(&call.into()) {
+        if self.input.expanded.contains(&call.into()) {
             DisclosureState::Expanded
         } else {
             DisclosureState::Collapsed
         }
     }
     pub(crate) fn tool_targeted(&self, call: impl Into<DisclosureId>) -> bool {
-        self.input.body.target.as_ref() == Some(&call.into())
+        self.input.target.as_ref() == Some(&call.into())
     }
     fn clear_output_selection(&self, cx: &mut App) {
         self.rich
@@ -987,7 +994,7 @@ impl TranscriptView {
             return;
         }
         let rows = self.rows.rows();
-        let Some(at) = rows.iter().position(|row| row.id() == anchor) else {
+        let Some(at) = self.rows.position(anchor) else {
             self.send_anchor = None;
             return;
         };
@@ -1168,10 +1175,8 @@ impl TranscriptView {
     /// The prompt the operator is reading: the last prompt in the window.
     /// What `copy prompt` and `resend prompt` act on.
     pub fn reading_prompt(&self) -> Option<String> {
-        self.input
-            .body
-            .blocks
-            .iter()
+        self.rows
+            .blocks()
             .rev()
             .find_map(|block| match &block.body {
                 Body::Prompt(line) if block.wake.is_none() => Some(line.clone()),
@@ -1200,130 +1205,13 @@ impl TranscriptView {
         ))
     }
 
-    fn text_runs(&self) -> TextRuns {
-        self.selection_source
-            .clone()
-            .overlay_scoped(
-                self.input.presentation.thread,
-                self.input.presentation.namespace.clone(),
-                &self.input.body.blocks,
-                self.rich.clone(),
-            )
-            .with_document(self.document.clone())
-            .with_find(self.find_marks())
-    }
-
-    /// Synchronize all logical native text fragments without mounting rows.
-    /// This runs outside a draw, including while the window is occluded.
-    /// Never construct elements here: GPUI's fallback element arena retains
-    /// them indefinitely. Only plain text wrappers may be made and dropped.
-    fn sync_members(&mut self, cx: &mut Context<Self>) {
-        let selection = self.text_runs();
-        let mut rows = Vec::new();
-        let (members, texts) = selection.capture_members(|| {
-            for (index, row) in self.rows.rows().iter().enumerate() {
-                selection.begin_row();
-                self.collect_row_text(row, &selection, false);
-                rows.resize(selection.captured(), index);
-            }
-        });
-        self.document.sync_members(members, cx);
-        self.texts = rows.into_iter().zip(texts).collect();
-        if let Some(find) = self.find.as_mut() {
-            find.stale = true;
-            self.refind(cx);
-        }
-        self.linked.sweep();
-    }
-
-    /// One row's copy fragments, as it draws them; `open`, as it would with
-    /// every disclosure open (what a find searches).
-    fn collect_row_text(&self, row: &TranscriptRow, selection: &TextRuns, open: bool) {
-        if matches!(
-            row.kind(),
-            RowKind::Tail
-                | RowKind::Unread
-                | RowKind::Working
-                | RowKind::LiveTail
-                | RowKind::TurnFold
-                | RowKind::Divider
-                | RowKind::Boundary
-                | RowKind::Parent
-        ) {
-            return;
-        }
-        let shown = |id: DisclosureId| open || self.tool_state(id) == DisclosureState::Expanded;
-        if let Some(source) = row.source() {
-            let block = &row.blocks()[0];
-            let first = block.markdown_run.unwrap_or(block.id);
-            let _ = selection.answer(first, self.linked.answer(first, source));
-        } else if matches!(row.kind(), RowKind::Group | RowKind::Agents) {
-            let Some(group) = Self::group_id(row) else {
-                return;
-            };
-            pane::collect_group_text(
-                row.blocks(),
-                &group,
-                shown(group.clone()),
-                |block| shown(self.member_id(block)),
-                &self.input.presentation.agents,
-                selection,
-            );
-        } else if let Some(block) = row.blocks().first() {
-            let expanded = match &block.body {
-                Body::Tool(tool) => shown(DisclosureId::Tool(tool.call.clone())),
-                Body::Thinking(_) => shown(DisclosureId::Reasoning(block.id)),
-                Body::Prompt(_) if block.wake.is_some() => shown(DisclosureId::Prompt(block.id)),
-                _ => false,
-            };
-            pane::collect_block_text(
-                block,
-                expanded,
-                &self.input.presentation.skills,
-                &self.input.presentation.agents,
-                &pane::LONE_FILE,
-                selection,
-            );
-        }
-    }
-
-    /// Run only inside a test draw, where GPUI owns the temporary elements.
-    /// Compare every logical fragment (including offscreen rows) against the
-    /// actual renderer, so disclosure and copy projections cannot drift.
-    #[cfg(test)]
-    pub(crate) fn assert_text_projection(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let selection = self.text_runs();
-        let _ = selection.capture_members(|| {
-            for row in self.rows.rows() {
-                selection.begin_row();
-                self.collect_row_text(row, &selection, false);
-            }
-        });
-        let logical = self
-            .selection_source
-            .registered(self.input.presentation.thread);
-        let _ = selection.capture_members(|| {
-            for row in self.rows.rows() {
-                selection.begin_row();
-                let _ = self.render_row(row, &selection, None, window, cx);
-            }
-        });
-        assert_eq!(
-            logical,
-            self.selection_source
-                .registered(self.input.presentation.thread),
-            "logical copy fragments must match rendered row identities and text"
-        );
-    }
-
     /// Send a next step's words as the next prompt, once: nothing when
     /// the box is spent already (a step of it was pressed, or the Thread
     /// went past it), so a repeat press sends nothing.
     fn press_step(&mut self, call: &str, words: String, cx: &mut Context<Self>) {
-        let offered = ferrite_core::next_steps::offered(&self.input.body.blocks)
-            .is_some_and(|steps| steps.call == call);
+        let offered = self.offered_steps().is_some_and(|steps| steps.call == call);
         if offered && self.used_steps.insert(call.to_owned()) {
-            self.reproject();
+            self.reproject(cx);
             cx.emit(TranscriptEvent::Send(words));
             cx.notify();
         }
@@ -1331,11 +1219,20 @@ impl TranscriptView {
 
     /// The keys' press of the offered box's first step, as a click on it.
     pub fn press_first_step(&mut self, cx: &mut Context<Self>) {
-        let Some(steps) = ferrite_core::next_steps::offered(&self.input.body.blocks) else {
+        let Some(steps) = self.offered_steps() else {
             return;
         };
         let (call, words) = (steps.call.clone(), steps.next[0].clone());
         self.press_step(&call, words, cx);
+    }
+
+    /// The next steps on offer: only theirs draw a row.
+    fn offered_steps(&self) -> Option<&ferrite_core::next_steps::NextSteps> {
+        let row = self.rows.rows().iter().rfind(|row| row.kind() == RowKind::NextSteps)?;
+        match &row.blocks().first()?.body {
+            Body::NextSteps(steps) => Some(steps),
+            _ => None,
+        }
     }
 
     /// The transcript's grid: the reading size on its line.
@@ -1348,24 +1245,13 @@ impl TranscriptView {
     /// pressed on spent.
     fn row_shape(&self) -> RowShape {
         let mut shape = self.input.shape();
-        if let Some(fold) = &self.fold_away {
-            shape.open_folds.insert(fold.prompt);
+        if let (Some(fold), Open::These(open)) = (&self.fold_away, &mut shape.open) {
+            open.insert(DisclosureId::Turn(fold.prompt));
         }
+        shape.held_open = self.held_open.clone();
+        shape.withheld = self.withheld.clone();
         shape.spent = self.used_steps.clone();
         shape
-    }
-
-    /// Project the rows again from the input and the view's own state. The
-    /// rows that changed, when one of them is in view and none came or went.
-    fn reproject(&mut self) -> Option<Vec<usize>> {
-        let delta = self.rows.reconcile(
-            &self.input.body.blocks,
-            &self.row_shape(),
-            self.grid().size,
-        );
-        let in_view = delta.remeasure.iter().any(|&index| self.row_in_view(index));
-        self.scroll.reconcile(&delta);
-        (in_view && delta.splices.is_empty()).then_some(delta.remeasure)
     }
 
     /// A visual's page changed height: the list re-measures its row (off
@@ -1431,7 +1317,7 @@ impl TranscriptView {
                     }
                 }
                 RowKind::Group | RowKind::Agents => {
-                    let Some(id) = Self::group_id(row) else {
+                    let Some(id) = DisclosureId::of_group(row.blocks()) else {
                         continue;
                     };
                     stops.push(id);
@@ -1461,29 +1347,6 @@ impl TranscriptView {
         stops
     }
 
-}
-
-/// What prose path targets resolve against: the checkout, and every path
-/// this window's calls named (their arguments and their diffs).
-fn target_context(input: &TranscriptInput) -> TargetContext {
-    let mut known: Vec<String> = Vec::new();
-    for block in &input.body.blocks {
-        let Body::Tool(tool) = &block.body else {
-            continue;
-        };
-        if pane::tools::argument_is_path(tool) && !known.contains(&tool.summary) {
-            known.push(tool.summary.clone());
-        }
-        for diff in &tool.diffs {
-            if !known.contains(&diff.path) {
-                known.push(diff.path.clone());
-            }
-        }
-    }
-    TargetContext {
-        workspace: input.presentation.workspace.clone(),
-        known,
-    }
 }
 
 impl Render for TranscriptView {
@@ -1538,6 +1401,7 @@ impl Render for TranscriptView {
         let list_w = self.list_w.clone();
         let list_h = self.list_h.clone();
         let groups_open = !self.group_lists.borrow().is_empty();
+        let withholds = !self.withheld.is_empty();
         let reading = self.input.presentation.reading_size;
         let pad_b = theme::body_pad_b(solo);
         let list = div()
@@ -1675,6 +1539,12 @@ impl Render for TranscriptView {
                     list_w.set(f32::from(width));
                     again |= had_visuals;
                 }
+                if withholds {
+                    let weak = weak.clone();
+                    window.defer(cx, move |_, cx| {
+                        let _ = weak.update(cx, |view, cx| view.draw_withheld(cx));
+                    });
+                }
                 if again {
                     let weak = weak.clone();
                     window.defer(cx, move |_, cx| {
@@ -1758,7 +1628,8 @@ impl Render for TranscriptView {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
+    use super::{BlockId, RowId, RowKind};
     use std::time::Duration;
 
     #[gpui::test]
@@ -1818,8 +1689,8 @@ mod tests {
                     ..view.input.presentation.clone()
                 };
                 let body = super::TranscriptBody {
-                    blocks: transcript.blocks().to_vec(),
-                    preview: view.input.body.preview.clone(),
+                    pages: vec![transcript.blocks().into()],
+                    preview: view.input.preview.clone(),
                     expanded: Default::default(),
                     target: None,
                 };
@@ -1878,8 +1749,8 @@ mod tests {
                 ..view.input.presentation.clone()
             };
             let body = super::TranscriptBody {
-                blocks: transcript.blocks().to_vec(),
-                preview: view.input.body.preview.clone(),
+                pages: vec![transcript.blocks().into()],
+                preview: view.input.preview.clone(),
                 expanded: Default::default(),
                 target: None,
             };
@@ -1898,7 +1769,7 @@ mod tests {
     use ferrite_core::SessionEvent;
 
     /// A transcript in a window, showing nothing yet.
-    fn linking_view<'a>(
+    pub(super) fn linking_view<'a>(
         namespace: &'static str,
         cx: &'a mut gpui::TestAppContext,
     ) -> (gpui::Entity<super::TranscriptView>, &'a mut gpui::VisualTestContext) {
@@ -1932,8 +1803,8 @@ mod tests {
                 ..view.input.presentation.clone()
             };
             let body = super::TranscriptBody {
-                blocks: transcript.blocks().to_vec(),
-                preview: view.input.body.preview.clone(),
+                pages: vec![transcript.blocks().into()],
+                preview: view.input.preview.clone(),
                 expanded: Default::default(),
                 target: None,
             };
@@ -1950,18 +1821,20 @@ mod tests {
     ) -> Vec<String> {
         view.read_with(cx, |view, _| {
             view.texts
+                .rows()
                 .iter()
-                .filter(|(_, text)| text.key.starts_with("markdown-"))
-                .map(|(_, text)| text.source.to_string())
+                .flat_map(|row| &row.texts)
+                .filter(|text| text.key.starts_with("markdown-"))
+                .map(|text| text.source.to_string())
                 .collect()
         })
     }
 
-    fn say(transcript: &mut Transcript, text: &str) {
+    pub(super) fn say(transcript: &mut Transcript, text: &str) {
         transcript.apply(Input::Event(SessionEvent::TextDelta { text: text.into() }));
     }
 
-    fn read(transcript: &mut Transcript, call: &str, path: &str) {
+    pub(super) fn read(transcript: &mut Transcript, call: &str, path: &str) {
         transcript.apply(Input::Event(SessionEvent::ToolStarted {
             id: call.into(),
             name: "Read".into(),
@@ -2001,8 +1874,8 @@ mod tests {
                 ..view.input.presentation.clone()
             };
             let body = super::TranscriptBody {
-                blocks: transcript.blocks().to_vec(),
-                preview: view.input.body.preview.clone(),
+                pages: vec![transcript.blocks().into()],
+                preview: view.input.preview.clone(),
                 expanded: Default::default(),
                 target: None,
             };
@@ -2066,8 +1939,8 @@ mod tests {
                     ..view.input.presentation.clone()
                 };
                 let body = super::TranscriptBody {
-                    blocks: transcript.blocks().to_vec(),
-                    preview: view.input.body.preview.clone(),
+                    pages: vec![transcript.blocks().into()],
+                    preview: view.input.preview.clone(),
                     expanded: Default::default(),
                     target: None,
                 };
@@ -2104,6 +1977,185 @@ mod tests {
         transcript.apply(Input::Event(SessionEvent::ThinkingDelta { text: "Let me see.".into() }));
         unread(Vec::new(), 4, &transcript, cx);
         assert!(view.read_with(cx, |view, _| view.is_following_tail()), "its work is followed");
+    }
+
+    /// The agent takes back something it said, which makes the history anew
+    /// and draws every answer afresh, a long one some frames after its row.
+    /// A reader who had scrolled up stays at what they were reading.
+    #[gpui::test]
+    fn a_reader_stays_put_when_the_history_is_made_anew(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = linking_view("reader-1", cx);
+        cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(700.)));
+        let mut transcript = Transcript::default();
+        for answer in 0..3 {
+            transcript.apply(Input::Prompt(format!("question {answer}")));
+            for line in 0..100 {
+                say(&mut transcript, &format!("Paragraph {line} about tides, harbours and ropes, which pads it out.\n\n"));
+            }
+        }
+        show(&view, &transcript, 1, None, cx);
+        settle(cx);
+        let scroll = view.read_with(cx, |view, _| view.scroll.clone());
+        cx.simulate_event(gpui::ScrollWheelEvent {
+            position: scroll.bounds().center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(900.))),
+            ..Default::default()
+        });
+        settle(cx);
+        assert!(!scroll.is_following_tail(), "the premise: scrolled up");
+        let reading = scroll.list_state().logical_scroll_top();
+
+        view.update(cx, |view, cx| {
+            let presentation = super::TranscriptPresentation {
+                namespace: "reader-2".into(),
+                ..view.input.presentation.clone()
+            };
+            let body = super::TranscriptBody {
+                pages: vec![transcript.blocks().into()],
+                preview: view.input.preview.clone(),
+                expanded: Default::default(),
+                target: None,
+            };
+            view.reconcile(presentation, || body, crate::select::TranscriptText::default(), cx);
+        });
+        settle(cx);
+        assert!(!scroll.is_following_tail(), "not taken to the end");
+        let now = scroll.list_state().logical_scroll_top();
+        assert_eq!(now.item_ix, reading.item_ix);
+        assert!((now.offset_in_item - reading.offset_in_item).abs() < gpui::px(1.), "{reading:?} -> {now:?}");
+    }
+
+    /// The reader scrolls up from the end by `by`.
+    fn scroll_up(view: &gpui::Entity<super::TranscriptView>, by: f32, cx: &mut gpui::VisualTestContext) {
+        let position = view.read_with(cx, |view, _| view.scroll.bounds().center());
+        cx.simulate_event(gpui::ScrollWheelEvent {
+            position,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(by))),
+            ..Default::default()
+        });
+        settle(cx);
+        assert!(!view.read_with(cx, |view, _| view.is_following_tail()), "the premise: scrolled up");
+    }
+
+    /// The newest answer's first and last Blocks, and where its row stands in
+    /// the window.
+    fn newest_answer(
+        view: &gpui::Entity<super::TranscriptView>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> (BlockId, BlockId, gpui::Bounds<gpui::Pixels>) {
+        view.read_with(cx, |view, _| {
+            let rows = view.rows.rows();
+            let at = rows.iter().rposition(|row| matches!(row.kind(), RowKind::Answer { .. })).expect("an answer");
+            let blocks = rows[at].blocks();
+            let bounds = view.scroll.list_state().bounds_for_item(at).expect("the answer is laid out");
+            (blocks.first().unwrap().id, blocks.last().unwrap().id, bounds)
+        })
+    }
+
+    /// The history is trimmed from its front, down into the answer being
+    /// read, and then made anew: the answer has lost its first Block, and with
+    /// it its name. The reader stays at what they were reading.
+    #[gpui::test]
+    fn a_reader_stays_put_when_the_answer_they_read_is_trimmed_and_made_anew(cx: &mut gpui::TestAppContext) {
+        use ferrite_core::activity::{Activity, ActivityEvent, ActivityInput, ActivityLimits, ExecutionEvent};
+        let mut activity = Activity::new(ActivityLimits { content_bytes_per_subject: 12_000, ..Default::default() });
+        activity.apply(ActivityInput::connect(1));
+        let at = std::time::Instant::now();
+        activity.apply(ActivityInput::Main { input: Input::Prompt("Tides?".into()), at });
+        let observe = |id: &str, event| ActivityInput::Observe {
+            generation: 1,
+            event: ActivityEvent::MainContent { id: Some(id.into()), event },
+            at,
+        };
+        for line in 0..100 {
+            let text = format!("Paragraph {line} about tides, harbours and ropes, which pads it out.\n\n");
+            activity.apply(observe(&line.to_string(), ExecutionEvent::Text { text }));
+        }
+        let (view, cx) = linking_view("reader-1", cx);
+        cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(700.)));
+        show(&view, activity.view().main().transcript(), 1, None, cx);
+        settle(cx);
+        scroll_up(&view, 900., cx);
+        let (first, last, before) = newest_answer(&view, cx);
+
+        activity.apply(observe("aside", ExecutionEvent::Text { text: "w".repeat(6_000) }));
+        activity.apply(observe("aside", ExecutionEvent::Retract { ids: vec!["aside".into()] }));
+        view.update(cx, |view, cx| {
+            let presentation = super::TranscriptPresentation {
+                namespace: "reader-2".into(),
+                ..view.input.presentation.clone()
+            };
+            let body = super::TranscriptBody {
+                pages: vec![activity.view().main().transcript().blocks().into()],
+                preview: view.input.preview.clone(),
+                expanded: Default::default(),
+                target: None,
+            };
+            view.reconcile(presentation, || body, crate::select::TranscriptText::default(), cx);
+        });
+        settle(cx);
+        let (now_first, now_last, now) = newest_answer(&view, cx);
+        assert!(now_first > first && now_last == last, "the premise: only its start was trimmed");
+        assert!(now.size.height < before.size.height - gpui::px(100.), "the premise: {before:?} -> {now:?}");
+        assert!((now.bottom() - before.bottom()).abs() < gpui::px(1.), "{before:?} -> {now:?}");
+        assert!(!view.read_with(cx, |view, _| view.is_following_tail()), "not taken to the end");
+    }
+
+    /// A turn ends while the reader is part-way down the answer it wrote. Its
+    /// work folds away above that answer, at once or over some frames, whole
+    /// or around a failed call that stays, and what is read does not move.
+    #[gpui::test]
+    fn a_turns_end_leaves_a_reader_inside_its_answer_where_they_were(cx: &mut gpui::TestAppContext) {
+        for (namespace, eased, fails) in [
+            ("ended-at-once", false, false),
+            ("ended-at-once-around-a-failure", false, true),
+            ("ended-eased", true, false),
+            ("ended-eased-around-a-failure", true, true),
+        ] {
+            if eased {
+                ferrite_ui::motion::testing::drive();
+            }
+            let (view, cx) = linking_view(namespace, cx);
+            cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(700.)));
+            let mut transcript = Transcript::default();
+            transcript.apply(Input::Prompt("Tides?".into()));
+            for step in 0..4 {
+                say(&mut transcript, &format!("Now step {step}.\n\n"));
+                read(&mut transcript, &format!("read-{step}"), "src/nav.rs");
+                if fails && step == 1 {
+                    transcript.apply(Input::Event(SessionEvent::ToolStarted {
+                        id: "fails".into(),
+                        name: "Bash".into(),
+                        input: serde_json::json!({ "command": "tide --now" }),
+                    }));
+                    transcript.apply(Input::Event(SessionEvent::ToolCompleted {
+                        id: "fails".into(),
+                        output: "no such command".into(),
+                        is_error: true,
+                        result: ferrite_core::ToolResult::Opaque,
+                    }));
+                }
+            }
+            show_live(&view, &transcript, 1, cx);
+            for line in 0..100 {
+                say(&mut transcript, &format!("Paragraph {line} about tides, harbours and ropes, which pads it out.\n\n"));
+            }
+            show_live(&view, &transcript, 2, cx);
+            settle(cx);
+            scroll_up(&view, 900., cx);
+            let (.., before) = newest_answer(&view, cx);
+
+            finish(&mut transcript);
+            show_live(&view, &transcript, 3, cx);
+            assert_eq!(view.read_with(cx, |view, _| view.work_folding_away()), eased, "the premise");
+            settle(cx);
+            let folded = view.read_with(cx, |view, _| {
+                !view.work_folding_away() && view.rows.rows().iter().any(|row| matches!(row.id(), RowId::TurnFold(_)))
+            });
+            assert!(folded, "{namespace}: its work is under its fold");
+            let (.., now) = newest_answer(&view, cx);
+            assert!((now.top() - before.top()).abs() < gpui::px(1.), "{namespace}: {before:?} -> {now:?}");
+        }
     }
 
     /// A turn's end folds its work away: the call on screen stays, shutting
@@ -2236,7 +2288,10 @@ mod tests {
         say(&mut transcript, " step");
         show_live(&view, &transcript, 2, cx);
         assert_eq!(drawn(cx).len(), 4, "then drawn into its cache");
-        let grew = view.read_with(cx, |view, _| view.texts.last().unwrap().1.key.clone());
+        let grew = view.read_with(cx, |view, _| {
+            let rows = view.texts.rows();
+            rows.iter().flat_map(|row| &row.texts).last().unwrap().key.clone()
+        });
         let mut said = String::from("The last step");
         for revision in 3..6 {
             say(&mut transcript, " reads");
@@ -2253,5 +2308,19 @@ mod tests {
         }));
         show_live(&view, &transcript, 6, cx);
         assert!(drawn(cx).len() > 1, "the turn's end reaches the other answers");
+    }
+
+    pub(super) fn finish(transcript: &mut Transcript) {
+        transcript.apply(Input::Event(SessionEvent::TurnEnded {
+            outcome: ferrite_core::TurnOutcome::Completed,
+            cost_usd: None,
+        }));
+        transcript.apply(Input::CompletionObservation {
+            elapsed_ms: 2_000,
+            completed_at: "2026-11-09T20:01:30+00:00".into(),
+            input_tokens: None,
+            output_tokens: None,
+            account: None,
+        });
     }
 }

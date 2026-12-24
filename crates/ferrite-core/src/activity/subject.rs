@@ -7,8 +7,8 @@ pub(super) struct Record {
     pub(super) sequence: u64,
     /// This prompt joined a turn that had one.
     pub(super) steer: bool,
-    /// Its Session ended inside a turn here (`SubjectState::cuts_turn`).
-    pub(super) cut_turn: bool,
+    /// A turn ran as it was heard, and it says so (`SubjectState::in_turn`).
+    pub(super) in_turn: bool,
     /// Said of what is over (`SubjectState::past`).
     pub(super) past: bool,
     /// The last of the deltas that joined it.
@@ -398,7 +398,7 @@ impl SubjectState {
             }
             return transcript::Update::default();
         }
-        let cut_turn = self.cuts_turn(&input);
+        let in_turn = self.in_turn(&input);
         let undrafted = self.settle_drafts(&input);
         let newest = self.transcript.blocks().last().map(|block| block.id);
         let grown = self.grow_last(&input, &stream, &content_id, sequence);
@@ -433,7 +433,7 @@ impl SubjectState {
             self.records.push_back(Record {
                 sequence,
                 steer,
-                cut_turn,
+                in_turn,
                 past: self.past,
                 last: sequence,
                 stream,
@@ -710,7 +710,7 @@ impl SubjectState {
     /// (`Input::Joined`).
     pub(super) fn retire(&mut self, over: Input, sequence: u64) -> Retired {
         let ran = self.transcript.ran();
-        let cut_turn = self.cuts_turn(&over);
+        let in_turn = self.in_turn(&over);
         let undrafted = self.settle_drafts(&over);
         let newest = self.transcript.blocks().last().map(|block| block.id);
         self.begin(sequence);
@@ -727,7 +727,7 @@ impl SubjectState {
                 newest,
             );
             self.record(over, sequence, reach);
-            self.records.back_mut().expect("just recorded").cut_turn = cut_turn;
+            self.records.back_mut().expect("just recorded").in_turn = in_turn;
         }
         Retired { update, ended }
     }
@@ -762,12 +762,17 @@ impl SubjectState {
         rows
     }
 
-    /// Whether `over` ends a Session inside a turn, which leaves a row. A
-    /// rebuild cannot tell: words told whole since stand where their item
-    /// began, and so may no longer show that the turn ran.
-    pub(super) fn cuts_turn(&self, over: &Input) -> bool {
-        let ends = matches!(over, Input::Revived | Input::Event(SessionEvent::Closed { .. }));
-        ends && self.transcript.turn_state().runs()
+    /// Whether `input` is heard inside a turn, for what reads otherwise there:
+    /// the end of a Session, which leaves a row, and a prompt, which the turn
+    /// goes on with. A rebuild cannot tell: words told whole since stand where
+    /// their item began, or were taken back, and so may no longer show that
+    /// the turn ran.
+    pub(super) fn in_turn(&self, input: &Input) -> bool {
+        let tells = matches!(
+            input,
+            Input::Revived | Input::Event(SessionEvent::Closed { .. }) | Input::Prompt(_) | Input::Wake(_)
+        );
+        tells && self.transcript.turn_state().runs()
     }
 
     /// Keep an input the Transcript has taken, for a rebuild to take again.
@@ -776,7 +781,7 @@ impl SubjectState {
         self.records.push_back(Record {
             sequence,
             steer: false,
-            cut_turn: false,
+            in_turn: false,
             past: false,
             last: sequence,
             stream: None,
@@ -804,6 +809,8 @@ impl SubjectState {
         let mut start = self.start.clone();
         let drawn = Transcript::with_capacity(Arc::new(lexer), limits.blocks_per_subject);
         let was = std::mem::replace(&mut self.transcript, drawn);
+        // Blocks trimmed off the front leave the rest their names.
+        self.transcript.number_from(&was);
         self.highlights = highlights; // drops answers for the old content revision
         self.authors.clear();
         for at in 0..self.records.len() {
@@ -819,7 +826,7 @@ impl SubjectState {
             if record.past {
                 self.transcript.swap_past();
             }
-            if record.cut_turn {
+            if record.in_turn {
                 self.transcript.run();
             }
             let newest = self.transcript.blocks().last().map(|block| block.id);
@@ -875,6 +882,27 @@ impl SubjectState {
         }
     }
 
+    /// Whether the item `identity`, whose first record is `first`, already
+    /// shows what its snapshot `whole` says. A record that came while it
+    /// streamed (the minute, a server's status) parts its words in two
+    /// records and leaves them whole on screen, if it wrote no row and did
+    /// not end their Block.
+    fn said_already(&self, first: usize, identity: &(String, bool), whole: &Input) -> bool {
+        let mut said = self.records[first].input.clone();
+        let mut between = false;
+        for record in self.records.iter().skip(first + 1) {
+            if record.stream.as_ref() == Some(identity) {
+                if between || !append_delta(&mut said, &record.input) {
+                    return false;
+                }
+            } else {
+                between |= record.reach.is_some()
+                    || matches!(record.input, Input::Event(SessionEvent::ContentBoundary));
+            }
+        }
+        said == *whole
+    }
+
     pub(super) fn snapshot(
         &mut self,
         id: Option<String>,
@@ -902,15 +930,7 @@ impl SubjectState {
                 .position(|record| record.stream.as_ref() == Some(identity))
             {
                 let old_sequence = self.records[first].sequence;
-                let old_input = &self.records[first].input;
-                if old_input == &input
-                    && self
-                        .records
-                        .iter()
-                        .filter(|record| record.stream.as_ref() == Some(identity))
-                        .count()
-                        == 1
-                {
+                if self.said_already(first, identity, &input) {
                     return transcript::Update::default();
                 }
                 let bytes = input_bytes(&input);
@@ -923,7 +943,7 @@ impl SubjectState {
                         kept.push_back(Record {
                             sequence: old_sequence,
                             steer: false,
-                            cut_turn: false,
+                            in_turn: false,
                             past: self.past,
                             last: sequence,
                             stream: stream.clone(),

@@ -18,7 +18,7 @@ use ferrite_core::clock::{self, ThreadFixture};
 use ferrite_core::provider::Provider;
 use ferrite_core::thread_log::heard::{lines, Heard};
 use ferrite_core::thread_log::page::Place;
-use ferrite_core::thread_log::LogRecord;
+use ferrite_core::thread_log::{LogRecord, Record};
 use ferrite_core::transcript::{plain_text, Block, Body, Input, Status};
 use ferrite_core::{Decision, DecisionDelivery, SessionEvent, ThreadId};
 
@@ -262,6 +262,11 @@ impl Lives {
     /// Hear `live` as the Engine does: its Reader takes it, the log is told
     /// what that took, and the windows hear it by its line's place.
     fn hear(&mut self, live: ActivityInput) -> Result<(), String> {
+        self.hear_as(live, None)
+    }
+
+    /// `hear`, for a prompt that was held under `sent` if it was held.
+    fn hear_as(&mut self, live: ActivityInput, sent: Option<&str>) -> Result<(), String> {
         // How long these took a line says: one that says it again may not,
         // where that line is not held.
         let view = self.whole.view();
@@ -274,6 +279,10 @@ impl Lives {
         let told = self.whole.apply(live.clone());
         let expected = lines(&live, &told);
         let line = self.writer.as_mut().expect("a Server runs").next_line();
+        let line = match sent {
+            Some(id) => line.sends(id),
+            None => line,
+        };
         let (end, mut logged) = (line.place(), Vec::new());
         let (heard, _) = self.server.reader.happen(live, end, |input, applied| {
             logged = lines(&input, applied);
@@ -345,12 +354,29 @@ impl Lives {
         subjects.swap_remove(at % subjects.len())
     }
 
+    /// What `line` says of the prompts no agent has read, if it does. The
+    /// disk may refuse it.
+    fn queue(&mut self, line: Record) -> Result<(), String> {
+        let writer = self.writer();
+        match line {
+            Record::PromptHeld { id, text, replaces, to } => drop(writer.hold_prompt(&id, &text, replaces, to)),
+            Record::PromptHanded { id, to } => drop(writer.hand_prompt(&id, to)),
+            Record::PromptsLetGo { ids, from } => writer.let_go_prompts(ids, from),
+            _ => {}
+        }
+        Ok(())
+    }
+
     fn step(&mut self, step: &Step) -> Result<(), String> {
         match step {
-            Step::Line(line) => match serde_json::from_str::<LogRecord>(line).unwrap().input() {
-                Some(input) => self.input(input),
-                None => Ok(()),
-            },
+            Step::Line(line) => {
+                let line: LogRecord = serde_json::from_str(line).unwrap();
+                match (line.input(), line.into()) {
+                    (Some(input), Record::Prompt { id: Some(id), .. }) => self.hear_as(as_heard(input), Some(&id)),
+                    (Some(input), _) => self.input(input),
+                    (None, line) => self.queue(line),
+                }
+            }
             Step::Hear(input) => self.input(input.clone()),
             Step::Connect => self.hear(ActivityInput::connect(1)),
             Step::Disconnect => self.hear(ActivityInput::disconnect()),

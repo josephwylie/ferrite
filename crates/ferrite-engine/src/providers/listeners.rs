@@ -104,6 +104,7 @@ unsafe fn rows<T, R: Copy>(table: &[u32], first: impl Fn(&T) -> *const R) -> Vec
 /// The TCP sockets listening on this computer, from the kernel's tables.
 #[cfg(target_os = "linux")]
 pub(crate) fn listeners() -> io::Result<Vec<Listener>> {
+    ferrite_core::disk::pump::waits();
     let mut listeners = Vec::new();
     for table in ["/proc/net/tcp", "/proc/net/tcp6"] {
         match std::fs::read_to_string(table) {
@@ -149,6 +150,7 @@ fn proc_listener(line: &str) -> Option<(SocketAddr, u64)> {
 /// and prints nothing (measured, macOS 27).
 #[cfg(target_os = "macos")]
 pub(crate) fn listeners() -> io::Result<Vec<Listener>> {
+    ferrite_core::disk::pump::waits();
     use ferrite_core::spawn::NoConsoleWindow as _;
     let mut lsof = std::process::Command::new("/usr/sbin/lsof");
     lsof.args(["-nP", "-iTCP", "-sTCP:LISTEN", "-Fptn"]).no_console_window();

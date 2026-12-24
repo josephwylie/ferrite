@@ -5,7 +5,7 @@
 
 use super::*;
 use ferrite_core::protocol::{
-    Done, ErrorCode, NoticeAction, Op, ProjectAction, WireAnswer, WireDirection, WireError,
+    Done, ErrorCode, NoticeAction, Op, ProjectAction, WireAnswer, WireChoice, WireDirection, WireError,
     WireHandle,
 };
 
@@ -48,17 +48,74 @@ fn is_routine(op: &Op) -> bool {
     )
 }
 
+/// The folders `op` names that are looked at before it is carried out
+/// (`Looked`): the roots it may register.
+pub fn folders(op: &Op) -> Vec<PathBuf> {
+    match op {
+        Op::Open { workspace, .. } | Op::Bootstrap { workspace, .. } => match workspace {
+            WireChoice::Main { checkout } | WireChoice::Branch { checkout, .. } | WireChoice::NewBranch { checkout } => {
+                vec![checkout.clone()]
+            }
+            WireChoice::NewWorktree { repo }
+            | WireChoice::ExistingWorktree { repo, .. }
+            | WireChoice::NamedWorktree { repo, .. } => vec![repo.clone()],
+            WireChoice::Unknown => Vec::new(),
+        },
+        Op::Project { action } => match action {
+            ProjectAction::Register { roots } | ProjectAction::AddDirectories { roots, .. } => roots.clone(),
+            ProjectAction::ReplaceDirectory { root, .. } => vec![root.clone()],
+            _ => Vec::new(),
+        },
+        _ => Vec::new(),
+    }
+}
+
+/// The prompt an act sends, if it sends one, for the answer once the act's
+/// saves are over.
+pub struct Sent(Option<(ThreadId, Option<String>)>);
+
+impl Sent {
+    pub fn of(op: &Op) -> Self {
+        Self(match op {
+            Op::Send { thread, prompt_id, .. } => Some((*thread, prompt_id.clone())),
+            _ => None,
+        })
+    }
+
+    /// What the act gave, as it stands now: `Done::Held` is said of a prompt
+    /// that waits for its agent, not of one that waited for the disk alone.
+    pub fn answer(self, engine: &Engine, executed: Executed) -> Executed {
+        match (self.0, executed) {
+            (Some((thread, id)), Ok(Some(Done::Held))) if !engine.still_holds(thread, id.as_deref()) => Ok(None),
+            (_, executed) => executed,
+        }
+    }
+}
+
 impl Engine {
     /// What must be over before `op` is carried out: its Thread's opening,
-    /// or its reading back.
+    /// or its reading back, or what holds up a new Thread.
     pub fn ready_for(&mut self, op: &Op) -> Option<Receipt> {
-        let thread = op.thread()?;
-        match op {
+        let turn = op.thread().and_then(|thread| match op {
             // It names rows its window was told of.
             Op::ReadRows { .. } => self.waits_for(thread).or_else(|| self.untold(thread)),
             op if is_routine(op) => self.waits_for(thread),
             _ => self.ready(thread),
-        }
+        });
+        let prompts = matches!(op, Op::Send { .. } | Op::Queue { .. });
+        let turn = turn.or_else(|| op.thread().filter(|_| prompts).and_then(|thread| self.ready_for_prompt(thread)));
+        let starts = matches!(op, Op::Open { .. } | Op::Bootstrap { .. } | Op::Fork { .. } | Op::Import { .. });
+        turn.or_else(|| self.start_waits_for().filter(|_| starts))
+    }
+
+    /// `execute`, waiting for the disk: for a host with nothing else to
+    /// serve.
+    pub fn execute_saved(&mut self, op: &Op) -> Executed {
+        let sent = Sent::of(op);
+        let before = self.know(Looked::at(folders(op)));
+        let executed = self.saved(failed, |engine| engine.execute(op));
+        self.know(before);
+        sent.answer(self, executed)
     }
 
     pub fn execute(&mut self, op: &Op) -> Executed {
@@ -347,14 +404,14 @@ impl Engine {
     }
 
     /// A window's first send, tagged `tag` so its settling
-    /// (`take_bootstrap_results`) names it. The Thread, or `None` while it
-    /// starts. A Group an older window names is not joined. A pin it names
-    /// is the Thread's before its first Session starts, which runs on it.
+    /// (`take_bootstrap_results`) names it: the Thread it starts. A Group an
+    /// older window names is not joined. A pin it names is the Thread's
+    /// before its first Session starts, which runs on it.
     pub fn bootstrap_command(
         &mut self,
         tag: DraftId,
         op: &Op,
-    ) -> Result<Option<ThreadId>, WireError> {
+    ) -> Result<ThreadId, WireError> {
         let Op::Bootstrap {
             provider,
             model,

@@ -16,6 +16,7 @@ const MAX_SCAN_BYTES: u64 = 256 * 1024;
 /// ordered by mtime first and read newest-first until `cap` sessions are
 /// found, so a long history costs its stat calls, not a read of every file.
 pub fn list(root: &Path, cap: usize) -> io::Result<Vec<Candidate>> {
+    ferrite_core::disk::pump::waits();
     if cap == 0 || !root.exists() {
         return Ok(Vec::new());
     }
@@ -43,6 +44,7 @@ pub fn list(root: &Path, cap: usize) -> io::Result<Vec<Candidate>> {
 }
 
 fn walk(dir: &Path, paths: &mut Vec<PathBuf>) -> io::Result<()> {
+    ferrite_core::disk::pump::waits();
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let file_type = entry.file_type()?;
@@ -129,6 +131,7 @@ fn candidate(path: &Path, modified: Option<SystemTime>) -> Option<Candidate> {
 }
 
 fn scan(path: &Path) -> io::Result<String> {
+    ferrite_core::disk::pump::waits();
     let mut file = File::open(path)?;
     let len = file.metadata()?.len();
     if len <= MAX_SCAN_BYTES {

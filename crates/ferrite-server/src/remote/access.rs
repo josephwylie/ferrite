@@ -55,6 +55,7 @@ fn matches(hash: &[u8], secret: &str) -> bool {
 
 impl Access {
     pub fn open(store: &Path) -> io::Result<Self> {
+        ferrite_core::disk::pump::waits();
         let id = crate::server_id::open(store)?;
         let path = store.join("remote-access.json");
         let saved = match std::fs::read(&path) {

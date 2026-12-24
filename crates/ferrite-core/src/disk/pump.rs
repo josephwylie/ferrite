@@ -18,8 +18,6 @@ pub enum Excuse {
     Settings,
     /// A parked Thread's facts, read from the end of its log.
     Parked,
-    /// `queue.json`, saved before a prompt is handed to the agent.
-    Queue,
     /// What a scripted agent's start waits for. A provider's start waits on
     /// a thread of its own.
     Scripted,

@@ -7,13 +7,15 @@
 //! Store as the drive then holds it is copied, and a Server starts on the
 //! copy.
 
+mod prompts;
+
 use super::*;
 use ferrite_core::account::AccountId;
 use ferrite_core::disk::slow;
 use ferrite_core::protocol::{AccountsStep, ProjectAction, Withheld};
 
 /// What the drive holds after the crash.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum Crash {
     /// Ferrite died: all it wrote.
     Killed,
@@ -48,9 +50,12 @@ const EARLIER: &str = "words from before";
 
 impl Scene {
     fn set(name: &str) -> Self {
-        let harness = start(name);
+        Self::on(start(name), Provider::Claude)
+    }
+
+    fn on(harness: Harness, provider: Provider) -> Self {
         let mut window = attach(&harness.address);
-        let (thread, provider) = open(&mut window, &harness);
+        let (thread, provider) = open_on(&mut window, &harness, provider);
         window.watch(thread);
         let mut scene = Self { harness, window, thread, provider, started: 0, asked: 10 };
         scene.command(Op::Send { thread, text: "go".into(), prompt_id: None });
@@ -181,10 +186,11 @@ fn copy(from: &Path, to: &Path, crash: Crash) {
             copy(&path, &to, crash);
         } else if entry.file_name() != ".lock" && kind.is_file() {
             // Gone meanwhile: the temporary of a save that went on.
-            let Ok(mut bytes) = std::fs::read(&path) else { continue };
-            if let Crash::PowerCut = crash {
-                bytes.truncate(slow::synced(&std::fs::File::open(&path).unwrap()) as usize);
-            }
+            let left = match crash {
+                Crash::PowerCut => slow::kept(&path),
+                Crash::Killed => std::fs::read(&path),
+            };
+            let Ok(bytes) = left else { continue };
             std::fs::write(&to, bytes).unwrap();
         }
     }
@@ -370,7 +376,7 @@ fn a_thread_the_disk_refuses_is_reported_and_leaves_nothing() {
 }
 
 /// What is asked of a Thread while it is read to open waits for it, in the
-/// order it was asked, and another Thread's prompt does not.
+/// order it was asked, and an act on another Thread does not.
 #[test]
 fn what_is_asked_of_an_opening_thread_waits_in_order() {
     let mut scene = Scene::set("opening");
@@ -385,7 +391,7 @@ fn what_is_asked_of_an_opening_thread_waits_in_order() {
         (101, Op::Revive { thread }),
         (102, Op::Rename { thread, title: "Renamed".into() }),
         (103, Op::Send { thread, text: "then this".into(), prompt_id: None }),
-        (104, Op::Send { thread: beside, text: "meanwhile".into(), prompt_id: None }),
+        (104, Op::Interrupt { thread: beside }),
     ];
     for (id, op) in asked {
         scene.window.client.send(&ClientMessage::Command(Command { id, op })).unwrap();
@@ -398,14 +404,14 @@ fn what_is_asked_of_an_opening_thread_waits_in_order() {
             |reply| matches!(reply, ServerMessage::Reply { id: got, error: None, .. } if *got == id),
         )
     };
-    assert_eq!(answered(104), Some(0), "the other Thread's prompt did not wait");
+    assert_eq!(answered(104), Some(0), "the other Thread did not wait");
     assert_eq!(answered(101), Some(1), "the rest waits until the Thread is open");
     assert!(answered(102).is_some() && answered(103).is_some());
     scene.window.until(|window| {
         window.said(thread).iter().any(|block| block.contains("then this"))
     });
     let prompts = scene.harness.told.lock().unwrap().prompts.clone();
-    assert_eq!(prompts, ["go", "meanwhile", "then this"]);
+    assert_eq!(prompts, ["go", "then this"]);
     let store = Store::open(scene.harness.dir.join("threads")).unwrap();
     store.settle_all();
     let log = std::fs::read_to_string(store.dir().join("1").join("log.jsonl")).unwrap();

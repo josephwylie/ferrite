@@ -41,9 +41,13 @@ open at any moment (`store/history/window.rs`).
   `SubjectView::rows` has every row, here or gone. A line that changes a
   gone row of a Subagent nobody reads has the Reader ask what it says now.
 - **The index says how a Thread goes on.** Which conversation to resume,
-  where in it, and what a provider switch still owes are followed line by
-  line (`Resumption`), so a reopen asks `LogPages::reopening`. It reads again
-  only the prompts since the last reset, and what a switch still owes.
+  where in it, what a provider switch still owes, which prompts the log holds
+  and which ids an agent has read are followed line by line (`Resumption`),
+  so a reopen asks `LogPages::reopening`. It reads again only the prompts
+  since the last reset, those still held, and what a switch still owes. The
+  lines that hold a prompt draw no row (`Record::replays`). A hand-off
+  carries what the queue knows of them (`Recalled`), so it reads no log for
+  that; the index says it for a hand-off that does not.
 - **A read that fails forgets the index.** It would hold half a line. The
   next question reads the log anew. A damaged line is no failure: it is
   passed over, as a replay passes it.

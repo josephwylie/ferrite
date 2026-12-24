@@ -1,7 +1,7 @@
 //! A disk a test slows on purpose, and what each call into it took.
 //!
-//! The calls that wait for the drive (a sync, a write-through rename) take
-//! at least [`delay`]; a write to the page cache does not. A log write also
+//! The calls that wait for the drive (a sync, a write-through rename, a
+//! question about a path) take at least [`delay`]; a write to the page cache does not. A log write also
 //! waits for a sync of the same open file, as Windows makes it: a cloned
 //! handle is the same kernel file object, which runs one call at a time. So
 //! does opening that file by its path, which Windows holds until the sync
@@ -10,11 +10,12 @@
 //!
 //! It is also where a test stops the writers, as a crash would
 //! ([`crash_after`]), and asks what a power cut would leave of a file
-//! ([`synced`]).
+//! ([`kept`]).
 
 use std::fs::File;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError, RwLock};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
@@ -65,6 +66,10 @@ struct Disk {
     steps: Option<usize>,
     /// The writers that stopped.
     stopped: Vec<ThreadId>,
+    /// The threads that never stop.
+    spared: Vec<ThreadId>,
+    /// Whether what a provider keeps on this disk cannot be read for now.
+    unread: bool,
     /// How much of each file a sync covered.
     synced: Vec<(FileId, u64)>,
 }
@@ -76,10 +81,17 @@ static DISK: Mutex<Disk> = Mutex::new(Disk {
     took: None,
     steps: None,
     stopped: Vec::new(),
+    spared: Vec::new(),
+    unread: false,
     synced: Vec::new(),
 });
 
 static GO_ON: Condvar = Condvar::new();
+
+/// Taken to read while a file changes its name, and `Disk::synced` with it. Apart from
+/// `DISK`, which every call takes and none may hold for as long as a drive
+/// takes to rename.
+static NAMES: RwLock<()> = RwLock::new(());
 
 fn disk() -> MutexGuard<'static, Disk> {
     DISK.lock().unwrap_or_else(PoisonError::into_inner)
@@ -97,7 +109,7 @@ pub fn reading(delay: Duration) {
 }
 
 /// A log is about to be opened to be read.
-pub fn read() {
+pub fn open_log() {
     let delay = disk().reading;
     std::thread::sleep(delay);
 }
@@ -116,6 +128,12 @@ pub fn crash_after(steps: Option<usize>) {
     GO_ON.notify_all();
 }
 
+/// This thread goes on whatever [`crash_after`] says: a window's, whose files
+/// are not the ones the test stops.
+pub fn spare_this_thread() {
+    disk().spared.push(std::thread::current().id());
+}
+
 /// Whether a writer stopped (`crash_after`).
 pub fn crashed() -> bool {
     !disk().stopped.is_empty()
@@ -129,6 +147,9 @@ pub fn crashed_on(thread: ThreadId) -> bool {
 /// A writer is about to write, sync, rename, or say that it did.
 pub fn step() {
     let mut disk = disk();
+    if disk.spared.contains(&std::thread::current().id()) {
+        return;
+    }
     if let Some(left) = &mut disk.steps {
         if let Some(fewer) = left.checked_sub(1) {
             *left = fewer;
@@ -143,19 +164,39 @@ pub fn step() {
     );
 }
 
-/// How much of `file`, by its name now, is on the drive: what a power cut
-/// leaves. A file is known by the name it was synced under.
-pub fn synced(file: &File) -> u64 {
-    let file = id(file);
-    let disk = disk();
-    disk.synced.iter().find(|(synced, _)| *synced == file).map_or(0, |(_, len)| *len)
+/// Whether whoever reads what a provider keeps on this disk ([`read`]) waits
+/// from now on, for as long as this says so.
+pub fn stop_reads(stop: bool) {
+    disk().unread = stop;
+    GO_ON.notify_all();
 }
 
-/// `from` now goes by `to`, beside it: what is on the drive of it goes along.
+/// A file a provider keeps is about to be read.
+pub fn read() {
+    drop(GO_ON.wait_while(disk(), |disk| disk.unread).unwrap_or_else(PoisonError::into_inner));
+}
+
+/// What of the file at `path` is on the drive: what a power cut leaves. A
+/// file is known by the name it was synced under.
+pub fn kept(path: &Path) -> io::Result<Vec<u8>> {
+    let _names = NAMES.write().unwrap_or_else(PoisonError::into_inner);
+    let mut file = File::open(path)?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    let file = id(&file);
+    let synced = disk().synced.iter().find(|(synced, _)| *synced == file).map_or(0, |(_, len)| *len);
+    bytes.truncate(synced as usize);
+    Ok(bytes)
+}
+
+/// `rename` has `from` go by `to`, beside it: what is on the drive of it goes
+/// along, and [`kept`] sees both or neither.
 #[cfg(windows)]
-pub fn renamed(from: &Path, to: &Path) {
+pub fn renaming(from: &Path, to: &Path, rename: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+    let _names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+    rename()?;
     let Some((name, to)) = from.file_name().zip(File::open(to).ok().and_then(|to| id(&to))) else {
-        return;
+        return Ok(());
     };
     let from = Some(to.with_file_name(name));
     let to = Some(to);
@@ -164,11 +205,14 @@ pub fn renamed(from: &Path, to: &Path) {
     if let Some((file, _)) = disk.synced.iter_mut().find(|(file, _)| *file == from) {
         *file = to;
     }
+    Ok(())
 }
 
 /// Elsewhere a file is known by its number, which it keeps.
 #[cfg(not(windows))]
-pub fn renamed(_: &Path, _: &Path) {}
+pub fn renaming(_: &Path, _: &Path, rename: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+    rename()
+}
 
 /// Whether a sync is running.
 pub fn syncing() -> bool {
@@ -233,6 +277,13 @@ pub fn call(call: Call) -> Running {
         std::thread::sleep(delay);
     }
     running
+}
+
+/// Something is about to be asked of a path.
+pub fn look() {
+    let _running = Running::new(Call::Look);
+    let delay = disk().delay;
+    std::thread::sleep(delay);
 }
 
 /// `file` is about to be synced.

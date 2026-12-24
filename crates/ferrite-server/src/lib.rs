@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 
 use ferrite_engine::api::tools::Tools;
 use ferrite_engine::api::{Api, ApiError, Code};
-use ferrite_engine::engine::{Engine, Reopen};
+use ferrite_engine::engine::{folders, Engine, Reopen, Sent};
 use ferrite_engine::connection::{self, ClientId, Connection, Heard, Lagged, Ring};
 use ferrite_core::disk::pump::{self, Excuse};
 use ferrite_core::doorbell::{self, Hears};
@@ -42,7 +42,8 @@ use ferrite_engine::github::{GitHub, Gh};
 use ferrite_core::server::{settings_dir, store_dir, ServerId};
 use ferrite_core::settings::{ServerDefaults, SessionDefaults, Settings};
 use ferrite_engine::spawner::{ProcessRss, Spawn, RSS_LIMIT};
-use ferrite_engine::store::{poll_all, Change, Owing, Receipt, Saved, Store};
+use ferrite_engine::store::{poll_all, Change, Owing, Receipt, Saved, Settles, Store};
+use ferrite_engine::workspace::Looked;
 use ferrite_engine::usage_history;
 use ferrite_core::ThreadId;
 
@@ -515,6 +516,9 @@ struct Server {
     info: ServerInfo,
     id: ServerId,
     clients: BTreeMap<ClientId, Client>,
+    /// Each window's newest command whose folders are looked at first: over
+    /// once that is carried out, though the window closed.
+    looking: BTreeMap<ClientId, Receipt>,
     /// Each watched open Thread's recent inputs, for a client that
     /// reconnects. A Thread no client has watched has none: nobody holds a
     /// `seq` to resume from, so a boot's replay never fills one.
@@ -737,6 +741,7 @@ impl Server {
             browser_uncertain: BTreeMap::new(),
             browser_observed: BTreeMap::new(),
             searches: Vec::new(),
+            looking: BTreeMap::new(),
             unsaved: Vec::new(),
             reads: Vec::new(),
             heard,
@@ -922,6 +927,10 @@ impl Server {
     fn message(&mut self, id: ClientId, message: ClientMessage) {
         let runs_endpoints = self.runs_endpoints();
         let Some(client) = self.clients.get_mut(&id) else {
+            // Its window closed while this waited its turn.
+            if matches!(&message, ClientMessage::Command(Command { op, .. }) if op.outlives_its_window()) {
+                self.message_once_looked(id, message);
+            }
             return;
         };
         if !client.welcomed {
@@ -979,6 +988,35 @@ impl Server {
             }
             return;
         }
+        self.message_once_looked(id, message);
+    }
+
+    /// Take a welcomed client's `message` once the folders it names were
+    /// looked at.
+    fn message_once_looked(&mut self, id: ClientId, message: ClientMessage) {
+        let ClientMessage::Command(Command { op, .. }) = &message else {
+            return self.message_in_turn(id, message, None);
+        };
+        self.looking.retain(|_, looking| looking.poll().is_none());
+        let folders = folders(op);
+        // Starts and Projects are taken in the order they are asked for,
+        // and a start before what cancels it.
+        if !folders.is_empty() || matches!(op, Op::CancelBootstrap { .. } | Op::Project { .. }) {
+            if let Some(looking) = self.looking.get(&id).cloned() {
+                return self.once_saved(vec![looking], move |server, _| server.message(id, message));
+            }
+        }
+        if folders.is_empty() {
+            return self.message_in_turn(id, message, None);
+        }
+        let (done, looking) = Settles::pending();
+        self.looking.insert(id, looking);
+        self.knowing(folders, move |server| server.message_in_turn(id, message, Some(done)));
+    }
+
+    /// Take a welcomed client's `message` once what it waits behind is over,
+    /// and settle `done`.
+    fn message_in_turn(&mut self, id: ClientId, message: ClientMessage, done: Option<Settles>) {
         // What is asked of a Thread being read waits its turn behind that.
         let turn = match &message {
             ClientMessage::Watch { thread, .. } => {
@@ -990,15 +1028,23 @@ impl Server {
             _ => None,
         };
         if let Some(turn) = turn {
-            self.once_saved(vec![turn], move |server, _| server.message(id, message));
+            self.once_saved(vec![turn], move |server, _| {
+                drop(done);
+                server.message(id, message);
+            });
             return;
         }
         match message {
             ClientMessage::Watch { thread, resume } => self.watch(id, thread, resume),
             ClientMessage::Unwatch { thread } => {
-                client.watching.remove(&thread);
+                if let Some(client) = self.clients.get_mut(&id) {
+                    client.watching.remove(&thread);
+                }
             }
             ClientMessage::ReadHistory { thread, question } => {
+                let Some(client) = self.clients.get(&id) else {
+                    return;
+                };
                 match client.connection.owe(thread, Some(question.number())) {
                     Ok(owed) => self.engine.answer_window(thread, question, owed),
                     Err(Lagged) => self.lagged(id),
@@ -1085,9 +1131,13 @@ impl Server {
     }
 
     fn command(&mut self, id: ClientId, Command { id: request, op }: Command) {
+        let sent = Sent::of(&op);
         let act = self.owing(|server| server.carry_out_command(id, request, op));
         if let Some(act) = act.transpose() {
-            self.answer(act, move |server, executed| server.reply(id, request, executed));
+            self.answer(act, move |server, executed| {
+                let executed = sent.answer(&server.engine, executed);
+                server.reply(id, request, executed);
+            });
         }
     }
 
@@ -1590,14 +1640,11 @@ impl Server {
                 self.next_start += 1;
                 let tag = DraftId::new(self.next_start);
                 match self.engine.bootstrap_command(tag, &op) {
-                    Ok(Some(thread)) => Ok(Some(Done::Thread { thread })),
-                    Ok(None) => {
+                    Ok(thread) => {
                         self.starting.insert(tag, (id, request));
                         // Before the Thread's first state, so the window
                         // knows whose wait that state shows.
-                        if let Some(thread) = self.engine.draft_thread(tag) {
-                            self.send(id, ServerMessage::Starting { request, thread });
-                        }
+                        self.send(id, ServerMessage::Starting { request, thread });
                         self.broadcast();
                         return None;
                     }
@@ -1626,6 +1673,12 @@ impl Server {
                 self.stopping = Some(*when);
                 Ok(None)
             }
+            Op::Delete { thread } => {
+                self.delete_thread(*thread, move |server, deleted| {
+                    server.reply(id, request, deleted.map_err(factory::wire_error));
+                });
+                return None;
+            }
             Op::Task { action: TaskAction::Delete { task } } => {
                 self.delete_task(task.clone(), move |server, deleted| {
                     let deleted = deleted
@@ -1644,13 +1697,17 @@ impl Server {
                 self.read_off_pump(id, request, move || github::list(&*github, &ask));
                 return None;
             }
-            Op::Restart { when } => match handoff::successor(&self.info.executable) {
-                Ok(_) => {
-                    self.ask_restart(*when);
-                    Ok(None)
-                }
-                Err(error) => Err(failed(error)),
-            },
+            Op::Restart { when } => {
+                let (when, executable) = (*when, self.info.executable.clone());
+                self.apart(move || handoff::successor(&executable).map_err(failed), move |server, found| {
+                    let asked = found.map(|_| {
+                        server.ask_restart(when);
+                        None
+                    });
+                    server.reply(id, request, asked);
+                });
+                return None;
+            }
             op => {
                 // A prompt sent again under its id was heard the first time.
                 let again = match op {
@@ -1774,6 +1831,30 @@ impl Server {
         });
     }
 
+    /// Run `act` once the disk was asked about `folders`, which it goes by:
+    /// at once when there are none, and again where a worktree went
+    /// meanwhile.
+    fn knowing(&mut self, folders: Vec<PathBuf>, act: impl FnOnce(&mut Self) + 'static) {
+        if folders.is_empty() {
+            return act(self);
+        }
+        let (removals, asked) = (self.engine.removals_over(), folders.clone());
+        self.apart(
+            move || Ok(Looked::at(asked)),
+            move |server, looked: Result<_, String>| match server.engine.removals_over() == removals {
+                true => server.with(looked.unwrap_or_default(), act),
+                false => server.knowing(folders, act),
+            },
+        );
+    }
+
+    /// `act`, which goes by what the disk said of the folders it names.
+    fn with(&mut self, looked: Looked, act: impl FnOnce(&mut Self)) {
+        let before = self.engine.know(looked);
+        act(self);
+        self.engine.know(before);
+    }
+
     /// Run `act`, and hold what it gives until the saves it made are over
     /// (`answer`).
     fn owing<T>(&mut self, act: impl FnOnce(&mut Self) -> T) -> Owing<T> {
@@ -1795,12 +1876,19 @@ impl Server {
         self.once_saved(saves, move |server, saved| then(server, answer(saved)));
     }
 
-    /// Go on with what waited for a save that is over now.
+    /// Go on with what waited for a save that is over now, and with what
+    /// waited behind that: nothing heard later goes ahead of it.
     fn answer_saved(&mut self) {
-        for (receipts, then) in std::mem::take(&mut self.unsaved) {
-            match poll_all(&receipts) {
-                Some(saved) => then(self, saved),
-                None => self.unsaved.push((receipts, then)),
+        let mut went_on = true;
+        while std::mem::take(&mut went_on) {
+            for (receipts, then) in std::mem::take(&mut self.unsaved) {
+                match poll_all(&receipts) {
+                    Some(saved) => {
+                        then(self, saved);
+                        went_on = true;
+                    }
+                    None => self.unsaved.push((receipts, then)),
+                }
             }
         }
     }
@@ -2146,7 +2234,8 @@ impl Server {
             return None;
         };
         let by = *self.stops_by.get_or_insert_with(|| Instant::now() + self.quiesce);
-        let done = self.unsaved.is_empty() && self.factory.pending().is_empty();
+        let done =
+            self.unsaved.is_empty() && self.factory.pending().is_empty() && !self.engine.places_a_park();
         (done || Instant::now() >= by).then_some(why)
     }
 

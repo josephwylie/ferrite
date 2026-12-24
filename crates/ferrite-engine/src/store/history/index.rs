@@ -92,7 +92,7 @@ impl Index {
     pub fn take(&mut self, mut line: Run, record: LogRecord) -> io::Result<()> {
         let place = Place::at(line.at);
         line.spoken = Exchanges::hears(record.as_ref());
-        self.resumption.observe(place, record.as_ref());
+        self.resumption.observe(line, record.as_ref());
         let Some(input) = record.input() else {
             return Ok(());
         };

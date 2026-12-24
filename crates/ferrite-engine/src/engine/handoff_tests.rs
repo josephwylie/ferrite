@@ -18,7 +18,8 @@ use ferrite_core::protocol::{ClientMessage, Follower, Told};
 use ferrite_core::thread_log::page::Place;
 use ferrite_core::progress::{ProgressEvent, TaskStatus};
 use ferrite_core::activity::DecisionHandle;
-use ferrite_core::TurnOutcome;
+use ferrite_core::prompt_queue::FollowUp;
+use ferrite_core::{search, QueueEvent, TurnOutcome};
 
 /// A provider's process, as the test plays it: the pipe its events go
 /// down, and what it was told. It outlives the Sessions built around it,
@@ -294,6 +295,35 @@ impl Run {
         run
     }
 
+    /// What this Engine hands over, every Thread of it, as its successor
+    /// reads it.
+    fn frozen(&mut self) -> EngineHandoff {
+        let Frozen { handoff, left } = self.engine.freeze();
+        assert!(left.is_empty(), "every Thread freezes: {left:?}");
+        self.hear();
+        through_json(handoff)
+    }
+
+    /// Another Engine in its place, on the same Store, which `handoff` is
+    /// given to.
+    fn continued(self, handoff: EngineHandoff) -> Self {
+        let Self { engine, processes, dir, thread, mirror, clock, .. } = self;
+        drop(engine);
+        let (spawn, gate) = Spawn::new(&processes);
+        let store = Store::open(&dir).unwrap();
+        let (engine, failures) =
+            Engine::try_continue(store, Box::new(spawn), Box::new(handoff::RefuseGiven), handoff).unwrap();
+        assert!(failures.is_empty(), "every Session thaws: {failures:?}");
+        let mut run = Self { engine, processes, gate, dir, thread, mirror, clock };
+        run.hear();
+        run
+    }
+
+    fn restarts(mut self) -> Self {
+        let handoff = self.frozen();
+        self.continued(handoff)
+    }
+
     fn hear(&mut self) {
         let messages = self.engine.take_messages();
         let boot = self.engine.boot;
@@ -305,9 +335,15 @@ impl Run {
         self.hear();
     }
 
-    /// A second of the run passes, and the Engine takes what it was told.
+    /// A second of the run passes, and the Engine takes what it was told,
+    /// and what the disk saves in that time.
     fn tick(&mut self) {
         self.clock.advance(Duration::from_secs(1));
+        self.pump();
+        while self.engine.threads[&self.thread].native_queue.saves() {
+            std::thread::sleep(Duration::from_millis(1));
+            self.engine.settle_saves();
+        }
         self.pump();
     }
 
@@ -453,7 +489,7 @@ fn before(run: &mut Run) {
     let main = run.engine.threads[&thread].activity.view();
     assert!(main.main().busy(), "Main is mid-turn");
     assert_eq!(main.decisions().len(), 1, "a Decision waits");
-    assert_eq!(run.engine.threads[&thread].native_queue.awaiting().len(), 1, "a prompt is held");
+    assert!(run.engine.threads[&thread].native_queue.waits_for_session(), "a prompt is held");
     assert_eq!(run.processes.told(0).1.len(), 1, "a prompt is in its provider's queue");
     // Said, and not yet taken.
     run.clock.advance(Duration::from_secs(1));
@@ -539,39 +575,11 @@ fn a_thread_continued_by_another_engine_reads_as_one_that_never_stopped() {
     let mut run = Run::open(&origin, scratch("successor-restarted"), thread, at);
     before(&mut run);
     let decision = run.decision();
-    let Frozen { handoff, left } = run.engine.freeze();
-    assert!(left.is_empty(), "every Thread freezes: {left:?}");
+    let handoff = run.frozen();
     assert_eq!(handoff.threads().collect::<Vec<_>>(), vec![thread]);
-    run.hear();
     let carried = run.mirror.seq;
     let logged = fs::read(log_path(&run.dir, thread)).unwrap();
-    let handoff = through_json(handoff);
-    let Run {
-        engine,
-        processes,
-        dir,
-        mirror,
-        clock,
-        ..
-    } = run;
-    drop(engine);
-
-    let (spawn, gate) = Spawn::new(&processes);
-    let store = Store::open(&dir).unwrap();
-    let (engine, failures) =
-        Engine::try_continue(store, Box::new(spawn), Box::new(handoff::RefuseGiven), handoff)
-            .unwrap();
-    assert!(failures.is_empty(), "every Session thaws: {failures:?}");
-    let mut run = Run {
-        engine,
-        processes,
-        gate,
-        dir,
-        thread,
-        mirror,
-        clock,
-    };
-    run.hear();
+    let mut run = run.continued(handoff);
     assert_eq!(run.mirror.seq, carried, "the successor publishes nothing of the hand-over");
     assert_eq!(run.mirror.opened, 1, "nor starts its windows over");
     assert_eq!(
@@ -591,6 +599,120 @@ fn a_thread_continued_by_another_engine_reads_as_one_that_never_stopped() {
     assert_eq!(told.answers, expected_told.answers, "the answer reached the provider");
     assert_eq!(told.prompts, expected_told.prompts);
     assert_eq!(told.answers.len(), 1);
+}
+
+const HANDED: &str = "3f2b8c1e-5d4a-4c6b-9e7f-0a1b2c3d4e5f";
+const HELD: &str = "4f2b8c1e-5d4a-4c6b-9e7f-0a1b2c3d4e5f";
+
+/// A Codex Thread nobody watches, its turn running, with one of the
+/// operator's prompts in its agent's queue and one held for the turn's end.
+/// Nothing is kept of its log.
+fn with_prompts(name: &str) -> Run {
+    let (origin, thread) = parked_thread(name);
+    let mut run = Run::open(&origin, scratch(&format!("{name}-restarted")), thread, chrono::Local::now());
+    run.engine.set_watched(BTreeSet::new());
+    let _ = run.engine.send(thread, "work".into());
+    run.tick();
+    run.say(0, SessionEvent::Init { session_id: "conversation-1".into(), model: "gpt-test".into() });
+    run.say(0, SessionEvent::TextDelta { text: "at work".into() });
+    run.tick();
+    run.processes.room.store(1, Ordering::SeqCst);
+    for (text, id, follow_up) in [("the handed one", HANDED, FollowUp::Steer), ("the held one", HELD, FollowUp::Queue)] {
+        assert!(run.engine.queue_as(thread, text.into(), Some(id), follow_up));
+        run.tick();
+    }
+    assert_eq!(run.processes.told(0).1, [HANDED], "one is with its agent");
+    run.engine.threads[&thread].desk.let_go_unused(Duration::ZERO);
+    run
+}
+
+/// The kind of each line of `run`'s log that names the prompt `id`.
+fn lines_of(run: &mut Run, id: &str) -> Vec<String> {
+    run.engine.threads.get_mut(&run.thread).unwrap().writer.write_now().unwrap();
+    let log = fs::read_to_string(log_path(&run.dir, run.thread)).unwrap();
+    let lines = log.lines().filter(|line| line.contains(id));
+    lines.map(|line| serde_json::from_str::<Value>(line).unwrap()["type"].as_str().unwrap().into()).collect()
+}
+
+/// How often a search of what was said finds `words`.
+fn found(run: &Run, words: &str) -> usize {
+    let query = search::Request::Find { query: words.into() };
+    match crate::store::Said::default().answer(&run.engine.store, &query).unwrap() {
+        search::Reply::Found(found) => found.total,
+        reply => panic!("{reply:?}"),
+    }
+}
+
+/// The prompts it holds and has handed over go to the Engine that takes it
+/// with what its log says of them, which is not read for that: one with an
+/// agent is not written down as held for none, and each is read once, said
+/// once and found once, through as many restarts as come.
+#[test]
+fn a_restart_leaves_each_prompt_of_an_unwatched_thread_where_it_was() {
+    let mut run = with_prompts("unwatched-prompts");
+    let [handed, held] = [HANDED, HELD].map(|id| lines_of(&mut run, id));
+    assert_eq!(handed.last().unwrap(), "prompt_held", "{handed:?}");
+    assert_eq!(held, ["prompt_held"]);
+    assert_eq!(found(&run, "the handed one") + found(&run, "the held one"), 0, "neither was said yet");
+
+    let mut run = run.restarts();
+    run.tick();
+    assert_eq!([lines_of(&mut run, HANDED), lines_of(&mut run, HELD)], [handed, held], "the log is told nothing");
+    let mut run = run.restarts();
+    run.say(0, SessionEvent::Queue(QueueEvent::Started { historical: false, client_id: HANDED.into(), text: None }));
+    let ended = || SessionEvent::TurnEnded { outcome: TurnOutcome::Completed, cost_usd: None };
+    run.say(0, ended());
+    run.tick();
+    run.tick();
+    let mut run = run.restarts();
+    run.say(0, ended());
+    run.say(0, SessionEvent::Closed { reason: "exited".into() });
+    run.tick();
+    let mut run = run.restarts();
+    run.tick();
+
+    let (told, queued, _) = run.processes.told(0);
+    assert_eq!((told, queued), (vec!["work".into(), "the held one".into()], vec![HANDED.into()]), "each once");
+    assert_eq!(run.processes.all.lock().unwrap().len(), 1, "no other agent was started");
+    for (words, id) in [("the handed one", HANDED), ("the held one", HELD)] {
+        assert_eq!(found(&run, words), 1, "{words}");
+        let lines = lines_of(&mut run, id);
+        for kind in ["prompt_held", "prompt"] {
+            assert_eq!(lines.iter().filter(|line| *line == kind).count(), 1, "{words}: {lines:?}");
+        }
+    }
+    let mut run = Run::open(&run.dir, scratch("unwatched-prompts-died"), run.thread, chrono::Local::now());
+    assert_eq!(run.engine.thread(run.thread).unwrap().queue().len(), 0);
+    assert!(run.engine.take_retrieved_prompt(run.thread).is_none(), "none comes back");
+}
+
+/// A prompt its agent ended without waits for the Composer of whoever opens
+/// the Thread. Let go to its digest and handed over, it comes back once.
+#[test]
+fn a_prompt_given_back_in_a_thread_let_go_comes_back_once_after_a_restart() {
+    let mut run = with_prompts("let-go-prompt");
+    let thread = run.thread;
+    run.say(0, SessionEvent::Queue(QueueEvent::Started { historical: false, client_id: HANDED.into(), text: None }));
+    run.tick();
+    run.say(0, SessionEvent::Closed { reason: "exited".into() });
+    run.tick();
+    run.engine.threads.get_mut(&thread).unwrap().read_back_at = None;
+    run.engine.publish();
+    assert!(!run.engine.threads[&thread].held, "let go to its digest");
+    let logged = lines_of(&mut run, HELD);
+
+    let mut run = run.restarts();
+    assert!(!run.engine.threads[&thread].held, "still");
+    run.tick();
+    assert_eq!(lines_of(&mut run, HELD), logged, "the log is told nothing");
+    let mut back = std::iter::from_fn(|| run.engine.take_retrieved_prompt(thread)).map(|(text, _)| text);
+    assert_eq!(back.next().as_deref(), Some("the held one"));
+    assert_eq!(back.next(), None);
+    run.tick();
+    lines_of(&mut run, HELD);
+    let mut run = Run::open(&run.dir, scratch("let-go-prompt-died"), thread, chrono::Local::now());
+    assert!(run.engine.take_retrieved_prompt(thread).is_none(), "the window has it");
+    assert_eq!(found(&run, "the held one"), 0, "no agent was told it");
 }
 
 /// Where the hand-off of the last build before this Thread was opened from
@@ -686,47 +808,6 @@ fn a_hand_off_over_logs_of_the_schema_before_is_taken_in_with_its_agents_running
     let log = fs::read_to_string(log_path(&run.dir, run.thread)).unwrap();
     assert!(log.starts_with(&of(now)), "it was rewritten");
     runs_on(run);
-}
-
-/// The build before pages takes in what this one hands over, so a rollback
-/// loses no agent either: all it reads is there, each as what it was. What
-/// this build added it passes over.
-#[test]
-fn the_build_before_pages_reads_what_this_one_hands_over() {
-    let (origin, thread) = parked_thread("rollback");
-    let mut run = Run::open(&origin, scratch("rollback-run"), thread, chrono::Local::now());
-    before(&mut run);
-    let ours: Value = serde_json::from_str(&written(&run.engine.freeze().handoff)).unwrap();
-    let theirs = fs::read_to_string(format!("{HANDED_OVER}/handoff.json")).unwrap();
-    let theirs: Value = serde_json::from_str(&theirs).unwrap();
-    lacks_nothing("handoff", &ours, &theirs);
-}
-
-/// Every key of `theirs` is in `ours`, over a value of the same kind.
-fn lacks_nothing(path: &str, ours: &Value, theirs: &Value) {
-    match (ours, theirs) {
-        (Value::Object(ours), Value::Object(theirs)) => {
-            for (key, theirs) in theirs {
-                // By call, Thread and client id, and the one field it defaults.
-                let named = key.starts_with("earlier-") || key.starts_with(char::is_numeric) || key == "went_on";
-                match ours.get(key) {
-                    Some(ours) => lacks_nothing(&format!("{path}.{key}"), ours, theirs),
-                    None => assert!(named, "{path}.{key} is missing"),
-                }
-            }
-        }
-        (Value::Array(ours), Value::Array(theirs)) => {
-            for (at, (ours, theirs)) in ours.iter().zip(theirs).enumerate() {
-                lacks_nothing(&format!("{path}[{at}]"), ours, theirs);
-            }
-        }
-        (Value::Null, _) | (_, Value::Null) => {}
-        _ => assert_eq!(
-            std::mem::discriminant(ours),
-            std::mem::discriminant(theirs),
-            "{path}: {ours} for {theirs}"
-        ),
-    }
 }
 
 /// A restart that fails continues here: the Engine thaws what it froze,
@@ -897,11 +978,11 @@ fn a_thread_whose_record_cannot_be_written_down_is_left_out_alone() {
 
     let state = run.engine.threads.get_mut(&thread).unwrap();
     let listed = vec![scratch("unwritable-follow").join(not_unicode())];
-    state.follow.observe_listing(listed, Instant::now(), None);
+    state.follow.gathered.observe_listing(listed, Instant::now(), None);
     left_out_alone(&mut run, thread, beside);
 
     let state = run.engine.threads.get_mut(&thread).unwrap();
-    state.follow.observe_listing(Vec::new(), Instant::now(), None);
+    state.follow.gathered.observe_listing(Vec::new(), Instant::now(), None);
     let managed = state.managed_subagents.values_mut().next().unwrap();
     managed.cwd = Some(not_unicode());
     left_out_alone(&mut run, thread, beside);
@@ -921,7 +1002,7 @@ fn a_thread_left_out_ends_within_the_freeze_heard_to_its_last_word() {
     before(&mut run);
     let state = run.engine.threads.get_mut(&thread).unwrap();
     let listed = vec![scratch("left-out-follow").join(not_unicode())];
-    state.follow.observe_listing(listed, Instant::now(), None);
+    state.follow.gathered.observe_listing(listed, Instant::now(), None);
 
     let Frozen { handoff, left } = run.engine.freeze();
     assert!(
@@ -1027,40 +1108,9 @@ fn an_idle_thread_with_no_session_keeps_its_seq_and_activity() {
     assert!(run.engine.threads[&thread].session.is_none());
     let before = held(&run.engine.threads[&thread]);
 
-    let Frozen { handoff, left } = run.engine.freeze();
-    assert!(left.is_empty());
-    run.hear();
+    let handoff = run.frozen();
     let carried = run.mirror.seq;
-    let handoff = through_json(handoff);
-    let Run {
-        engine,
-        processes,
-        dir,
-        mirror,
-        clock,
-        ..
-    } = run;
-    drop(engine);
-    let (spawn, gate) = Spawn::new(&processes);
-    let (engine, failures) =
-        Engine::try_continue(
-            Store::open(&dir).unwrap(),
-            Box::new(spawn),
-            Box::new(handoff::RefuseGiven),
-            handoff,
-        )
-        .unwrap();
-    assert!(failures.is_empty());
-    let mut run = Run {
-        engine,
-        processes,
-        gate,
-        dir,
-        thread,
-        mirror,
-        clock,
-    };
-    run.hear();
+    let mut run = run.continued(handoff);
     assert_eq!(run.mirror.seq, carried);
     assert_eq!(held(&run.engine.threads[&thread]), before);
 

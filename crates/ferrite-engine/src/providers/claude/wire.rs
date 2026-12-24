@@ -37,6 +37,7 @@ fn media(text: &str, cwd: Option<&std::path::Path>) -> Vec<serde_json::Value> {
         else {
             continue;
         };
+        ferrite_core::disk::asks();
         let Ok(file) = std::fs::File::open(&path) else {
             continue;
         };

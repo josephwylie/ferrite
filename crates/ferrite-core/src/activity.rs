@@ -819,6 +819,12 @@ impl Activity {
             }
             return update;
         }
+        // Its line says it as content, and it is heard as its line is. One read
+        // from a log is of a line that says no content: a switch.
+        if let (Input::Notice(text), true) = (&input, live) {
+            let notice = ExecutionEvent::Notice { text: text.clone() };
+            return self.execution(Subject::Main, None, notice, at, live, false);
+        }
         // A wake starts a Main turn as the operator's prompt does.
         let prompt = matches!(input, Input::Prompt(_) | Input::Wake(_));
         let previous_busy = self.main.busy;

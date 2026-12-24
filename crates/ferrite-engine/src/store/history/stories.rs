@@ -641,3 +641,102 @@ fn a_subagent_that_offers_next_steps_keeps_its_last_words() {
         .then([Step::Open, Step::Connect])
         .lives();
 }
+
+#[test]
+fn a_thread_whose_first_words_are_a_notice_has_a_live_transcript() {
+    Story::new()
+        .then([Step::Open, Step::Hear(Input::Notice("Ferrite says".into()))])
+        .then([Step::Attach(3)])
+        .lives();
+}
+
+#[test]
+fn a_message_after_what_is_told_of_before_starts_its_own_paragraph() {
+    let says = |text: &str| ExecutionEvent::TextDelta { text: text.into() };
+    let whole = ExecutionEvent::TextSnapshot {
+        text: "\nand this".into(),
+    };
+    Story::new()
+        .then([Step::Open, Step::Connect])
+        .agent(Some("found"), says("found"))
+        .agent(None, started("call"))
+        .activity(ActivityEvent::HistoryContent {
+            key: named("agent"),
+            id: Some("before".into()),
+            event: ExecutionEvent::Text { text: "was".into() },
+        })
+        .agent(Some("next"), whole)
+        .agent(None, started("next call"))
+        .lives();
+}
+
+#[test]
+fn next_steps_a_prompt_answered_stay_as_words_before_them_settle() {
+    let offers = ExecutionEvent::ToolStarted {
+        id: "offers".into(),
+        name: "mcp__ferrite__next_steps".into(),
+        input: serde_json::json!({ "next": ["Commit"] }),
+    };
+    let thought = ExecutionEvent::ThinkingSnapshot { text: "a thought".into() };
+    let failed = Input::Event(SessionEvent::TurnEnded {
+        outcome: TurnOutcome::Error("failed".into()),
+        cost_usd: None,
+    });
+    Story::new()
+        .main(Some("thought"), thought)
+        .main(None, ExecutionEvent::Retract { ids: vec!["thought".into()] })
+        .main(None, offers)
+        .prompt("ask")
+        .input(failed)
+        .says("answer")
+        .main(Some("answer"), ExecutionEvent::TextSnapshot { text: "the answer".into() })
+        .main(None, started("call"))
+        .then([Step::Open])
+        .lives();
+}
+
+#[test]
+fn a_wait_told_again_is_no_second_row() {
+    let waits = || {
+        ExecutionEvent::Progress {
+            event: ProgressEvent::Phase {
+                phase: Phase::Waiting,
+                detail: "a limit".into(),
+            },
+        }
+    };
+    let lived = Story::new()
+        .then([Step::Open, Step::Connect])
+        .turns(8)
+        .main(None, waits())
+        .main(None, waits())
+        .lived();
+    let told = lived.rows.iter().filter(|row| row.contains("a limit"));
+    assert_eq!(told.count(), 1, "{:?}", lived.rows);
+}
+
+#[test]
+fn each_of_two_names_stops_as_often_as_it_worked_once_they_are_one() {
+    let of = |name: &str, now| ActivityEvent::Content {
+        key: named(name),
+        id: None,
+        event: phase(now),
+    };
+    let stopped = || ActivityEvent::Status {
+        key: named("agent"),
+        state: AgentStatus::Interrupted,
+    };
+    Story::new()
+        .agent(None, started("call"))
+        .activity(stopped())
+        .activity(of("same", Phase::Thinking))
+        .activity(of("agent", Phase::Working))
+        .activity(of("same", Phase::Thinking))
+        .activity(stopped())
+        .activity(ActivityEvent::Alias {
+            from: named("same"),
+            to: named("agent"),
+        })
+        .then([Step::Open])
+        .lives();
+}

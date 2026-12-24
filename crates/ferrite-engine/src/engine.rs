@@ -8,7 +8,7 @@
 //! What it shares of the Roster is which Threads are open, in the order
 //! they opened (`open_threads`). Focus and Drafts are each window's own.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -39,23 +39,25 @@ use ferrite_core::provider::{Provider, ProviderChoice};
 use crate::providers::{ResumeFailure, Session, SettingAck};
 use ferrite_core::roster::{BootstrapResult, Bootstrapped, DraftId};
 use crate::session::SessionLifecycle;
-use crate::store::{wait_all, Receipt, Settles, Store, ThreadWriter};
-use ferrite_core::thread_log::{Facts, PersistedBinding};
+use crate::store::{wait_all, Receipt, Saved, Settles, Store, ThreadWriter};
+use ferrite_core::thread_log::{Facts, Handed, PersistedBinding};
 use crate::suggest::Suggestion;
 use ferrite_core::thread_log::heard::Heard;
 use ferrite_core::transcript::{Input, Transcript, Update};
 use crate::workspace;
-use crate::workspace::follow::{Follow, Move};
 use crate::workspace::registry::{self, Registry};
+use crate::workspace::Looked;
 use ferrite_core::{Decision, DecisionAnswer, ModelInfo, SessionEvent, ThreadId};
 
 #[cfg(test)]
 mod account_tests;
 mod announced;
 mod commands;
+pub use commands::{folders, Sent};
 #[cfg(test)]
 mod delete_tests;
 mod events;
+mod following;
 mod handoff;
 #[cfg(test)]
 mod disk_tests;
@@ -69,11 +71,15 @@ mod journaled;
 mod probe;
 mod launch_args;
 mod parked;
+mod placement;
+#[cfg(test)]
+mod prompt_tests;
 mod publish;
 mod queue;
 mod read_back;
 mod reopen;
 mod rewind;
+mod root;
 mod start;
 mod stop;
 mod subagents;
@@ -87,8 +93,10 @@ pub(crate) use publish::tell;
 pub(crate) use watched::{answer, opening};
 mod windows;
 
+use following::Following;
 use history_desk::Desk;
 use journaled::Journaled;
+use placement::{placement, Reserved};
 use publish::{Published, PublishedShared};
 use start::Start;
 use threads::Threads;
@@ -176,7 +184,9 @@ pub struct SpawnRequest<'a> {
     /// recorded.
     pub cwd: Option<&'a Path>,
     /// Other roots in the same Project. Providers expose these alongside
-    /// `cwd`; they never change which directory the Session starts in.
+    /// `cwd`; they never change which directory the Session starts in. One
+    /// that holds `cwd` by another spelling may be among them: whoever
+    /// starts the Session asks the disk, and leaves it out.
     pub additional_directories: Vec<PathBuf>,
     /// What the Thread was started with beyond Ferrite's own
     /// (`thread.start`).
@@ -203,17 +213,19 @@ pub struct AgentLaunch<'a> {
     pub args: &'a [String],
 }
 
+/// The Project's directories a Session in `cwd` works in besides that: as
+/// the paths are spelled, which the spawner checks against the disk
+/// (`SpawnRequest::additional_directories`).
 fn project_additional_directories(
     registry: &Registry,
     project: Option<ProjectId>,
     cwd: Option<&Path>,
 ) -> Vec<PathBuf> {
-    let cwd = cwd.map(|cwd| dunce::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf()));
     project
         .and_then(|project| registry.project(project))
         .into_iter()
         .flat_map(|project| project.directories())
-        .filter(|directory| !cwd.as_deref().is_some_and(|cwd| cwd.starts_with(directory)))
+        .filter(|directory| !cwd.is_some_and(|cwd| cwd.starts_with(directory)))
         .map(Path::to_path_buf)
         .collect()
 }
@@ -379,36 +391,6 @@ impl std::fmt::Display for ProvisionError {
 
 impl std::error::Error for ProvisionError {}
 
-/// Deleting a Thread failed — and destroyed nothing.
-#[derive(Debug)]
-pub enum DeleteError {
-    /// The Thread's worktree holds uncommitted work ("clean" exactly as
-    /// `git status` defines it). Deleting would destroy that work, so the
-    /// operator commits, stashes, or discards it first, then deletes.
-    DirtyWorktree {
-        path: std::path::PathBuf,
-    },
-    /// A git operation failed.
-    Git(git_read::GitError),
-    Io(io::Error),
-}
-
-impl std::fmt::Display for DeleteError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            DeleteError::DirtyWorktree { path } => write!(
-                f,
-                "worktree at {} has uncommitted work; commit, stash or discard it first",
-                path.display()
-            ),
-            DeleteError::Git(e) => write!(f, "{e}"),
-            DeleteError::Io(e) => write!(f, "io error deleting thread: {e}"),
-        }
-    }
-}
-
-impl std::error::Error for DeleteError {}
-
 enum ReplacementKind {
     Fresh,
     Handover,
@@ -416,7 +398,7 @@ enum ReplacementKind {
 }
 
 /// What waits for a Thread's Session to take it (ADR 0032), besides the
-/// prompts (`Queue::awaiting`).
+/// prompts (`queue::Until::SessionTakes`).
 #[derive(Default)]
 struct Awaiting {
     /// Controls asked while it starts, in order: run once it is up.
@@ -504,6 +486,17 @@ impl Tune {
 /// refused.
 const TUNE_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// A prompt whoever sent it has not been told of, and how to tell them.
+struct Asked {
+    thread: ThreadId,
+    id: String,
+    /// Its line's save, which alone answers once the Thread is let go of or
+    /// deleted.
+    saved: Receipt,
+    since: Instant,
+    taken: Settles,
+}
+
 struct PendingBootstrap {
     prompt: String,
     draft: Option<DraftId>,
@@ -580,16 +573,17 @@ struct Thread {
     /// `HOLD_AT_LEAST`.
     read_back_at: Option<Instant>,
     native_queue: queue::Queue,
-    /// An interrupt was sent while prompts were mirrored: when the turn
-    /// ends, everything held goes out as one prompt — Escape means "stop,
-    /// and do what I queued now". Claude's CLI does this itself; Codex
-    /// drops un-consumed steers on interrupt, so Ferrite resends them.
-    resend_held_on_turn_end: bool,
     prompt_history: PromptHistory,
     /// The provider-native id a replacement Session resumes from — the latest
     /// the provider announced. Held here rather than read back from the log,
     /// which has not necessarily flushed when the watchdog acts.
     resume: Option<String>,
+    /// Whether its Session said that it is on `resume`: one that has just
+    /// started may be on another it makes of that, a fork's.
+    resume_said: bool,
+    /// What became of the prompts a Session that is gone was handed, being
+    /// read (`ask_what_was_read`).
+    unread: Option<events::Unread>,
     /// The checkout this Thread works in — what the Pane's chrome shows and
     /// what every replacement Session spawns into. `None` only for a Thread
     /// from before bindings were recorded.
@@ -603,7 +597,7 @@ struct Thread {
     branch: Option<String>,
     /// What Main has been seen doing that bears on where it works: the
     /// binding follows it (`workspace::follow`).
-    follow: Follow,
+    follow: Following,
     /// Armed whenever a Session is constructed or attached (open, revive,
     /// send-respawn, sweep-respawn); taken by the first prompt that goes
     /// out, which is the one that carries the hidden session-context
@@ -658,7 +652,7 @@ struct Thread {
     rewinding: Option<rewind::Rewinding>,
     /// The worktree this Thread registered for its first start to make,
     /// until that start settles (`Engine::forget_unmade`).
-    reserved_worktree: Option<PathBuf>,
+    reserved_worktree: Option<Reserved>,
 }
 
 impl Thread {
@@ -808,13 +802,14 @@ impl Thread {
             held: true,
             read_back_at: None,
             native_queue,
-            resend_held_on_turn_end: false,
             prompt_history: PromptHistory::new(Vec::new()),
             resume,
+            resume_said: false,
+            unread: None,
             workspace: workspace.as_ref().map(PersistedBinding::live),
             session_project_root,
             branch: None,
-            follow: Follow::default(),
+            follow: Following::default(),
             preface_pending: true,
             carry: None,
             announced,
@@ -889,11 +884,7 @@ impl Thread {
             recovered: self
                 .native_queue
                 .recovered()
-                .iter()
-                .map(|(text, prepend)| protocol::WireRecovered {
-                    text: text.clone(),
-                    prepend: *prepend,
-                })
+                .map(|(text, prepend)| protocol::WireRecovered { text: text.into(), prepend })
                 .collect(),
             wants_listing: self.follow.wants_listing(),
             titling: self.titling.writing(),
@@ -909,8 +900,20 @@ impl Thread {
 
     /// `take`, for what Main says.
     fn apply(&mut self, input: Input) -> Update {
-        let at = ferrite_core::clock::instant();
-        Self::of_main(self.take(ActivityInput::Main { input, at }))
+        Self::of_main(self.take(main_now(input)))
+    }
+
+    /// Hear that its agent has the prompt `held`, as `heard` has it: it is
+    /// history, and held no longer.
+    fn sent(&mut self, held: queue::Held, heard: impl FnOnce(Input) -> ActivityInput) -> ActivityUpdate {
+        let queue::Held { id, text } = held;
+        self.prompt_history.append(text.clone());
+        self.activity.hear_sent(&id, heard(Input::Prompt(text)), &mut self.writer)
+    }
+
+    /// `sent`, for one that goes to its agent now.
+    fn sent_now(&mut self, held: queue::Held) -> Update {
+        Self::of_main(self.sent(held, main_now))
     }
 
     /// Say `notice` in Main's transcript, and in the log.
@@ -949,10 +952,7 @@ impl Thread {
 
     /// The text of every prompt held back, the last to go first.
     fn held_back(&self) -> impl Iterator<Item = &str> {
-        let ferrites = self.native_queue.after_turn().iter().rev().chain(self.native_queue.awaiting().iter().rev());
-        ferrites
-            .map(|held| held.text.as_str())
-            .chain(self.native_queue.items.iter().rev().map(|item| item.text.as_str()))
+        self.native_queue.held_back()
     }
 
     /// Whether what is sent while its turn runs can join that turn.
@@ -966,9 +966,9 @@ impl Thread {
     /// Whether a prompt that waited for the turn to end can go now: nothing
     /// runs or waits before it, and the Session can take it.
     fn waited_turn_over(&self) -> bool {
-        !self.native_queue.after_turn().is_empty()
+        self.native_queue.waits_for_turn()
             && !self.turn_ahead()
-            && self.native_queue.awaiting().is_empty()
+            && !self.native_queue.waits_for_session()
             && self.replacement.is_none()
             && self.session.as_ref().is_some_and(|session| session.session().is_some())
     }
@@ -977,7 +977,7 @@ impl Thread {
     /// start it was asked for. A wake shows only once a prompt waits on it.
     fn starting(&self) -> bool {
         self.replacement.is_some()
-            || self.session_starting() && (!self.woken || !self.native_queue.awaiting().is_empty())
+            || self.session_starting() && (!self.woken || self.native_queue.waits_for_session())
     }
 
     fn session_starting(&self) -> bool {
@@ -1012,7 +1012,7 @@ impl Thread {
                 .session
                 .as_ref()
                 .is_some_and(SessionLifecycle::is_starting)
-            && self.native_queue.awaiting().is_empty()
+            && !self.native_queue.waits_for_session()
             && !self.awaiting.asks();
         if unseen {
             self.end_session();
@@ -1021,9 +1021,10 @@ impl Thread {
     }
 
     /// The Session, once it can take what is asked of it: started, not
-    /// being replaced, and no rewind before it.
+    /// being replaced, and no rewind before it. Nor is one while what the
+    /// Session before it read is not known: that comes first in the history.
     fn ready_session(&mut self) -> Option<&mut (dyn Session + 'static)> {
-        if self.behind_a_rewind() {
+        if self.behind_a_rewind() || self.unread.is_some() {
             return None;
         }
         self.started_session()
@@ -1044,20 +1045,25 @@ impl Thread {
         self.rewinding.as_ref().is_some_and(rewind::Rewinding::holds)
     }
 
-    /// Hold `text` until the Session can take it, under the client id it
-    /// will be handed over with: the window's (`id`), else a new one.
-    fn hold(&mut self, text: String, id: Option<&str>) {
+    /// Take `text` from the operator, under the client id its agent will be
+    /// handed it by: the window's (`id`), else a new one. It goes on once
+    /// the disk has it (`Engine::settle_prompts`), and its line says at once
+    /// whom to, where nothing but the disk holds it up.
+    fn hold(&mut self, text: String, id: Option<&str>, until: queue::Until) -> io::Result<String> {
         let id = id.map_or_else(|| client_id(self.generation), str::to_string);
-        self.native_queue.await_session(queue::Held { id, text });
+        let held = queue::Held { id: id.clone(), text };
+        let goes = until == queue::Until::SessionTakes && self.ready_session().is_some();
+        let to = goes.then(|| self.addressee());
+        self.native_queue.accept(held, until, to, &mut self.writer)?;
+        Ok(id)
     }
 
     /// What became of the prompt the window sent under `id`, when this
-    /// Thread took it: held for its Session, or handed to its provider,
-    /// as a turn or into its queue. A restart hands over each of these
-    /// (ADR 0054), so a successor answers as the Server it replaces.
+    /// Thread took it: held, or handed to its provider, as a turn or into
+    /// its queue. A restart hands over each of these (ADR 0054), so a
+    /// successor answers as the Server it replaces.
     fn took(&self, id: &str) -> Option<Admission> {
-        let mut held = self.native_queue.awaiting().iter().chain(self.native_queue.after_turn());
-        if held.any(|held| held.id == id) {
+        if self.native_queue.holds(id) {
             return Some(Admission::Held);
         }
         (self.native_queue.took(id) || self.activity.view().sent_prompt(id))
@@ -1068,13 +1074,36 @@ impl Thread {
     /// Composer; the controls and file search that did are dropped.
     fn give_up_awaiting(&mut self) {
         self.awaiting = Awaiting::default();
-        self.native_queue.give_back_awaiting();
+        self.native_queue.give_back_waiting();
+    }
+
+    /// The conversation it goes on with, whether or not a Session has said
+    /// that it is on it.
+    fn goes_on_as(&self) -> Handed {
+        Handed { provider: self.provider, session: self.resume.clone() }
+    }
+
+    /// Its agent could not start to say what became of the prompts only it
+    /// can speak for.
+    fn settle_unasked(&mut self) {
+        let why = could_not_start(self.provider);
+        self.native_queue.settle_unasked(&self.goes_on_as(), &why);
+    }
+
+    /// Tell its provider to drop what the queue let go of there. One that
+    /// cannot be told is not the operator's news.
+    fn tell_drops(&mut self) {
+        if let Some(session) = self.session.as_mut().and_then(SessionLifecycle::session_mut) {
+            for native in self.native_queue.take_drops() {
+                let _ = session.cancel_queued(&native);
+            }
+        }
     }
 
     /// A prompt that could not be delivered goes back to the Composer, so
     /// the operator can send it again; nothing retries it unasked.
-    fn undelivered(&mut self, text: String, error: io::Error) -> Update {
-        self.native_queue.give_back(text, false);
+    fn undelivered(&mut self, held: queue::Held, error: io::Error) -> Update {
+        self.native_queue.give_back_held(held, false);
         self.say(format!("send failed: {error}"))
     }
 
@@ -1142,7 +1171,7 @@ impl Thread {
     /// runs it.
     fn at_work_unattended(&self) -> bool {
         let view = self.activity.view();
-        let turn = self.turn_ahead() || (self.starting() && !self.native_queue.awaiting().is_empty());
+        let turn = self.turn_ahead() || self.native_queue.waits_for_session();
         (turn && !self.main_stopped()) || view.working_descendants() > 0
     }
 
@@ -1201,6 +1230,7 @@ impl Thread {
     /// has scheduled nothing yet.
     fn begin_session(&mut self, session: SessionLifecycle) {
         self.session = Some(session);
+        self.resume_said = false;
         self.preface_pending = true;
         self.scheduled_work = false;
     }
@@ -1213,7 +1243,7 @@ impl Thread {
     /// At rest, and nothing waits for a Session to take it: what the
     /// Server may stop at, and what a Session may end at.
     fn at_rest(&self) -> bool {
-        self.settled() && self.native_queue.awaiting().is_empty()
+        self.settled() && !self.native_queue.waits_for_session()
     }
 
     /// Asked of its Session: it is in use, so its time at rest counts
@@ -1245,7 +1275,7 @@ impl Thread {
         };
         if self.at_work() {
             self.settled_at = None;
-            let between_turns = !self.scheduled_work && self.native_queue.awaiting().is_empty() && self.settled_but_for_subagents();
+            let between_turns = !self.scheduled_work && !self.native_queue.waits_for_session() && self.settled_but_for_subagents();
             return between_turns && !self.wake_waiting && session.place_wanted();
         }
         let since = *self.settled_at.get_or_insert(now);
@@ -1345,12 +1375,20 @@ pub struct Engine {
     /// Deletes under way: a Thread the disk will not let go of is listed
     /// again.
     deletes: Vec<Receipt>,
+    /// Whether the root a Thread names stands, being asked (`root`).
+    roots: BTreeMap<ThreadId, root::Root>,
+    /// Parked Threads whose agents' last steps are still being judged.
+    partings: BTreeMap<ThreadId, following::Parting>,
     /// Imports whose Threads are not on disk yet, so not listed.
     imports: Vec<Receipt>,
     /// Let-go Threads being read back (`Engine::ready`).
     readings: BTreeMap<ThreadId, read_back::Reading>,
     /// Parked Threads that may not open yet (`Engine::shut`).
     shut: BTreeMap<ThreadId, Receipt>,
+    /// The worktree removals under way (`Engine::removing_worktree`).
+    removals: Vec<Receipt>,
+    /// How many there have been.
+    removals_begun: usize,
     /// The parked Threads being read to open (`Engine::revive`).
     openings: BTreeMap<ThreadId, reopen::Opening>,
     revision: u64,
@@ -1378,6 +1416,8 @@ pub struct Engine {
     /// The accounts' usage read with no Thread.
     usage_reads: usage::UsageReads,
     models_changed: bool,
+    /// The prompts whoever sent them has not been told of.
+    asked: Vec<Asked>,
     bootstraps: HashMap<ThreadId, PendingBootstrap>,
     bootstrap_results: Vec<BootstrapResult>,
     /// What every Thread has to tell the operator once they look away:
@@ -1459,9 +1499,13 @@ impl Engine {
             parked_listing: parked::ParkedListing::default(),
             creates: Vec::new(),
             deletes: Vec::new(),
+            roots: BTreeMap::new(),
+            partings: BTreeMap::new(),
             imports: Vec::new(),
             readings: BTreeMap::new(),
             shut: BTreeMap::new(),
+            removals: Vec::new(),
+            removals_begun: 0,
             openings: BTreeMap::new(),
             revision: 0,
             spawner,
@@ -1475,6 +1519,7 @@ impl Engine {
             allowance_warnings: Vec::new(),
             usage_reads: usage::UsageReads::default(),
             models_changed: false,
+            asked: Vec::new(),
             bootstraps: HashMap::new(),
             bootstrap_results: Vec::new(),
             notifications: Notifications::default(),
@@ -1515,6 +1560,7 @@ impl Engine {
         let documents = self.store.documents().clone();
         let act = documents.owing(|| act(self));
         self.await_openings();
+        self.await_asked();
         let over = act.wait(refusal);
         self.settle_saves();
         over
@@ -1528,10 +1574,12 @@ impl Engine {
         })
     }
 
-    /// Whether a provider switch or a rewind waits for its log alone.
+    /// Whether a prompt, a provider switch or a rewind waits for its log
+    /// alone, or a park for where its agent went (`following`).
     pub fn saves_a_change(&self) -> bool {
-        self.threads.values().any(|state| {
-            state.replacement.as_ref().is_some_and(Replacement::settling)
+        self.places_a_park() || self.threads.values().any(|state| {
+            state.native_queue.saves()
+                || state.replacement.as_ref().is_some_and(Replacement::settling)
                 || state.rewinding.as_ref().is_some_and(rewind::Rewinding::answered)
         })
     }
@@ -1542,12 +1590,11 @@ impl Engine {
         self.registry.settle();
         self.settle_openings();
         self.settle_readings();
+        self.settle_roots();
+        self.place_parks();
         let creates = std::mem::take(&mut self.creates);
         for (id, made) in creates {
             let over = made.poll();
-            if let Some(state) = self.threads.get_mut(&id) {
-                state.native_queue.settle();
-            }
             match over {
                 None => self.creates.push((id, made)),
                 Some(Ok(())) => {}
@@ -1574,6 +1621,72 @@ impl Engine {
             .collect();
         for (thread, why) in refused {
             self.withdraw(thread, &why);
+        }
+        self.settle_prompts();
+    }
+
+    /// Tell each Thread's log what became of the prompts it holds.
+    fn log_prompts(&mut self) {
+        for (_, thread) in self.threads.walk_mut() {
+            thread.native_queue.log(&mut thread.writer);
+        }
+    }
+
+    /// Hand over the prompts the disk has now, before whoever sent them is
+    /// told.
+    fn settle_prompts(&mut self) {
+        self.log_prompts();
+        let mut moved = Vec::new();
+        for (&id, thread) in self.threads.walk_mut() {
+            if thread.native_queue.waits_for_the_disk() {
+                let failing = thread.writer.failure();
+                let settled = thread.native_queue.settle(failing.as_deref());
+                if settled.moved {
+                    moved.push((id, settled.refused));
+                }
+            }
+        }
+        for (id, refused) in moved {
+            self.threads.mark_changed(id);
+            for (prompt, why) in refused {
+                if self.bootstraps.contains_key(&id) {
+                    self.settle_bootstrap(id, Err(io::Error::other(why)));
+                } else if let Some(asked) = self.asked.extract_if(.., |asked| asked.thread == id && asked.id == prompt).next() {
+                    asked.taken.settle(Err(why));
+                }
+            }
+            if self.threads.contains_key(&id) {
+                self.serve_awaiting(id);
+            }
+        }
+        for asked in std::mem::take(&mut self.asked) {
+            let over = match self.threads.get(&asked.thread) {
+                Some(state) => state.native_queue.saving(&asked.id).is_none().then_some(Ok(())),
+                None => asked.saved.poll().or_else(|| queue::overdue(asked.since).then(|| Err(queue::late(None)))),
+            };
+            match over {
+                Some(over) => asked.taken.settle(over),
+                None => self.asked.push(asked),
+            }
+        }
+    }
+
+    /// Whoever asked for prompt `id` waits until the disk has it, and to
+    /// hear whether its agent refused it then (`settle_prompts`).
+    fn owe_prompt(&mut self, thread: ThreadId, id: String) {
+        let state = self.threads.get(&thread).expect("it holds the prompt");
+        let saved = state.native_queue.saving(&id).expect("just handed to the disk").clone();
+        let (taken, told) = Settles::pending();
+        self.store.documents().owe(told);
+        self.asked.push(Asked { thread, id, saved, since: ferrite_core::clock::instant(), taken });
+    }
+
+    /// Wait until the prompts asked for are taken or refused.
+    fn await_asked(&mut self) {
+        while let Some(Asked { thread, id, saved, .. }) = self.asked.first() {
+            let saving = self.threads.get(thread).and_then(|state| state.native_queue.saving(id));
+            let _ = saving.unwrap_or(saved).wait();
+            self.settle_saves();
         }
     }
 
@@ -1622,9 +1735,7 @@ impl Engine {
             state.announced.forget();
             state.end_session();
         }
-        state.apply(Input::Notice(format!(
-            "a change could not be saved, and is undone: {why}"
-        )));
+        state.say(format!("a change could not be saved, and is undone: {why}"));
         if retuned {
             self.tell_tuning(thread);
         }
@@ -1657,6 +1768,12 @@ impl Engine {
     /// are the bootstrap's own bookkeeping.
     pub fn registry(&self) -> &Registry {
         &self.registry
+    }
+
+    /// What the disk said of the folders the next act names (`Looked`), and
+    /// what it had said until now.
+    pub fn know(&mut self, looked: Looked) -> Looked {
+        self.registry.know(looked)
     }
 
     /// Which repository each Project is, read when the answer is called: a
@@ -1782,13 +1899,7 @@ impl Engine {
         thread.replacement = None;
         thread.replace_generation();
         let spawned = self.spawner.start_after(
-            placement(
-                &self.registry,
-                self.store.dir(),
-                thread.workspace.as_ref(),
-                id,
-                thread.writer.unsaved(),
-            ),
+            thread.placement(&self.registry, self.store.dir(), id),
             thread.spawn_request(
                 id,
                 cwd.as_deref(),
@@ -2124,6 +2235,8 @@ impl Engine {
                 (WorkspaceBinding::Worktree { repo, path }, None, None)
             }
         };
+        let (told, prepared) = Settles::pending();
+        let reserved = reserved.map(|path| Reserved { path, placed: prepared.clone() });
         let begun = self.store.begin(
             Facts {
                 workspace: Some(PersistedBinding::from_live(&binding)),
@@ -2160,8 +2273,7 @@ impl Engine {
                 }
             }
         }
-        let place = placement(&self.registry, self.store.dir(), Some(&binding), id, None);
-        let (told, prepared) = Settles::pending();
+        let place = placement(&self.registry, self.store.dir(), Some(&binding), None, id, None);
         let prepare: Preparation = Box::new(move || {
             // Its log first: no agent starts for a Thread a crash would lose.
             let ready = wait_all(&saves).map_err(io::Error::other).and_then(|()| {
@@ -2213,7 +2325,7 @@ impl Engine {
         self.threads.insert(
             id,
             Thread::fresh(
-                Start::new(self.boot, &self.store, id, writer, made),
+                Start::new(self.boot, &self.store, id, writer),
                 Some(session),
                 resume,
             ),
@@ -2228,7 +2340,7 @@ impl Engine {
     }
 
     /// A new Thread that cannot start leaves nothing.
-    fn undo_new(&mut self, id: ThreadId, reserved: Option<PathBuf>, desk: Option<Desk>) {
+    fn undo_new(&mut self, id: ThreadId, reserved: Option<Reserved>, desk: Option<Desk>) {
         if let Err(error) = self.delete_log(id, desk) {
             ferrite_core::log!("thread {id}: it could not be deleted: {error}");
         }
@@ -2240,6 +2352,9 @@ impl Engine {
     fn delete_log(&mut self, id: ThreadId, desk: Option<Desk>) -> io::Result<()> {
         let closed = desk.map(Desk::close);
         let gone = self.store.begin_delete(id, closed.into_iter().collect())?;
+        // Its creation is refused with it, and is no reason to delete it again.
+        self.creates.retain(|(made, _)| *made != id);
+        self.partings.remove(&id);
         self.deletes.push(gone.clone());
         self.store.documents().owe(gone);
         Ok(())
@@ -2261,8 +2376,8 @@ impl Engine {
     /// A worktree a new Thread registered whose tree never came to stand is
     /// forgotten once its first start fails: no later start remakes it on a
     /// branch git refused or the operator never chose.
-    fn forget_unmade(&mut self, reserved: Option<PathBuf>) {
-        let Some(path) = reserved.filter(|path| !path.join(".git").exists()) else {
+    fn forget_unmade(&mut self, reserved: Option<Reserved>) {
+        let Some(Reserved { path, .. }) = reserved.filter(|reserved| reserved.placed.poll() != Some(Ok(()))) else {
             return;
         };
         if let Err(error) = self.registry.remove_worktree(&path) {
@@ -2272,7 +2387,7 @@ impl Engine {
 
     /// Start the first send. The returned id is provisional while startup
     /// is pending; `take_bootstrap_results` reports its delivery or rollback.
-    /// Ready adapters complete before this returns.
+    /// Ready adapters complete before this returns, which waits for the disk.
     ///
     /// Turn one draft into a live, locked Thread. The Thread log and Session
     /// are implementation details of this transaction: if the first prompt
@@ -2284,18 +2399,13 @@ impl Engine {
         workspace: WorkspaceChoice,
         prompt: &str,
     ) -> io::Result<ThreadId> {
-        self.bootstrap_with(choice, workspace, prompt, None)
-    }
-
-    /// `bootstrap` with the Thread's own effort from the start.
-    fn bootstrap_with(
-        &mut self,
-        choice: ProviderChoice,
-        workspace: WorkspaceChoice,
-        prompt: &str,
-        effort: Option<String>,
-    ) -> io::Result<ThreadId> {
-        self.begin_bootstrap(choice, workspace, prompt, effort, Launch::default())
+        let id = self.begin_bootstrap(choice, workspace, prompt, None, Launch::default())?;
+        self.await_first_prompt(id);
+        if self.bootstraps.contains_key(&id) {
+            return Ok(id);
+        }
+        let settled = self.bootstrap_results.pop().expect("it settled");
+        settled.result.map(|started| started.thread)
     }
 
     fn begin_bootstrap(
@@ -2307,27 +2417,24 @@ impl Engine {
         launch: Launch,
     ) -> io::Result<ThreadId> {
         let id = self.open_choice(choice, workspace, effort, launch, MakeCheckout::InFirstStart)?;
-        let pending = PendingBootstrap {
-            prompt: prompt.to_string(),
-            draft: None,
-        };
-        if self.threads[&id]
-            .session
-            .as_ref()
-            .is_some_and(SessionLifecycle::is_starting)
-        {
-            self.bootstraps.insert(id, pending);
-            self.threads.mark_changed(id);
-        } else if let Err(error) = self.finish_bootstrap(id, &pending) {
-            self.rollback_bootstrap(id)?;
-            return Err(error);
+        let prompt = prompt.to_string();
+        self.bootstraps.insert(id, PendingBootstrap { prompt, draft: None });
+        self.threads.mark_changed(id);
+        if !self.threads[&id].session_starting() {
+            self.hold_first_prompt(id);
         }
         Ok(id)
     }
 
-    /// Readiness precedes delivery.
-    fn finish_bootstrap(&mut self, id: ThreadId, pending: &PendingBootstrap) -> io::Result<()> {
+    /// The Session `id`'s first prompt waits for has started: it is held as
+    /// any prompt is, and goes out once the disk has it (`release_prompts`).
+    fn hold_first_prompt(&mut self, id: ThreadId) {
+        let prompt = self.bootstraps[&id].prompt.clone();
         let state = self.threads.get_mut(&id).expect("pending Thread exists");
+        // Its Session ended before it took the prompt, and this is another.
+        if state.native_queue.waits_for_session() {
+            return;
+        }
         if let Some(binding) = &state.workspace {
             state.say(format!(
                 "{}{}",
@@ -2335,12 +2442,45 @@ impl Engine {
                 binding.cwd().display()
             ));
         }
-        let said = Said::Operator {
-            text: pending.prompt.clone(),
-            id: None,
+        if let Err(error) = state.hold(prompt, None, queue::Until::SessionTakes) {
+            self.settle_bootstrap(id, Err(error));
+        }
+    }
+
+    /// The first send that began `id` is over: refused, the Thread goes and
+    /// its Draft keeps the prompt.
+    fn settle_bootstrap(&mut self, id: ThreadId, delivered: io::Result<()>) {
+        let Some(pending) = self.bootstraps.remove(&id) else {
+            return;
         };
-        deliver(state, said, self.suggestions_enabled)?;
-        Ok(())
+        let result = match delivered {
+            // A draft's own slot is its window's: `Cockpit::pump` completes
+            // it.
+            Ok(()) => Ok(Bootstrapped { thread: id }),
+            Err(error) => match self.rollback_bootstrap(id) {
+                Ok(()) => Err(error),
+                Err(rollback) => Err(io::Error::other(format!(
+                    "{error}; rollback failed: {rollback}"
+                ))),
+            },
+        };
+        self.bootstrap_results.push(BootstrapResult {
+            draft: pending.draft,
+            prompt: pending.prompt,
+            result,
+        });
+    }
+
+    /// Wait for the disk, where it alone holds up the first send that began
+    /// `id`: for a host with nothing else to serve.
+    pub fn await_first_prompt(&mut self, id: ThreadId) {
+        while self.bootstraps.contains_key(&id) {
+            let Some(saving) = self.threads.get(&id).and_then(|state| state.native_queue.first_save().cloned()) else {
+                return;
+            };
+            let _ = saving.wait();
+            self.settle_saves();
+        }
     }
 
     fn rollback_bootstrap(&mut self, id: ThreadId) -> io::Result<()> {
@@ -2368,12 +2508,13 @@ impl Engine {
             None => {}
         }
         self.amend(thread, |facts| facts.session_project_root = root)?;
-        let awaiting = self
-            .threads
-            .get_mut(&thread)
-            .map(|state| state.native_queue.take_awaiting())
-            .unwrap_or_default();
-        for held in awaiting {
+        let mut waiting = Vec::new();
+        if let Some(state) = self.threads.get_mut(&thread) {
+            while let Some(next) = state.native_queue.next_to_go() {
+                waiting.extend(state.native_queue.take_waiting(Some(&next.id)));
+            }
+        }
+        for held in waiting {
             let _ = self.send(thread, held.text);
         }
         Ok(())
@@ -2531,13 +2672,7 @@ impl Engine {
                 _ => None,
             };
             let started = self.spawner.start_after(
-                placement(
-                    &self.registry,
-                    self.store.dir(),
-                    state.workspace.as_ref(),
-                    thread,
-                    state.writer.unsaved(),
-                ),
+                state.placement(&self.registry, self.store.dir(), thread),
                 SpawnRequest {
                     thread: Some(thread),
                     provider,
@@ -2754,78 +2889,35 @@ impl Engine {
         }
     }
 
-    /// Delete a Thread for good: its log and directory. Registered project
-    /// worktrees survive as durable, adoptable workspace inventory. Only a
-    /// legacy unregistered worktree binding is removed, and then only when
-    /// no other Thread works in it and it is clean (`git status` defines
-    /// clean); its branch is never deleted.
-    /// A Thread whose log does not read names no binding: its directory
-    /// alone goes, and the Thread is deleted only once it has.
-    pub fn delete(&mut self, thread: ThreadId) -> Result<(), DeleteError> {
+    /// Delete a Thread for good: its log and directory. The worktree it
+    /// works in stays, for the others there and for the worktree menu.
+    /// A Thread whose log does not read is deleted once its directory went.
+    pub fn delete(&mut self, thread: ThreadId) -> io::Result<()> {
         self.parked_listing.moved();
         if self.bootstraps.contains_key(&thread) {
-            return self.park(thread).map_err(DeleteError::Io);
+            return self.park(thread);
         }
-        // Damaged, from a newer Ferrite, missing or held by another
-        // program: whatever keeps a log from reading, the store's delete
-        // below says whether its files went.
-        let legacy = match self.store.facts(thread) {
-            Ok(meta) => match (meta.project_id, meta.workspace) {
-                (None, Some(WorkspaceBinding::Worktree { repo, path })) => Some((repo, path)),
-                _ => None,
-            },
-            Err(error) => {
-                ferrite_core::log!(
-                    "thread {thread}: its log does not read, its directory alone goes: {error}"
-                );
-                None
-            }
-        };
-        // A fork works where its source does: the last Thread there takes
-        // the tree.
-        let legacy = match legacy {
-            Some((_, path)) if self.threads_in_worktree(&path)().map_err(DeleteError::Io)?.iter().any(|(other, ..)| *other != thread) => None,
-            alone => alone,
-        };
-        let live = self
-            .threads
-            .get(&thread)
-            .is_some_and(|state| state.session.is_some());
-
-        let mut desk = None;
-        let deleted = (|| {
-            if let Some((repo, path)) = legacy {
-                // A worktree already gone by hand leaves nothing to check or
-                // remove; the log's deletion below is all that is left to do.
-                if path.exists() {
-                    if !workspace::is_clean(&path).map_err(DeleteError::Git)? {
-                        return Err(DeleteError::DirtyWorktree { path });
-                    }
-                    // The Session dies before its worktree goes: a live process
-                    // whose cwd is the directory being removed holds it open on
-                    // Windows, and the dirty check above already ruled out any
-                    // work that Session had in flight.
-                    desk = self.threads.remove(&thread).map(|state| state.desk);
-                    self.open.retain(|open| *open != thread);
-                    workspace::remove_worktree(&repo, &path).map_err(DeleteError::Git)?;
-                }
-                // The menu forgets the removed tree; the branch stays git's.
-                self.registry
-                    .remove_worktree(&path)
-                    .map_err(DeleteError::Io)?;
-            }
-            desk = self.threads.remove(&thread).map(|state| state.desk).or(desk.take());
-            self.visible_subjects.remove(&thread);
-            self.open.retain(|open| *open != thread);
-            self.notifications.forget(thread);
-            self.delete_log(thread, desk.take()).map_err(DeleteError::Io)
-        })();
-        // A refused delete may still have ended the Session (see above).
-        if live && !self.threads.contains_key(&thread) {
+        let (session, desk) = self.threads.remove(&thread).map(|state| (state.session, state.desk)).unzip();
+        if session.flatten().is_some() {
             ferrite_core::log!("thread {thread}: session ended: deleted");
         }
+        self.visible_subjects.remove(&thread);
+        self.open.retain(|open| *open != thread);
+        self.notifications.forget(thread);
+        self.delete_log(thread, desk)
+    }
 
-        deleted
+    /// The worktree `thread` was made with before Projects kept them, which
+    /// goes with it.
+    pub fn own_worktree(&self, thread: ThreadId) -> Option<PathBuf> {
+        let (project, workspace) = match self.threads.get(&thread) {
+            Some(state) => (state.project, state.workspace.clone()),
+            None => self.store.facts(thread).ok().map(|facts| (facts.project_id, facts.workspace))?,
+        };
+        match workspace? {
+            WorkspaceBinding::Worktree { path, .. } if project.is_none() => Some(path),
+            _ => None,
+        }
     }
 
     /// Close a Pane: the Session ends, the log is flushed, and the Thread
@@ -2873,6 +2965,7 @@ impl Engine {
             return Err(io::Error::other(why.clone()));
         }
         let mut state = self.threads.remove(&thread).expect("checked");
+        state.native_queue.log(&mut state.writer);
         // Its log moved while it was open, and a read begun before it was
         // revived would bring back the row it had then.
         self.parked_listing.reread(thread);
@@ -2884,6 +2977,10 @@ impl Engine {
         // sync through the drive's cache) is the store's; a revive waits for
         // it.
         state.writer.park();
+        if let Some(parting) = following::Parting::of(state.follow, state.workspace, state.session_project_root) {
+            self.partings.insert(thread, parting);
+            self.place_parks();
+        }
         self.notifications.disconnect(thread);
         self.visible_subjects.remove(&thread);
         self.open.retain(|open| *open != thread);
@@ -2911,23 +3008,35 @@ impl Engine {
         Ok(thread)
     }
 
-    /// Send a prompt now: on the wire, in the transcript, in the log. A
-    /// Thread with no Session starts one here through the same resume path
-    /// a revive uses, which re-arms the preface. One that closed starts
-    /// afresh on Main; one that ended unseen (ADR 0032) keeps what its
-    /// window shows.
+    /// `send_as`, waiting for the disk: what became of the prompt then.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn send(&mut self, thread: ThreadId, text: String) -> Admission {
-        self.send_as(thread, text, None)
+        let sent = self.saved(Admission::Refused, |engine| match engine.send_as(thread, text, None) {
+            refused @ Admission::Refused(_) => Err(refused),
+            admission => Ok(admission),
+        });
+        match sent {
+            Ok(Admission::Held) if !self.still_holds(thread, None) => Admission::Delivered,
+            Ok(admission) | Err(admission) => admission,
+        }
     }
 
-    /// `send`, under the id the window made for the prompt (`Op::Send`'s
+    /// Send a prompt: held in the log, then, once the disk has it, on the
+    /// wire and in the transcript. Whoever asked is owed that save, and
+    /// `still_holds` says after it whether an agent has it. A Thread with no
+    /// Session starts one here through the same resume path a revive uses,
+    /// which re-arms the preface. One that closed starts afresh on Main; one
+    /// that ended unseen (ADR 0032) keeps what its window shows.
+    ///
+    /// `id` is the one the window made for the prompt (`Op::Send`'s
     /// `prompt_id`), which its provider is handed it under. A prompt the
     /// Thread took under that id already is answered as it was then and
     /// not sent again: a window sends again what a restart cut off. An id
     /// that is not UUID-shaped is no id.
     pub fn send_as(&mut self, thread: ThreadId, text: String, id: Option<&str>) -> Admission {
         let id = id.filter(|id| ferrite_core::prompt_queue::is_prompt_id(id));
-        if let Some(took) = id.and_then(|id| self.threads.get(&thread)?.took(id)) {
+        let vanished = self.vanished_root(thread);
+        if let Some(took) = id.and_then(|id| self.took_already(thread, id)) {
             return took;
         }
         if self
@@ -2958,10 +3067,9 @@ impl Engine {
             return Admission::Refused("no such Thread".into());
         };
         state.prompt_history.reset();
-        // Guarded before anything spawns: a refused send must not leave a
-        // fresh provider process behind. `deliver` guards again for the
-        // sends that never pass through here.
-        if let Some(refusal) = vanished_root_refusal(state) {
+        // Before anything spawns: a refused send must not leave a fresh
+        // provider process behind.
+        if let Some(refusal) = vanished {
             state.say(refusal.clone());
             return Admission::Refused(refusal);
         }
@@ -2969,19 +3077,38 @@ impl Engine {
             return Admission::Refused(refusal);
         }
         let state = self.threads.get_mut(&thread).expect("checked");
-        if state.ready_session().is_none() || !state.native_queue.awaiting().is_empty() {
-            state.hold(text, id);
-            return Admission::Held;
-        }
-        let said = Said::Operator { text, id: id.map(str::to_string) };
-        match deliver(state, said, self.suggestions_enabled) {
-            Ok(_) => Admission::Delivered,
+        match state.hold(text, id, queue::Until::SessionTakes) {
+            Ok(id) => {
+                self.owe_prompt(thread, id);
+                Admission::Held
+            }
             Err(error) => {
                 let refusal = format!("send failed: {error}");
                 state.say(refusal.clone());
                 Admission::Refused(refusal)
             }
         }
+    }
+
+    /// What `thread` took `id` as, if it did: whoever asks again is owed
+    /// what the first is.
+    fn took_already(&self, thread: ThreadId, id: &str) -> Option<Admission> {
+        let state = self.threads.get(&thread)?;
+        let asked = self.asked.iter().find(|asked| asked.thread == thread && asked.id == id);
+        if let Some(asked) = asked {
+            self.store.documents().owe(asked.taken.receipt());
+        }
+        state.took(id)
+    }
+
+    /// Whether `thread` still holds the prompt it was sent under `id`, or
+    /// any where it had none: one the disk alone held up has gone to its
+    /// agent by the time its save is over.
+    pub fn still_holds(&self, thread: ThreadId, id: Option<&str>) -> bool {
+        self.threads.get(&thread).is_some_and(|state| match id {
+            Some(id) => state.native_queue.holds(id),
+            None => state.native_queue.waits_for_session(),
+        })
     }
 
     /// `start_session` for something the operator asked of the Thread: a
@@ -3027,9 +3154,6 @@ impl Engine {
         if self.restarting {
             return Err(io::Error::other(handoff::RESTARTING));
         }
-        if let Some(refusal) = vanished_root_refusal(state) {
-            return Err(io::Error::new(io::ErrorKind::NotFound, refusal));
-        }
         if state.resume_lost {
             return Err(io::Error::other(
                 "the provider cannot resume this conversation: start a fresh one to go on",
@@ -3048,13 +3172,7 @@ impl Engine {
         .map(Path::to_path_buf);
         let additional_directories =
             project_additional_directories(&self.registry, project, cwd.as_deref());
-        let place = placement(
-            &self.registry,
-            self.store.dir(),
-            state.workspace.as_ref(),
-            thread,
-            state.writer.unsaved(),
-        );
+        let place = state.placement(&self.registry, self.store.dir(), thread);
         state.follow(&self.active_accounts);
         let launch = match first {
             Some(args) => launch_args::for_provider(Some(args), state.provider),
@@ -3079,14 +3197,19 @@ impl Engine {
             return;
         };
         // A start the operator sees (prompts wait on it) is what Escape
-        // stops: what waited goes back to the Composer. An unseen one is
-        // not theirs to stop.
-        if state.starting()
+        // stops. An unseen one is not theirs to stop.
+        let starts = state.starting()
             && state
                 .session
                 .as_ref()
-                .is_some_and(SessionLifecycle::is_starting)
-        {
+                .is_some_and(SessionLifecycle::is_starting);
+        // With no turn to stop, so is what has not gone out yet. Behind a
+        // turn it is what the operator wants done next.
+        if starts || !state.turn_ahead() {
+            self.stop_waiting(thread);
+        }
+        let state = self.threads.get_mut(&thread).expect("checked");
+        if starts {
             state.end_session();
             state.replace_generation();
             state.give_up_awaiting();
@@ -3099,19 +3222,28 @@ impl Engine {
             .as_mut()
             .and_then(SessionLifecycle::session_mut)
         {
-            match session.interrupt() {
-                Ok(()) => {
-                    // Escape with prompts held means "stop, then do these":
-                    // Claude's CLI runs its surviving queue itself; Codex
-                    // discards un-consumed steers, so the resend is ours.
-                    state.resend_held_on_turn_end =
-                        state.provider == Provider::Codex && state.native_queue.pending();
-                }
-                Err(e) => {
-                    state.say(format!("interrupt failed: {e}"));
-                }
+            // With prompts held it means "stop, then do these": Claude's CLI
+            // runs its surviving queue itself, and what Codex keeps or drops
+            // is sent again (`Queue::turn_ended`).
+            if let Err(e) = session.interrupt() {
+                state.say(format!("interrupt failed: {e}"));
             }
         }
+    }
+
+    /// No prompt that waits for `thread`'s Session goes to it. One whose
+    /// sender still waits for the disk to have it is refused, so the sender
+    /// has it as it was; any other goes back to the Composer.
+    fn stop_waiting(&mut self, thread: ThreadId) {
+        let state = self.threads.get_mut(&thread).expect("checked by caller");
+        let stopped = self.asked.extract_if(.., |asked| {
+            asked.thread == thread && state.native_queue.take_waiting(Some(&asked.id)).is_some()
+        });
+        for asked in stopped {
+            asked.taken.settle(Err("it was stopped before it was sent".into()));
+        }
+        state.native_queue.give_back_waiting();
+        state.state_changed = true;
     }
 
     /// Answer exactly the request the operator saw. A tab change cannot
@@ -3434,11 +3566,12 @@ impl Engine {
     /// cockpit never runs git in its pump — and `taken_at`, the driver's
     /// clock from before it asked git, so a listing that was already being
     /// read when a creation finished is not mistaken for one that could
-    /// name it. Answers whether the Thread's
-    /// binding moved: into a worktree its agent made or has been working
+    /// name it. It moves the Thread's binding
+    /// (`follow_agents`): into a worktree its agent made or has been working
     /// in, or back to main when a worktree the agent adopted is gone. A
     /// worktree Ferrite minted is never abandoned for vanishing — revive
-    /// recreates those on their branch.
+    /// recreates those on their branch. Answers whether it moved already,
+    /// as it has where the disk is asked in place.
     pub fn worktrees_listed(
         &mut self,
         thread: ThreadId,
@@ -3448,21 +3581,10 @@ impl Engine {
         let Some(state) = self.threads.get_mut(&thread) else {
             return false;
         };
-        let adopted = match &state.workspace {
-            Some(WorkspaceBinding::Worktree { path, .. })
-                if self.registry.branch_for(path).is_none() =>
-            {
-                Some(path.clone())
-            }
-            _ => None,
-        };
-        let Some(moved) = state
-            .follow
-            .observe_listing(listed, taken_at, adopted.as_deref())
-        else {
-            return false;
-        };
-        apply_move(state, moved)
+        state.follow.see(following::Seen::Listed { listed, at: taken_at });
+        let before = state.workspace.clone();
+        self.follow_agents();
+        self.threads.get(&thread).is_some_and(|state| state.workspace != before)
     }
 
     pub fn threads(&self) -> Vec<ThreadId> {
@@ -3484,6 +3606,7 @@ impl Engine {
         ferrite_core::log!("quitting: {live} sessions ended");
         self.bootstraps.clear();
         for state in self.threads.values_mut() {
+            state.native_queue.log(&mut state.writer);
             state.replacement = None;
             state.end_session();
         }
@@ -3722,7 +3845,7 @@ impl Engine {
             || self.decision_pending(thread)
             || state.turn_ahead()
             || state.native_queue.pending()
-            || !state.native_queue.awaiting().is_empty()
+            || state.native_queue.waits_for_session()
             || state.replacement.is_some()
         {
             return WakeTaken::NotYet;
@@ -3851,24 +3974,11 @@ impl Engine {
                 if result.is_err() {
                     self.forget_unmade(reserved);
                 }
-                if let Some(pending) = self.bootstraps.remove(&id) {
-                    let delivered = result.and_then(|_| self.finish_bootstrap(id, &pending));
-                    let result = match delivered {
-                        // A draft's own slot is its window's:
-                        // `Cockpit::pump` completes it.
-                        Ok(()) => Ok(Bootstrapped { thread: id }),
-                        Err(error) => match self.rollback_bootstrap(id) {
-                            Ok(()) => Err(error),
-                            Err(rollback) => Err(io::Error::other(format!(
-                                "{error}; rollback failed: {rollback}"
-                            ))),
-                        },
-                    };
-                    self.bootstrap_results.push(BootstrapResult {
-                        draft: pending.draft,
-                        prompt: pending.prompt,
-                        result,
-                    });
+                if self.bootstraps.contains_key(&id) {
+                    match result {
+                        Ok(_) => self.hold_first_prompt(id),
+                        Err(error) => self.settle_bootstrap(id, Err(error)),
+                    }
                     changed.push(id);
                     continue;
                 }
@@ -3889,7 +3999,7 @@ impl Engine {
                         state.end_session();
                         state.replace_generation();
                         ferrite_core::log!("thread {id}: session could not start: {error}");
-                        let returned = !state.native_queue.awaiting().is_empty();
+                        let returned = state.native_queue.waits_for_session();
                         let notice = match ResumeFailure::of(&error) {
                             Some(ResumeFailure::SessionGone) => {
                                 state.resume_lost = true;
@@ -3909,6 +4019,7 @@ impl Engine {
                             None => format!("could not start: {error}"),
                         };
                         state.say(notice);
+                        state.settle_unasked();
                         state.give_up_awaiting();
                     }
                 }
@@ -3920,7 +4031,7 @@ impl Engine {
             if self
                 .threads
                 .get(&id)
-                .is_none_or(|state| state.native_queue.awaiting().is_empty() && !state.awaiting.asks())
+                .is_none_or(|state| !state.native_queue.waits_for_session() && !state.awaiting.asks())
             {
                 continue;
             }
@@ -3985,6 +4096,10 @@ impl Engine {
             update.absorb(coloured, false);
             thread.activity.read_on(&thread.desk, thread.writer.end());
             update.activity_changed |= thread.heed_store();
+            for applied in thread.hear_what_was_read() {
+                update.absorb(applied, true);
+                update.activity_changed = true;
+            }
             if thread.waits_to_hear() {
                 if update.activity_changed {
                     frame.push(update);
@@ -4013,15 +4128,15 @@ impl Engine {
                 };
                 hearing.take(*id, thread, event, &mut update, &mut heard);
             }
-            if heard.turn_ended && std::mem::take(&mut thread.resend_held_on_turn_end) {
-                if let Some(applied) = resend_held(thread, self.suggestions_enabled) {
-                    update.dirty.extend(applied.dirty);
-                    update.activity_changed = true;
-                }
-            }
             if heard.closed {
                 thread.session_closed(&mut update);
                 self.visible_subjects.remove(id);
+            }
+            thread.tell_drops();
+            let turn_runs = thread.busy() || thread.activity.view().main_operator_turn();
+            if thread.native_queue.give_up_unanswered(turn_runs) {
+                thread.state_changed = true;
+                update.activity_changed = true;
             }
             // Every frame, every Thread it holds: the deferral's grace is a
             // clock only the pump ticks.
@@ -4068,6 +4183,7 @@ impl Engine {
                 frame.push(update);
             }
         }
+        self.follow_agents();
         // After the walk: whatever the provider said before its answer to a
         // setting change is in the transcript ahead of the change's line.
         frame.extend(self.settle_tuning());
@@ -4090,6 +4206,7 @@ impl Engine {
         for update in &frame {
             self.threads.mark_changed(update.thread);
         }
+        self.log_prompts();
         frame
     }
 
@@ -4131,11 +4248,13 @@ impl Engine {
         }
     }
 
-    /// Submit immediately; the provider owns admission and execution. One it
-    /// cannot take yet waits in `Queue::awaiting`. False leaves the
-    /// caller's draft intact.
+    /// `queue_as` to steer, waiting for the disk.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn queue(&mut self, thread: ThreadId, text: String) -> bool {
-        self.queue_as(thread, text, None, FollowUp::Steer)
+        let queued = self.saved(|_| (), |engine| {
+            engine.queue_as(thread, text, None, FollowUp::Steer).then_some(()).ok_or(())
+        });
+        queued.is_ok()
     }
 
     /// Whether `thread` took a prompt the window sent under `id` already
@@ -4146,12 +4265,15 @@ impl Engine {
             .is_some_and(|state| state.took(id).is_some())
     }
 
-    /// `queue`, under the window's id for the prompt, as `send_as`. A
+    /// Hand a prompt to the provider's queue once the disk has it, under the
+    /// window's id, as `send_as`. One the provider cannot take yet waits in
+    /// the queue. False leaves the caller's draft intact. A
     /// `FollowUp::Queue` prompt waits here for the running turn to end,
     /// whatever the provider does with its own queue.
     pub fn queue_as(&mut self, thread: ThreadId, text: String, id: Option<&str>, follow_up: FollowUp) -> bool {
         let id = id.filter(|id| ferrite_core::prompt_queue::is_prompt_id(id));
-        if id.is_some_and(|id| self.took_prompt(thread, id)) {
+        let vanished = self.vanished_root(thread);
+        if id.is_some_and(|id| self.took_already(thread, id).is_some()) {
             return true;
         }
         if self
@@ -4167,7 +4289,7 @@ impl Engine {
             return false;
         };
         state.prompt_history.reset();
-        if let Some(refusal) = vanished_root_refusal(state) {
+        if let Some(refusal) = vanished {
             state.say(refusal);
             return false;
         }
@@ -4175,44 +4297,31 @@ impl Engine {
             return false;
         }
         let state = self.threads.get_mut(&thread).expect("checked");
-        let ready = !state.behind_a_rewind()
-            && state
-                .session
-                .as_mut()
-                .and_then(SessionLifecycle::session_mut)
-                .is_some();
-        let id = id.map_or_else(|| client_id(state.generation), str::to_string);
-        if follow_up == FollowUp::Queue && (state.turn_ahead() || !state.native_queue.awaiting().is_empty()) {
-            state.invalidate_suggestion();
-            let waits = state.native_queue.wait(queue::Held { id, text });
-            if let Err(error) = &waits {
-                state.say(format!("the message could not be queued: {error}"));
-            }
-            return waits.is_ok();
-        }
-        if ready && state.native_queue.awaiting().is_empty() {
-            match self.enqueue(thread, &id, &text) {
-                Enqueued::Taken => return true,
-                Enqueued::Failed => return false,
-                Enqueued::NotYet => {}
-            }
-        }
-        let state = self.threads.get_mut(&thread).expect("checked");
-        state.hold(text, Some(&id));
+        let waits = state.turn_ahead() || state.native_queue.waits_for_session();
+        let until = match follow_up {
+            FollowUp::Queue if waits => queue::Until::TurnEnds,
+            _ => queue::Until::SessionTakes,
+        };
         state.invalidate_suggestion();
-        true
+        match state.hold(text, id, until) {
+            Ok(id) => {
+                self.owe_prompt(thread, id);
+                true
+            }
+            Err(error) => {
+                state.say(format!("the message could not be queued: {error}"));
+                false
+            }
+        }
     }
 
-    /// Hand `text` to the provider's queue under client id `id`.
-    fn enqueue(&mut self, thread: ThreadId, id: &str, text: &str) -> Enqueued {
+    /// Hand `text` to the provider's queue under client id `id`. False
+    /// where it cannot queue yet: nothing was sent, and the prompt waits
+    /// (`Until::SessionTakes`).
+    fn enqueue(&mut self, thread: ThreadId, id: &str, text: &str) -> bool {
         let state = self.threads.get_mut(&thread).expect("checked by caller");
-        if let Err(error) = state.native_queue.prepare(id, text) {
-            state.native_queue.refused(id);
-            state.say(format!(
-                "queue metadata could not be saved: {error}"
-            ));
-            return Enqueued::Failed;
-        }
+        let to = state.addressee();
+        state.native_queue.prepare(id, to);
         let result = state
             .session
             .as_mut()
@@ -4233,7 +4342,7 @@ impl Engine {
                 io::ErrorKind::Unsupported | io::ErrorKind::NotConnected
             ) {
                 state.native_queue.refused(id);
-                return Enqueued::NotYet;
+                return false;
             }
             // A partial pipe write might have reached the provider, so
             // nothing resends it. It stays handed over: a pipe breaks when
@@ -4241,7 +4350,7 @@ impl Engine {
             ferrite_core::log!("thread {thread}: a queued prompt may not have reached its agent: {error}");
         }
         state.invalidate_suggestion();
-        Enqueued::Taken
+        true
     }
 
     /// Each frame, what waits for `thread`'s Session goes to it once it can
@@ -4262,21 +4371,22 @@ impl Engine {
         let state = self.threads.get_mut(&thread).expect("checked by caller");
         if state.session.is_some()
             || state.replacement.is_some()
-            || state.native_queue.awaiting().is_empty()
+            || !state.native_queue.waits_for_session()
             || self.start_or_say(thread, "send failed")
         {
             return false;
         }
         let state = self.threads.get_mut(&thread).expect("checked by caller");
         state.give_up_awaiting();
+        self.settle_bootstrap(thread, Err(io::Error::other("its agent could not start")));
         true
     }
 
     /// Prompts that waited for `thread`'s Session go out once it can take
-    /// them, oldest first: as a turn when none runs or waits, else into
-    /// the provider's queue. One the provider cannot queue yet waits for
-    /// the next frame, and everything behind it with it. Answers whether
-    /// any went out.
+    /// them and the disk has them, oldest first: as a turn when none runs or
+    /// waits, else into the provider's queue. One the provider cannot queue
+    /// yet waits for the next frame, and everything behind it with it.
+    /// Answers whether any went out.
     fn release_prompts(&mut self, thread: ThreadId) -> bool {
         let mut released = false;
         loop {
@@ -4284,35 +4394,39 @@ impl Engine {
             if state.ready_session().is_none() {
                 return released;
             }
-            let Some(held) = state.native_queue.awaiting().front().cloned() else {
+            let to = state.addressee();
+            let next = state.native_queue.next_to_go();
+            let Some(held) = next.filter(|held| state.native_queue.handed(&held.id, &to, &mut state.writer)) else {
                 return released;
             };
-            if !state.turn_ahead() {
-                let said = Said::Operator {
-                    text: held.text.clone(),
-                    id: Some(held.id.clone()),
-                };
-                if let Err(error) = deliver(state, said, self.suggestions_enabled) {
-                    state.native_queue.let_go(&held.id);
-                    state.undelivered(held.text, error);
+            if state.turn_ahead() {
+                if !self.enqueue(thread, &held.id, &held.text) {
+                    return released;
                 }
                 released = true;
                 continue;
             }
-            match self.enqueue(thread, &held.id, &held.text) {
-                Enqueued::Taken => {
-                    let state = self.threads.get_mut(&thread).expect("checked");
-                    state.native_queue.let_go(&held.id);
-                    released = true;
+            released = true;
+            let sent = deliver(state, Said::Operator(held.clone()), self.suggestions_enabled);
+            if self.bootstraps.contains_key(&thread) {
+                self.settle_bootstrap(thread, sent.map(drop));
+                return released;
+            }
+            if let Err(error) = sent {
+                let state = self.threads.get_mut(&thread).expect("checked");
+                state.native_queue.withdraw(&held.id);
+                let asked = self.asked.iter().position(|asked| asked.thread == thread && asked.id == held.id);
+                match asked.map(|at| self.asked.remove(at)) {
+                    // Whoever sent it has it still, and hears why.
+                    Some(asked) => {
+                        let refusal = format!("send failed: {error}");
+                        state.say(refusal.clone());
+                        asked.taken.settle(Err(refusal));
+                    }
+                    None => {
+                        state.undelivered(held, error);
+                    }
                 }
-                // Its draft is gone: it goes back to the Composer.
-                Enqueued::Failed => {
-                    let state = self.threads.get_mut(&thread).expect("checked");
-                    state.native_queue.let_go(&held.id);
-                    state.native_queue.give_back(held.text, false);
-                    released = true;
-                }
-                Enqueued::NotYet => return released,
             }
         }
     }
@@ -4320,7 +4434,7 @@ impl Engine {
     /// Empty-Composer Enter requests cancellation; retrieval arrives via the pump.
     pub fn unqueue(&mut self, thread: ThreadId) -> Option<String> {
         if let Some(state) = self.threads.get_mut(&thread) {
-            if let Some(held) = state.native_queue.take_held(None) {
+            if let Some(held) = state.native_queue.take_waiting(None) {
                 return Some(held.text);
             }
         }
@@ -4364,7 +4478,7 @@ impl Engine {
             .map(|item| item.delivery);
         let running = state.busy() || state.activity.view().main_operator_turn();
         let steers = state.steers();
-        let waits = state.native_queue.after_turn().iter().any(|held| held.id == target);
+        let waits = state.native_queue.is_for_the_turns_end(target);
         match delivery {
             Some(Delivery::Holding) => self.cancel_queue(thread, Some(target), queue::Then::Resend),
             // Folding into the running turn, handed over again, it still
@@ -4389,14 +4503,22 @@ impl Engine {
         state.prompt_history.reset();
         // Input still waiting for the turn's end or the Session never
         // reached the provider and can be taken back locally.
-        if let Some(held) = state.native_queue.take_held(target) {
+        if let Some(held) = state.native_queue.take_waiting(target) {
             match then {
                 queue::Then::Drop => {}
-                queue::Then::Restore { prepend } => {
-                    state.native_queue.give_back(held.text, prepend);
-                }
-                // The first of what it holds goes first.
-                queue::Then::Resend => state.native_queue.await_session_first(held),
+                queue::Then::Restore { prepend } => state.native_queue.give_back_held(held, prepend),
+                queue::Then::Resend => state.native_queue.goes_first(held),
+            }
+            return;
+        }
+        // While it is read whether an agent has one, that answer decides.
+        let gone = state.native_queue.gone(target).filter(|_| state.unread.is_none());
+        if let Some(id) = gone {
+            match then {
+                queue::Then::Drop => state.native_queue.take_gone(&id, None),
+                queue::Then::Restore { prepend } => state.native_queue.take_gone(&id, Some(prepend)),
+                // Its provider sends it itself once it runs, if it has it still.
+                queue::Then::Resend => drop(self.start_or_say(thread, "send failed")),
             }
             return;
         }
@@ -4418,7 +4540,12 @@ impl Engine {
     }
 
     pub fn take_retrieved_prompt(&mut self, thread: ThreadId) -> Option<(String, bool)> {
-        self.threads.get_mut(&thread)?.native_queue.take_recovered()
+        let state = self.threads.get_mut(&thread)?;
+        let (text, prepend, notice) = state.native_queue.take_recovered()?;
+        if let Some(notice) = notice {
+            state.say(notice);
+        }
+        Some((text, prepend))
     }
 
     pub fn recall_prompt(
@@ -5128,8 +5255,8 @@ impl Engine {
     /// Decision waiting, any work running or in the provider's queue, an
     /// unseen Notice, else idle. A prompt not yet answered counts as work —
     /// sent before the provider streams a byte, the provider's queued one,
-    /// or one held for a starting Session: until it runs, the agent is not
-    /// at rest.
+    /// or one Ferrite holds for its Session or the disk: until it runs, the
+    /// agent is not at rest.
     pub fn attention(&self, thread: ThreadId) -> Option<ferrite_core::Attention> {
         use ferrite_core::Attention;
         let view = self.thread(thread)?;
@@ -5140,7 +5267,7 @@ impl Engine {
             || view.queue_pending()
             || view.background_work()
             || view.state.delegates.holding()
-            || (view.starting() && self.holds_prompt(thread))
+            || self.holds_prompt(thread)
         {
             Attention::Working
         } else if self.notifications.attention(thread) {
@@ -5251,10 +5378,9 @@ impl Engine {
         }
     }
 
-    /// A Draft's first send: the Thread it became, or `None` while startup
-    /// is pending — the result then arrives through
-    /// `take_bootstrap_results`, tagged with `draft`. `launch` carries the
-    /// draft's permission mode and pin.
+    /// A Draft's first send: the Thread it becomes. The result arrives
+    /// through `take_bootstrap_results`, tagged with `draft`. `launch`
+    /// carries the draft's permission mode and pin.
     pub fn bootstrap_draft(
         &mut self,
         draft: DraftId,
@@ -5263,16 +5389,13 @@ impl Engine {
         prompt: &str,
         effort: Option<String>,
         launch: Launch,
-    ) -> io::Result<Option<ThreadId>> {
+    ) -> io::Result<ThreadId> {
         let thread = self.begin_bootstrap(choice, workspace, prompt, effort, launch)?;
-        match self.bootstraps.get_mut(&thread) {
-            Some(pending) => {
-                pending.draft = Some(draft);
-                self.threads.mark_changed(thread);
-                Ok(None)
-            }
-            None => Ok(Some(thread)),
+        if let Some(pending) = self.bootstraps.get_mut(&thread) {
+            pending.draft = Some(draft);
         }
+        self.threads.mark_changed(thread);
+        Ok(thread)
     }
 
     /// Cancel a submitted startup before changing a draft's choices. The
@@ -5294,9 +5417,7 @@ impl Engine {
             || self
                 .threads
                 .get(&thread)
-                .is_some_and(|state| {
-                    !state.native_queue.awaiting().is_empty() || !state.native_queue.after_turn().is_empty()
-                })
+                .is_some_and(|state| state.native_queue.waits_for_session() || state.native_queue.waits_for_turn())
     }
 
     /// Whether `thread` is a Draft's first send still starting: its Pane is
@@ -5312,6 +5433,12 @@ impl Engine {
         self.bootstraps
             .iter()
             .find_map(|(thread, pending)| (pending.draft == Some(draft)).then_some(*thread))
+    }
+
+    /// The result of `draft`'s first send, if it is over.
+    pub fn take_bootstrap_result(&mut self, draft: DraftId) -> Option<BootstrapResult> {
+        let at = self.bootstrap_results.iter().position(|settled| settled.draft == Some(draft))?;
+        Some(self.bootstrap_results.remove(at))
     }
 
     pub fn take_bootstrap_results(&mut self) -> Vec<BootstrapResult> {
@@ -5497,7 +5624,7 @@ impl<'a> ThreadView<'a> {
 
     /// How many prompts wait in the provider's own queue.
     pub fn provider_queue_len(&self) -> usize {
-        self.state.native_queue.items.len()
+        self.state.native_queue.at_provider_len()
     }
 
     /// The provider's own id for the conversation, which it resumes from:
@@ -5566,7 +5693,6 @@ fn megabytes(bytes: u64) -> String {
     format!("{} MB", bytes / (1024 * 1024))
 }
 
-/// What became of a prompt handed to the provider's queue.
 /// A fresh client id, UUID-shaped as the providers expect: what a queued
 /// prompt is held, handed over and addressed under.
 fn client_id(generation: u64) -> String {
@@ -5584,30 +5710,21 @@ fn client_id(generation: u64) -> String {
     )
 }
 
-enum Enqueued {
-    /// The provider took it, or may have: never resent.
-    Taken,
-    /// It cannot queue yet; nothing was sent. The prompt is held until it
-    /// can (`Queue::awaiting`).
-    NotYet,
-    /// Ferrite could not record it, and said so; nothing was sent.
-    Failed,
+/// Why nobody can say what a Session of `provider` that is gone has read.
+fn could_not_start(provider: Provider) -> String {
+    format!("{} could not start to say so", provider.cli_name())
 }
 
-/// The #24 guard: a session project root that no longer exists on disk
-/// refuses the send — readably, naming the path and the remedy — never a
-/// silent fallback to working in the binding.
-fn vanished_root_refusal(state: &Thread) -> Option<String> {
-    let root = state.session_project_root.as_ref()?;
-    #[cfg(any(test, feature = "test-support"))]
-    let _disk = ferrite_core::disk::slow::call(ferrite_core::disk::slow::Call::Look);
-    if root.exists() {
-        return None;
-    }
-    Some(format!(
-        "send refused: session project root {} no longer exists — re-pick it",
-        root.display()
-    ))
+/// Who a prompt is from: the operator, held under its id, or the Server on
+/// its own.
+enum Said {
+    Operator(queue::Held),
+    Server(ferrite_core::wake::Wake),
+}
+
+/// What Main hears of now.
+fn main_now(input: Input) -> ActivityInput {
+    ActivityInput::Main { input, at: ferrite_core::clock::instant() }
 }
 
 /// One operator prompt onto the wire, into the log, onto the Pane. The
@@ -5615,21 +5732,11 @@ fn vanished_root_refusal(state: &Thread) -> Option<String> {
 /// session-context block when a root is set: the transcript and the log
 /// carry the operator's raw text, displayed ≠ sent. Answers what the
 /// transcript changed.
-/// Who a prompt is from: the operator, under the id it was held or sent
-/// under if it has one, or the Server on its own.
-enum Said {
-    Operator { text: String, id: Option<String> },
-    Server(ferrite_core::wake::Wake),
-}
-
 fn deliver(state: &mut Thread, said: Said, suggestions_enabled: bool) -> io::Result<Update> {
-    let (text, id) = match &said {
-        Said::Operator { text, id } => (text.clone(), id.clone()),
-        Said::Server(wake) => (wake.text.clone(), None),
+    let (text, prompt_id) = match &said {
+        Said::Operator(held) => (held.text.clone(), held.id.clone()),
+        Said::Server(wake) => (wake.text.clone(), client_id(state.generation)),
     };
-    if let Some(refusal) = vanished_root_refusal(state) {
-        return Err(io::Error::new(io::ErrorKind::NotFound, refusal));
-    }
     let Some(session) = state
         .session
         .as_mut()
@@ -5661,8 +5768,7 @@ fn deliver(state: &mut Thread, said: Said, suggestions_enabled: bool) -> io::Res
         wire.insert_str(operator, &format!("{carry}\n\n"));
     }
     session.set_suggestions_enabled(suggestions_enabled)?;
-    // The id it goes under: what a rewind or a fork names it by.
-    let prompt_id = id.unwrap_or_else(|| client_id(state.generation));
+    // The id it goes under is what a rewind or a fork names it by.
     session.send_as(&prompt_id, &wire)?;
     state.native_queue.sent(&prompt_id);
     // An in-place resume point is taken by the first prompt after it: the
@@ -5676,23 +5782,19 @@ fn deliver(state: &mut Thread, said: Said, suggestions_enabled: bool) -> io::Res
     state.preface_pending = false;
     // And the Thread's first locks its provider for good (#25, #29), and
     // is what its title is written from.
-    if !state.first_prompt_sent && matches!(said, Said::Operator { .. }) {
+    if !state.first_prompt_sent && matches!(said, Said::Operator(_)) {
         state.titling = titles::Titling::Owed(text.clone());
     }
     state.first_prompt_sent = true;
-    let wake = match said {
-        Said::Operator { .. } => None,
-        Said::Server(wake) => Some(wake),
-    };
-    if let Some(wake) = wake {
+    let held = match said {
+        Said::Operator(held) => held,
         // The Server's, not the operator's: no prompt record, no history,
         // and no id, since nothing rewinds to it.
-        return Ok(state.apply(Input::Wake(wake)));
-    }
+        Said::Server(wake) => return Ok(state.apply(Input::Wake(wake))),
+    };
     // When it went out, kept beside it so replay draws the same `7:31 pm`.
     let sent_at = ferrite_core::clock::now_stamp();
-    state.prompt_history.append(text.clone());
-    let mut update = state.apply(Input::Prompt(text));
+    let mut update = state.sent_now(held);
     update.dirty.extend(
         state
             .apply(Input::PromptObservation {
@@ -5702,39 +5804,6 @@ fn deliver(state: &mut Thread, said: Said, suggestions_enabled: bool) -> io::Res
             .dirty,
     );
     Ok(update)
-}
-
-/// Everything the mirror held goes back to the provider as one prompt,
-/// oldest first — what Escape promised. Each native id is cancelled first
-/// so the provider's own queue cannot run it a second time; a steer has no
-/// handle to cancel, and that refusal is not news.
-fn resend_held(state: &mut Thread, suggestions_enabled: bool) -> Option<Update> {
-    let held = state.native_queue.flush();
-    if held.is_empty() {
-        return None;
-    }
-    if let Some(session) = state
-        .session
-        .as_mut()
-        .and_then(SessionLifecycle::session_mut)
-    {
-        for item in &held {
-            let _ = session.cancel_queued(&item.id);
-        }
-    }
-    let text = held
-        .iter()
-        .map(|item| item.text.as_str())
-        .collect::<Vec<_>>()
-        .join("\n\n");
-    let said = Said::Operator {
-        text: text.clone(),
-        id: None,
-    };
-    match deliver(state, said, suggestions_enabled) {
-        Ok(applied) => Some(applied),
-        Err(error) => Some(state.undelivered(text, error)),
-    }
 }
 
 /// How much of the earlier conversation a Provider switch hands over:
@@ -5800,60 +5869,6 @@ fn worktree_branch(registry: &Registry, path: &Path, thread: ThreadId) -> String
         .branch_for(path)
         .map(str::to_string)
         .unwrap_or_else(|| branch_name(thread))
-}
-
-/// What every start of a Thread's Session waits on (ADR 0018): the change
-/// of the Thread the disk does not have yet, `unsaved`, and its worktree
-/// checked if standing, or made if missing and Ferrite's own
-/// (registered, or pre-registry under the store). A new Thread's first
-/// start, a revive's and any later one alike, so a worktree a revival
-/// could not place is tried again on the next send rather than spawned
-/// into while missing. The branch is looked up here; the git calls run
-/// wherever the spawner runs the preparation.
-fn placement(
-    registry: &Registry,
-    store_dir: &Path,
-    workspace: Option<&WorkspaceBinding>,
-    thread: ThreadId,
-    unsaved: Option<Receipt>,
-) -> Preparation {
-    let worktree = match workspace {
-        Some(WorkspaceBinding::Worktree { repo, path })
-            if path.exists()
-                || registry.branch_for(path).is_some()
-                || path.starts_with(store_dir) =>
-        {
-            Some((
-                repo.clone(),
-                path.clone(),
-                worktree_branch(registry, path, thread),
-            ))
-        }
-        _ => None,
-    };
-    Box::new(move || {
-        if let Some(unsaved) = unsaved {
-            unsaved.wait().map_err(io::Error::other)?;
-        }
-        match worktree {
-            Some((repo, path, branch)) => {
-                place_worktree(&repo, &path, &branch).map_err(io::Error::other)
-            }
-            None => Ok(()),
-        }
-    })
-}
-
-/// A Thread's worktree made real, or the tree standing there checked: the
-/// git half of `placement`, which needs no registry.
-fn place_worktree(repo: &Path, path: &Path, branch: &str) -> Result<(), git_read::GitError> {
-    // Anything already standing at the path must BE the worktree — a
-    // directory that merely exists there (squatting where one was, or was
-    // never) must not be silently rebuilt over or spawned into.
-    if path.exists() {
-        return registry::adoption_check(repo, path);
-    }
-    workspace::ensure_worktree(repo, path, branch)
 }
 
 /// What a new Thread owes whoever asked for it. Its checkout is made off
@@ -5938,39 +5953,6 @@ fn control_kind(action: &ferrite_core::SessionControl) -> ferrite_core::ControlK
         ferrite_core::SessionControl::BackgroundTasks => ferrite_core::ControlKind::BackgroundTasks,
         ferrite_core::SessionControl::SetPermissionMode { .. } => ferrite_core::ControlKind::SetPermissionMode,
     }
-}
-
-/// Rebind a live Thread where `follow` says its agent went. The header is
-/// rewritten first, so a Thread parked a moment later revives there too;
-/// a refused rewrite leaves the binding as it was — the log and the live
-/// state never disagree. The live Session is not restarted: the agent
-/// already works there by its own paths, and the next spawn (revive,
-/// watchdog restart) lands in the new cwd through the one cwd chain.
-fn apply_move(state: &mut Thread, moved: Move) -> bool {
-    let Some(binding) = state.workspace.clone() else {
-        return false;
-    };
-    let repo = binding.repo().to_path_buf();
-    let next = match moved {
-        Move::ToMain => WorkspaceBinding::Main { checkout: repo },
-        Move::Into(path) if git_read::canonical(&path) == git_read::canonical(&repo) => {
-            WorkspaceBinding::Main { checkout: repo }
-        }
-        Move::Into(path) => WorkspaceBinding::Worktree { repo, path },
-    };
-    if next == binding {
-        return false;
-    }
-    let bound = PersistedBinding::from_live(&next);
-    if let Err(error) = state.writer.amend(|facts| facts.workspace = Some(bound)) {
-        state.apply(Input::Notice(format!(
-            "that its agent moved could not be saved: {error}"
-        )));
-        return false;
-    }
-    state.workspace = Some(next);
-    state.follow.reset();
-    true
 }
 
 /// The Threads `store` holds that are not `open`, in creation order: one

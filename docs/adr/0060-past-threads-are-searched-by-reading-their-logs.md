@@ -30,11 +30,20 @@ rule, and not a length or a time alone.
 **Off the pump.** The Server answers on a thread of its own and holds no
 lock the pump takes.
 
-**A message's name is its Thread and the byte its first line begins at**
-in the log. The log only grows, so that survives a revival, a rewind and
-the fold's limits. A log written anew can put another line there, so the
-Server checks that a message still begins at that byte, and else answers
-that it is gone.
+**A message's name is its Thread and where its first line begins**, in
+bytes past the log's header line. The log only grows, so that survives a
+revival, a rewind and the fold's limits. It survives an upgrade to a new
+schema too, which writes the header anew and keeps every byte after it:
+going to a message opens its Thread, and that upgrades an older log. A log
+written anew by anything else can put another line there, so the Server
+checks that a message still begins at that byte, and else answers that it
+is gone. It reads the message from the file it checked, never from one an
+upgrade has put in its place since.
+
+**A prompt is said once an agent has it** (schema 21). Its `prompt` line is
+the message. The lines that hold it, hand it over or let it go
+(`prompt_held`, `prompt_handed`, `prompts_let_go`) say nothing, as a
+transcript draws nothing of them, and do not part an answer they stand in.
 
 **A jump is drawn from the log where the live rows do not hold the
 message.** The window asks for what stood round it (`search::Request::Around`:

@@ -28,6 +28,7 @@ pub struct Located {
 /// without necessarily putting it on every PATH. nvm's bins are one per
 /// node version. Only directories that exist are kept.
 fn well_known_dirs() -> Vec<PathBuf> {
+    ferrite_core::disk::pump::waits();
     let home = std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from);
@@ -58,6 +59,7 @@ fn well_known_dirs() -> Vec<PathBuf> {
 /// well-known directories, one entry per real file: two links to one
 /// binary count once, at the first place they were seen.
 pub fn candidates(program: &str, path: Option<&OsStr>) -> Vec<PathBuf> {
+    ferrite_core::disk::pump::waits();
     let mut dirs: Vec<PathBuf> = path
         .map(|path| std::env::split_paths(path).collect())
         .unwrap_or_default();
@@ -118,6 +120,7 @@ pub fn newest(
 
 /// `<path> --version`'s first line, parsed by the provider's own reader.
 fn probe(path: &Path, parse: fn(&str) -> Option<(String, [u64; 3])>) -> Option<(String, [u64; 3])> {
+    ferrite_core::disk::pump::waits();
     let output = Command::new(path)
         .arg("--version")
         .no_console_window()

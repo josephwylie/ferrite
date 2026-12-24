@@ -67,6 +67,7 @@ pub fn detach(command: &mut Command) -> &mut Command {
 /// (Windows) keeps the child in it: it then lives as long as this process
 /// would have.
 pub fn spawn_detached(command: &mut Command) -> io::Result<Child> {
+    crate::disk::pump::waits();
     #[cfg(windows)]
     match command.spawn() {
         Err(error) if refused_by_job(&error) => {
@@ -165,6 +166,11 @@ pub fn agent(program: impl AsRef<OsStr>) -> Command {
 /// the pump's work is a reply the operator waits for, sometimes seconds
 /// of it, not a frame; and XNU gives a process with no UI role the same
 /// priority for both.
+///
+/// On Windows the thread also opts out of power throttling. Left to its own
+/// heuristics, Windows moves a process with no window to the efficiency
+/// cores within seconds of its start, even with the fast ones free, and
+/// these threads then take about half as long again.
 pub fn serve_the_operator() {
     #[cfg(target_os = "macos")]
     // SAFETY: the call takes plain values and affects only this thread.
@@ -175,9 +181,23 @@ pub fn serve_the_operator() {
     // SAFETY: GetCurrentThread's pseudo-handle is always valid here.
     unsafe {
         use windows_sys::Win32::System::Threading::{
-            GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL,
+            GetCurrentThread, SetThreadInformation, SetThreadPriority, ThreadPowerThrottling,
+            THREAD_POWER_THROTTLING_CURRENT_VERSION, THREAD_POWER_THROTTLING_EXECUTION_SPEED,
+            THREAD_POWER_THROTTLING_STATE, THREAD_PRIORITY_ABOVE_NORMAL,
         };
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+        // Controlled and not set: never throttled, rather than Windows' choice.
+        let unthrottled = THREAD_POWER_THROTTLING_STATE {
+            Version: THREAD_POWER_THROTTLING_CURRENT_VERSION,
+            ControlMask: THREAD_POWER_THROTTLING_EXECUTION_SPEED,
+            StateMask: 0,
+        };
+        SetThreadInformation(
+            GetCurrentThread(),
+            ThreadPowerThrottling,
+            std::ptr::from_ref(&unthrottled).cast(),
+            size_of_val(&unthrottled) as u32,
+        );
     }
 }
 
@@ -259,6 +279,7 @@ pub fn spawnable_program(program: &str) -> String {
 /// order, and within one, `.exe` (which needs no help) before `.cmd` and
 /// `.bat`. Compiled everywhere so the walk is testable off Windows.
 fn cmd_shim(program: &str, path: Option<&OsStr>) -> Option<PathBuf> {
+    crate::disk::pump::waits();
     if program.contains(['/', '\\']) || program.contains('.') {
         return None;
     }
@@ -416,5 +437,40 @@ mod tests {
             grandchild_class("(Get-Process -Id $PID).PriorityClass"),
             "BelowNormal"
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_thread_that_serves_the_operator_is_never_throttled() {
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentThread, GetThreadInformation, ThreadPowerThrottling,
+            THREAD_POWER_THROTTLING_CURRENT_VERSION, THREAD_POWER_THROTTLING_EXECUTION_SPEED,
+            THREAD_POWER_THROTTLING_STATE,
+        };
+        let throttling = || {
+            let mut state = THREAD_POWER_THROTTLING_STATE {
+                Version: THREAD_POWER_THROTTLING_CURRENT_VERSION,
+                ControlMask: 0,
+                StateMask: 0,
+            };
+            // SAFETY: the thread's own pseudo-handle, and `state` outlives the call.
+            let read = unsafe {
+                GetThreadInformation(
+                    GetCurrentThread(),
+                    ThreadPowerThrottling,
+                    std::ptr::from_mut(&mut state).cast(),
+                    size_of_val(&state) as u32,
+                )
+            };
+            assert_ne!(read, 0, "{}", io::Error::last_os_error());
+            (state.ControlMask, state.StateMask)
+        };
+        std::thread::spawn(move || {
+            assert_eq!(throttling(), (0, 0), "Windows chooses at first");
+            serve_the_operator();
+            assert_eq!(throttling(), (THREAD_POWER_THROTTLING_EXECUTION_SPEED, 0));
+        })
+        .join()
+        .unwrap();
     }
 }

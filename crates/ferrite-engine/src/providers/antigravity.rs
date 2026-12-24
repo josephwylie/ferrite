@@ -149,6 +149,7 @@ fn parse_models(text: &str) -> Vec<ModelInfo> {
 }
 
 fn list_models(program: &str) -> io::Result<Vec<ModelInfo>> {
+    ferrite_core::disk::pump::waits();
     let output = Command::new(ferrite_core::spawn::spawnable_program(program))
         .arg("models")
         .current_dir(std::env::temp_dir())
@@ -206,6 +207,7 @@ fn parse_usage(text: &str) -> Option<RateLimits> {
 }
 
 fn fetch_limits(program: &str) -> Option<RateLimits> {
+    ferrite_core::disk::pump::waits();
     let output = Command::new(ferrite_core::spawn::spawnable_program(program))
         .args(["usage", "--json"])
         .current_dir(std::env::temp_dir())

@@ -123,19 +123,21 @@ enum Then {
 /// reply: a reply says only whether the ask went, and what it grants.
 enum Waiting {
     /// An action on the pages; `echoed` is the revision stamped for its
-    /// echo (`Browsers::sent`), `recovery` the page it retired, `lands`
-    /// whether the chrome's address acts on the page again once it is
-    /// taken (`BrowserChromeView::landed`): not once a new tab is begun.
+    /// echo (`Browsers::sent`), `closes` the tab it closes, `recovery` the
+    /// page it retired, `lands` whether the chrome's address acts on the
+    /// page again once it is taken (`BrowserChromeView::landed`): not once a
+    /// new tab is begun.
     Action {
         ask: Ask<State>,
         echoed: Option<u64>,
+        closes: Option<TabId>,
         recovery: Option<Rc<RefCell<manual::Manual>>>,
         lands: bool,
     },
     /// A page's state, reported; `generation` the native document it is of.
     Page {
         ask: Ask<State>,
-        tab: TabId,
+        document: Document,
         generation: Option<u64>,
     },
     /// The operator's input, held until the Server authorizes it.
@@ -155,7 +157,7 @@ enum Waiting {
         generation: u64,
     },
     /// The unload done, or not, for the Server to record.
-    Reclaimed { ask: Ask<State>, tab: TabId },
+    Reclaimed { ask: Ask<State>, document: Document },
 }
 
 impl Waiting {
@@ -163,10 +165,10 @@ impl Waiting {
     fn tab(&self) -> Option<TabId> {
         match self {
             Waiting::Action { .. } => None,
-            Waiting::Page { tab, .. } | Waiting::Reclaimed { tab, .. } => Some(*tab),
-            Waiting::Input { document, .. } | Waiting::Reclaim { document, .. } => {
-                Some(document.tab)
-            }
+            Waiting::Page { document, .. }
+            | Waiting::Input { document, .. }
+            | Waiting::Reclaim { document, .. }
+            | Waiting::Reclaimed { document, .. } => Some(document.tab),
         }
     }
 }
@@ -242,14 +244,12 @@ impl Browsers {
         Some((browser.state.clone(), browser.error.clone()))
     }
 
-    /// How many of `thread`'s attach and actions the Server has yet to
-    /// answer.
+    /// How many of `thread`'s asks the Server has yet to answer.
     #[cfg(test)]
     pub(super) fn unanswered_for_test(&self, thread: ThreadKey) -> usize {
-        self.threads.get(&thread).map_or(0, |browser| {
-            let action = |waiting: &&Waiting| matches!(waiting, Waiting::Action { .. });
-            usize::from(browser.attaching.is_some()) + browser.waiting.iter().filter(action).count()
-        })
+        self.threads
+            .get(&thread)
+            .map_or(0, |browser| usize::from(browser.attaching.is_some()) + browser.waiting.len())
     }
 }
 
@@ -432,10 +432,13 @@ impl CockpitView {
     ) {
         // Only an action the Server accepts is echoed back to claim this revision.
         let echoed = matches!(action, Action::Open { .. } | Action::Select { .. }).then_some(seen);
-        let recovery_tab = match &action {
+        let closes = match &action {
             Action::Close { tab } => Some(*tab),
-            Action::Reload { document } => Some(document.tab),
             _ => None,
+        };
+        let recovery_tab = match &action {
+            Action::Reload { document } => Some(document.tab),
+            _ => closes,
         };
         let recovery = recovery_tab.and_then(|tab| {
             self.browsers
@@ -461,6 +464,7 @@ impl CockpitView {
         self.browsers.threads.get_mut(&thread).unwrap().waiting.push(Waiting::Action {
             ask,
             echoed,
+            closes,
             recovery,
             lands,
         });
@@ -547,6 +551,7 @@ impl CockpitView {
             Waiting::Action {
                 mut ask,
                 echoed,
+                closes,
                 recovery,
                 lands,
             } => {
@@ -554,6 +559,7 @@ impl CockpitView {
                     return Some(Waiting::Action {
                         ask,
                         echoed,
+                        closes,
                         recovery,
                         lands,
                     });
@@ -562,16 +568,10 @@ impl CockpitView {
                     manual.borrow().restore_pause();
                 }
                 let browser = self.browsers.threads.get_mut(&thread).unwrap();
+                // A close pressed twice finds its page gone: it is done.
+                let closed = closes.is_some_and(|tab| browser.state.tabs.iter().all(|kept| kept.id != tab));
                 match answer {
-                    Ok(_) => {
-                        browser.error = None;
-                        browser.sync_documents(cx, false);
-                        if lands {
-                            self.browsers.chrome
-                                .update(cx, |chrome, _| chrome.landed(thread));
-                        }
-                    }
-                    Err(error) => {
+                    Err(error) if !closed => {
                         browser.error = Some(error.to_string());
                         // Refused: no echo will claim its stamp.
                         if let (Some(seen), Some(sent)) = (echoed, self.browsers.sent.get_mut(&thread)) {
@@ -580,18 +580,26 @@ impl CockpitView {
                             }
                         }
                     }
+                    _ => {
+                        browser.error = None;
+                        browser.sync_documents(cx, false);
+                        if lands {
+                            self.browsers.chrome
+                                .update(cx, |chrome, _| chrome.landed(thread));
+                        }
+                    }
                 }
                 cx.notify();
             }
             Waiting::Page {
                 mut ask,
-                tab,
+                document,
                 generation,
             } => {
                 let Some(answer) = ask.answer() else {
                     return Some(Waiting::Page {
                         ask,
-                        tab,
+                        document,
                         generation,
                     });
                 };
@@ -600,15 +608,15 @@ impl CockpitView {
                     Ok(_) => {
                         if let (Some(generation), Some(page), Some(shown)) = (
                             generation,
-                            browser.pages.get(&tab),
-                            browser.state.tabs.iter().find(|shown| shown.id == tab),
+                            browser.pages.get(&document.tab),
+                            browser.state.tabs.iter().find(|shown| shown.id == document.tab),
                         ) {
                             page.acknowledged.set(Some((shown.document(), generation)));
                         }
                         browser.sync_documents(cx, true);
                     }
                     Err(error) => {
-                        browser.error = Some(error.to_string());
+                        browser.refused(document, error);
                         cx.notify();
                     }
                 }
@@ -671,8 +679,7 @@ impl CockpitView {
                     },
                     Err(error) => {
                         let settled = page.and_then(|page| page.manual.borrow_mut().discard(sequence, manual::Finish::Refused));
-                        self.browsers.threads.get_mut(&thread).unwrap().error =
-                            Some(error.to_string());
+                        self.browsers.threads.get_mut(&thread).unwrap().refused(document, error);
                         cx.notify();
                         settled
                     }
@@ -701,7 +708,7 @@ impl CockpitView {
                     Ok(Some(lease)) => lease,
                     Ok(None) => return None,
                     Err(error) => {
-                        browser.error = Some(error.to_string());
+                        browser.refused(document, error);
                         cx.notify();
                         return None;
                     }
@@ -732,14 +739,11 @@ impl CockpitView {
                     .get_mut(&thread)
                     .unwrap()
                     .waiting
-                    .push(Waiting::Reclaimed {
-                        ask,
-                        tab: document.tab,
-                    });
+                    .push(Waiting::Reclaimed { ask, document });
             }
-            Waiting::Reclaimed { mut ask, tab } => {
+            Waiting::Reclaimed { mut ask, document } => {
                 let Some(answer) = ask.answer() else {
-                    return Some(Waiting::Reclaimed { ask, tab });
+                    return Some(Waiting::Reclaimed { ask, document });
                 };
                 let browser = self.browsers.threads.get_mut(&thread).unwrap();
                 match answer {
@@ -753,7 +757,7 @@ impl CockpitView {
                         });
                         browser.sync_documents(cx, false);
                     }
-                    Err(error) => browser.error = Some(error.to_string()),
+                    Err(error) => browser.refused(document, error),
                 }
                 cx.notify();
             }
@@ -1093,11 +1097,11 @@ impl CockpitView {
                         .pages
                         .get(&page.document.tab)
                         .is_some_and(|page| page.web.read(cx).browser_visible());
-                    let tab = page.document.tab;
+                    let document = page.document;
                     let ask = self.cockpit.update(cx, |cockpit, _| cockpit.browser_page(thread, owner, page));
                     self.browsers.threads.get_mut(&thread).unwrap().waiting.push(Waiting::Page {
                         ask,
-                        tab,
+                        document,
                         generation,
                     });
                 }
@@ -1417,11 +1421,11 @@ impl CockpitView {
             }
         }
         for (thread, owner, page) in visibility {
-            let tab = page.document.tab;
+            let document = page.document;
             let ask = self.cockpit.update(cx, |cockpit, _| cockpit.browser_page(thread, owner, page));
             self.browsers.threads.get_mut(&thread).unwrap().waiting.push(Waiting::Page {
                 ask,
-                tab,
+                document,
                 generation: None,
             });
         }
@@ -1643,6 +1647,15 @@ impl Browser {
         self.waiting
             .iter()
             .any(|waiting| waiting.tab() == Some(tab) && of(waiting))
+    }
+
+    /// The Server refused what the window asked about `document`: the
+    /// Browser's notice, unless the page closed or moved to another document
+    /// while the ask was on its way.
+    fn refused(&mut self, document: Document, error: impl std::fmt::Display) {
+        if self.state.tabs.iter().any(|tab| tab.document() == document) {
+            self.error = Some(error.to_string());
+        }
     }
 
     /// A new tab is being entered: what the window asked before still goes,

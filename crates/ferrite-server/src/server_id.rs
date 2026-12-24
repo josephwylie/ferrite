@@ -23,6 +23,7 @@ pub fn open(store: &Path) -> io::Result<ServerId> {
 }
 
 fn read(path: &Path) -> io::Result<ServerId> {
+    ferrite_core::disk::pump::waits();
     let id = std::fs::read_to_string(path)?;
     check_identity(&id).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
     Ok(ServerId::new(id))
@@ -31,6 +32,7 @@ fn read(path: &Path) -> io::Result<ServerId> {
 /// The identity remote access kept before every Server had an id: windows
 /// paired with this Store dial it by that one, so it is kept.
 fn remote_identity(store: &Path) -> Option<String> {
+    ferrite_core::disk::pump::waits();
     let bytes = std::fs::read(store.join("remote-access.json")).ok()?;
     let saved: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
     let id = saved.get("server_id")?.as_str()?;

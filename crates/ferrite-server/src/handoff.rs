@@ -27,6 +27,7 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::io;
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -43,7 +44,7 @@ use ferrite_engine::factory::Effect;
 use ferrite_engine::providers::handoff::{ProcessHandoff, SessionHandoff, Transferred};
 use ferrite_engine::store::Store;
 
-use self::predecessor::Predecessor;
+pub(super) use self::predecessor::Predecessor;
 use super::subagents::SubagentRuntime;
 use super::wake::Wakes;
 use super::{launch_threads, revive_launch, Server};
@@ -51,7 +52,10 @@ use super::{launch_threads, revive_launch, Server};
 /// The hand-off this build writes: raised when a build that reads the last
 /// one could not read this one, or would read it wrong. A field that can be
 /// told from the rest is derived when an earlier build does not say it.
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
+/// Those it takes on. 1 is that of a build before a prompt stood at one
+/// stage (`engine::queue::earlier`).
+const READS: RangeInclusive<u32> = 1..=VERSION;
 /// How long a restart that is due waits for every Thread to be frozen.
 pub(super) const QUIESCE: Duration = Duration::from_secs(10);
 /// How long the Server going waits for its successor to take the hand-off.
@@ -182,7 +186,7 @@ pub(super) trait Successor {
 /// Not the running image's own path: on Linux, once an update replaced the
 /// file, that reads `… (deleted)`.
 pub(super) fn successor(executable: &Path) -> io::Result<PathBuf> {
-    if executable.exists() {
+    if ferrite_core::disk::exists(executable) {
         Ok(executable.to_path_buf())
     } else {
         Err(io::Error::new(
@@ -227,8 +231,9 @@ impl Server {
             || self.subagents.answering_tool_calls()
             || self.subagents.hosted_unfreezable();
         // What a window asked for and the disk has not taken: its answer
-        // goes out before the restart.
-        let saving = !self.unsaved.is_empty() || self.engine.store().saving();
+        // goes out before the restart. So is a prompt's way to its agent
+        // saved, which the successor takes to be.
+        let saving = !self.unsaved.is_empty() || self.engine.store().saving() || self.engine.saves_a_change();
         if (waiting || saving) && Instant::now() < until {
             return None;
         }
@@ -319,6 +324,7 @@ impl Server {
         handoff: &EngineHandoff,
         left: &[(ThreadId, Unfreezable)],
     ) -> io::Result<Box<dyn Successor>> {
+        pump::waits();
         // One a failed restart of this Server could not delete would be
         // read by the successor before this one is written.
         if let Err(error) = fs::remove_file(file) {
@@ -381,6 +387,7 @@ impl Server {
     /// `exec` returned: every handed-over Thread thaws here, its processes
     /// having run on, and this Server carries on.
     fn fall_back(&mut self, file: &Path, mut handoff: EngineHandoff, error: &io::Error) {
+        pump::waits();
         ferrite_core::log!("server: could not restart, carrying on: {error}");
         if let Err(error) = fs::remove_file(file) {
             if error.kind() != io::ErrorKind::NotFound {
@@ -533,6 +540,7 @@ impl Drop for Taken {
 /// Unix this process was that Server, with nothing left to go back to, so
 /// every process handed over is ended and its Threads are reopened.
 pub(super) fn take(file: &Path, after: Option<u32>) -> io::Result<Taken> {
+    pump::waits();
     let Some(text) = written(file, after) else {
         return Ok(Taken::default());
     };
@@ -554,6 +562,7 @@ pub(super) fn take(file: &Path, after: Option<u32>) -> io::Result<Taken> {
 /// The hand-off's text, once written: waited for, bounded, while the
 /// Server that writes it runs.
 fn written(file: &Path, after: Option<u32>) -> Option<Vec<u8>> {
+    pump::waits();
     let predecessor = after.and_then(Predecessor::by_pid);
     let until = Instant::now() + WRITE_WAIT;
     loop {
@@ -575,8 +584,8 @@ fn written(file: &Path, after: Option<u32>) -> Option<Vec<u8>> {
 /// keeps for its own reader: nothing is found unreadable once it is taken.
 fn read(text: &[u8]) -> io::Result<Handoff> {
     let Envelope { version, log_schema, .. } = serde_json::from_slice(text)?;
-    if version != VERSION {
-        return Err(io::Error::other(format!("it is version {version}, and this build reads {VERSION}")));
+    if !READS.contains(&version) {
+        return Err(io::Error::other(format!("it is version {version}, and this build reads {READS:?}")));
     }
     if log_schema > SCHEMA_VERSION {
         return Err(io::Error::other(format!("its logs are of schema {log_schema}, and this build reads {SCHEMA_VERSION}")));
@@ -680,6 +689,7 @@ pub(super) fn start(
 /// Delete every hand-off left in the Store's directory `store`: called
 /// once this Server holds the Store's claim, so none is any Server's now.
 pub(super) fn clear(store: &Path) {
+    pump::waits();
     let Ok(entries) = fs::read_dir(store) else {
         return;
     };
@@ -709,6 +719,7 @@ fn mark_restart(store: &Path, process: &Process) {
 /// No restart's gap stands at the API socket of the Store in `store`: a
 /// Server listens there, or the one that marked it carries on.
 pub(super) fn restart_over(store: &Path) {
+    pump::waits();
     let mark = ferrite_core::server::restart::mark(&ferrite_core::link::api_address(store));
     if let Err(error) = fs::remove_file(mark) {
         if error.kind() != io::ErrorKind::NotFound {
@@ -837,6 +848,7 @@ impl Successor for Spawned {
     }
 
     fn taken(&mut self, file: &Path) -> io::Result<()> {
+        pump::waits();
         let until = Instant::now() + TAKE_WAIT;
         while file.try_exists()? {
             if let Some(status) = self.child.try_wait()? {
@@ -891,11 +903,11 @@ mod predecessor {
 
     use super::Transferred;
 
-    pub(super) struct Predecessor(OwnedHandle);
+    pub(crate) struct Predecessor(OwnedHandle);
 
     impl Predecessor {
         /// By its pid, only to wait on. `None` once it is gone.
-        pub(super) fn by_pid(pid: u32) -> Option<Self> {
+        pub(crate) fn by_pid(pid: u32) -> Option<Self> {
             // SAFETY: a plain call; the handle it answers is owned here.
             let process = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
             // SAFETY: a handle just opened, owned by nothing else.
@@ -915,7 +927,7 @@ mod predecessor {
         }
 
         /// Whether it has exited, waiting up to `within` for it to.
-        pub(super) fn exited(&self, within: Duration) -> bool {
+        pub(crate) fn exited(&self, within: Duration) -> bool {
             let ms = u32::try_from(within.as_millis()).unwrap_or(u32::MAX - 1);
             // SAFETY: a handle this process owns.
             unsafe { WaitForSingleObject(self.0.as_raw_handle(), ms) != WAIT_TIMEOUT }
@@ -937,15 +949,15 @@ mod predecessor {
 
     use super::POLL;
 
-    pub(super) struct Predecessor(u32);
+    pub(crate) struct Predecessor(u32);
 
     impl Predecessor {
-        pub(super) fn by_pid(pid: u32) -> Option<Self> {
+        pub(crate) fn by_pid(pid: u32) -> Option<Self> {
             Some(Self(pid))
         }
 
         /// Whether it has exited, waiting up to `within` for it to.
-        pub(super) fn exited(&self, within: Duration) -> bool {
+        pub(crate) fn exited(&self, within: Duration) -> bool {
             let until = Instant::now() + within;
             // SAFETY: signal 0 only asks whether the process exists.
             while unsafe { libc::kill(self.0 as libc::pid_t, 0) } == 0 {

@@ -970,6 +970,35 @@ fn a_boundary_never_waits_for_its_sync() {
     *worker::lock(&store.faults().sync_delay) = std::time::Duration::ZERO;
 }
 
+/// A disk that took half a record and refused the rest is written to again
+/// from there: a mark put after the half would make one unreadable line of
+/// both, where every reader stops.
+#[test]
+fn a_mark_never_follows_half_a_record() {
+    use std::sync::atomic::Ordering;
+    let store = Store::open(scratch("mark-torn")).unwrap().scaled(1);
+    let (id, mut writer) = store.create(Provider::Claude, None, main()).unwrap();
+    let whole = "whole ".repeat(4000);
+    // The mark a long record earns waits for a sync, and the half gets there
+    // first.
+    store.faults().fail_sync.store(true, Ordering::SeqCst);
+    writer.record_prompt(&whole);
+    writer.write_now().unwrap();
+    store.faults().tear_flush.store(true, Ordering::SeqCst);
+    writer.record_prompt("torn");
+    assert!(writer.write_now().is_err());
+    store.faults().fail_sync.store(false, Ordering::SeqCst);
+    while writer.disk(|disk| disk.next_sync()).is_some() {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        writer.log.sync();
+    }
+
+    store.faults().tear_flush.store(false, Ordering::SeqCst);
+    writer.write_fully().unwrap();
+    let read = store.load(id).unwrap().prompt_texts();
+    assert_eq!(read.last().map(String::as_str), Some("torn"), "{} prompts were read", read.len());
+}
+
 /// A mark vouches for every line before it, so the worker writes one only
 /// once a sync has covered all of them.
 #[test]

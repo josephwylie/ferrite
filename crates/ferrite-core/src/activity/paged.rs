@@ -508,6 +508,7 @@ impl Activity {
         if goes_on {
             state.status = standing.status;
             state.last_status = standing.last_status;
+            state.last_item.clone_from(&standing.last_item);
             state.transcript.set_unseen();
             state.transcript.go_on_from(standing.transcript.clone());
             state.start = Some(Start {
@@ -520,7 +521,10 @@ impl Activity {
         }
         let transcript = &mut alone.state_mut(&page.known_as).expect(known).transcript;
         let shown = transcript.blocks().len();
-        transcript.forget_phase();
+        // Nothing is owed to the newest page: the phase it ends in still runs.
+        if !owed.is_empty() {
+            transcript.forget_phase();
+        }
         for line in owed {
             alone.line(line);
         }

@@ -6,7 +6,6 @@
 
 use std::sync::mpsc::{Receiver, TryRecvError};
 
-use super::start::queue_path;
 use super::*;
 use crate::store::{LogAt, Reopening, ResumePoint};
 
@@ -65,6 +64,7 @@ impl Reopen {
     /// Read what the Thread goes on from off its log, with nothing running,
     /// amend what reopening changes, and mark it open.
     pub fn read(self) -> Result<Reopened, LoadError> {
+        ferrite_core::disk::pump::waits();
         let Self {
             thread,
             mut writer,
@@ -142,16 +142,23 @@ impl Reopen {
         for input in goes_on(&announced) {
             activity.hear(input, &mut writer);
         }
+        let native_queue = queue::Queue::read(
+            std::mem::take(&mut going_on.held),
+            std::mem::take(&mut going_on.sent),
+        );
         let mut start = Start {
             generation: next_generation(),
             activity,
             desk: Desk::new(pages),
             writer,
-            native_queue: queue::Queue::open(queue_path(&store, thread)),
+            native_queue,
             announced,
         };
-        if let Some(notice) = start.native_queue.take_unreadable() {
-            start.say(notice);
+        if let Some(kept) = store.unread_queue(thread) {
+            start.say(format!(
+                "the prompts queued before Ferrite was updated could not be read; they are kept in {}",
+                kept.display()
+            ));
         }
         if let Some(error) = unreadable_args {
             start.say(format!(
@@ -165,13 +172,6 @@ impl Reopen {
                  it is kept in {}",
                 kept.display()
             ));
-        }
-        let resume = going_on.resume.as_deref();
-        let unheard = start.native_queue.disconnect(provider == Provider::Codex, |ids| {
-            crate::providers::prompts_read(provider, resume, ids)
-        });
-        for text in unheard {
-            start.take(ActivityInput::Replay(Input::Prompt(text)));
         }
         start.take(ActivityInput::connect(start.generation));
         // Whoever watches it from here on is given its history, and nobody
@@ -200,13 +200,14 @@ pub(super) fn goes_on(announced: &announced::Announced) -> impl Iterator<Item = 
     inputs.map(move |input| ActivityInput::Main { input, at })
 }
 
-fn read_apart(read: impl FnOnce() -> Result<Reopened, LoadError> + Send + 'static) -> Reading {
-    let (told, reopened) = ferrite_core::doorbell::channel();
+/// What `read` gives, on a thread of its own: it may wait for the disk.
+pub(super) fn read_apart<T: Send + 'static>(read: impl FnOnce() -> T + Send + 'static) -> Receiver<T> {
+    let (told, over) = ferrite_core::doorbell::channel();
     std::thread::spawn(move || {
         ferrite_core::spawn::serve_the_operator();
         let _ = told.send(read());
     });
-    reopened
+    over
 }
 
 fn stopped() -> LoadError {
@@ -371,15 +372,18 @@ impl Engine {
         // It is not let go again for a while.
         state.read_back_at = Some(ferrite_core::clock::instant());
 
-        let owes_delivery = state.native_queue.holds_unsent();
+        let asks = state.native_queue.next_session_says(&state.goes_on_as());
         // One that watched its earlier life has not all of this one.
         self.published.entry(thread).or_default().seq += 1;
         self.threads.insert(thread, state);
         self.note_open(thread);
-        // Queued prompts the provider keeps are sent only by a running agent.
-        if owes_delivery {
-            self.start_or_say(thread, "the queued prompts could not be sent");
+        // Only a running agent says which it still has, and sends those.
+        let starts = asks && self.start_or_say(thread, "the queued prompts could not be sent");
+        let state = self.threads.get_mut(&thread).expect("inserted");
+        if asks && !starts {
+            state.settle_unasked();
         }
+        state.ask_what_was_read();
         Ok(first_args)
     }
 }

@@ -842,6 +842,113 @@ impl Op {
             | Op::Unknown => None,
         }
     }
+
+    /// Whether this act is done all the same once the window that asked it
+    /// has closed: it changes a Thread, a Project or the machine. The rest
+    /// says something of the window itself, hands it something, or only
+    /// answers it. Every act is listed, so a new one is placed here on
+    /// purpose.
+    pub fn outlives_its_window(&self) -> bool {
+        match self {
+            Op::Open { .. }
+            | Op::Bootstrap { .. }
+            | Op::CancelBootstrap { .. }
+            | Op::Send { .. }
+            | Op::Queue { .. }
+            | Op::CancelQueued { .. }
+            | Op::SendQueuedNow { .. }
+            | Op::Rewind { .. }
+            | Op::Fork { .. }
+            | Op::Interrupt { .. }
+            | Op::StopSubagent { .. }
+            | Op::Answer { .. }
+            | Op::Control { .. }
+            | Op::SetModel { .. }
+            | Op::SetEffort { .. }
+            | Op::PinAccount { .. }
+            | Op::SetProvider { .. }
+            | Op::StartFresh { .. }
+            | Op::Snooze { .. }
+            | Op::Rename { .. }
+            | Op::Park { .. }
+            | Op::Revive { .. }
+            | Op::ReviveGroup { .. }
+            | Op::Delete { .. }
+            | Op::Import { .. }
+            | Op::Group { .. }
+            | Op::Layout { .. }
+            | Op::Project { .. }
+            | Op::Task { .. }
+            | Op::Workflow { .. }
+            | Op::Coordinator { .. }
+            | Op::Notice { .. }
+            | Op::SettingsChanged
+            | Op::ServerDefaults { .. }
+            | Op::Cli { .. }
+            | Op::CliReplaced { .. }
+            | Op::WorktreesListed { .. }
+            | Op::Say { .. }
+            | Op::FileOperation { .. }
+            | Op::Changes { .. }
+            | Op::WritePullRequest { .. }
+            | Op::PickBase { .. }
+            | Op::WatchPr { .. }
+            | Op::CancelDelegate { .. }
+            | Op::Restart { .. }
+            | Op::Stop { .. } => true,
+            // One that takes text back for its Composer would lose it.
+            Op::Unqueue { .. } | Op::TakeRecovered { .. } | Op::Recall { .. } => false,
+            // The rest of a sign-in or a new account is the window's to do.
+            Op::SignIn { .. } => false,
+            Op::Accounts { step } => matches!(
+                step,
+                AccountsStep::Put { .. } | AccountsStep::Remove { .. } | AccountsStep::Activate { .. }
+            ),
+            Op::Focused { .. }
+            | Op::Composing { .. }
+            | Op::ShowSubject { .. }
+            | Op::ReadRows { .. }
+            | Op::Attachment { .. }
+            | Op::Tree { .. }
+            | Op::BrowserDispatch { .. }
+            | Op::BrowserCapture { .. }
+            | Op::BrowserCaptureImage { .. }
+            | Op::BrowserProtect { .. }
+            | Op::BrowserRelease { .. }
+            | Op::BrowserReclaim { .. }
+            | Op::BrowserReclaimed { .. }
+            | Op::BrowserPage { .. }
+            | Op::BrowserSettled { .. }
+            | Op::BrowserInput { .. }
+            | Op::BrowserAttach { .. }
+            | Op::Browser { .. }
+            | Op::GitHub { .. }
+            | Op::ListDir { .. }
+            | Op::Search { .. }
+            | Op::SearchFiles { .. }
+            | Op::ReadTranscript { .. }
+            | Op::ListRepo { .. }
+            | Op::MachineLoad
+            | Op::Repositories
+            | Op::ListCommands { .. }
+            | Op::ListSessions { .. }
+            | Op::UsageHistory
+            | Op::ReviewDiff { .. }
+            | Op::ReviewRead { .. }
+            | Op::ReviewPullRequestDiff { .. }
+            | Op::ListCommits { .. }
+            | Op::SearchRepo { .. }
+            | Op::ReadFile { .. }
+            | Op::ReviewPullRequest { .. }
+            | Op::ReadCheckLog { .. }
+            | Op::ListPullRequests { .. }
+            | Op::ListFiles { .. }
+            | Op::ListBases { .. }
+            | Op::PullRequest { .. }
+            | Op::LocalServers { .. }
+            | Op::Unknown => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

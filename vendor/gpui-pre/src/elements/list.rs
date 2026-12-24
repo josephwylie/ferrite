@@ -10,7 +10,7 @@
 use crate::{
     AnyElement, App, AvailableSpace, Bounds, ContentMask, DispatchPhase, Edges, Element, EntityId,
     FocusHandle, GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, IntoElement,
-    Overflow, Pixels, Point, ScrollDelta, ScrollWheelEvent, Size, Style, StyleRefinement, Styled,
+    Overflow, Pixels, Point, ScrollWheelEvent, Size, Style, StyleRefinement, Styled,
     Window, point, px, size,
 };
 use collections::VecDeque;
@@ -576,6 +576,16 @@ impl ListState {
             state.follow_state.stop_following();
         }
 
+        if current_offset.offset_in_item + distance < px(0.) {
+            let scroll_top = state.normalize_scroll_top(ListOffset {
+                offset_in_item: current_offset.offset_in_item + distance,
+                ..current_offset
+            });
+            state.rebase_pending_scroll(scroll_top);
+            state.logical_scroll_top = Some(scroll_top);
+            return;
+        }
+
         let mut cursor = state.items.cursor::<ListItemSummary>(());
         cursor.seek(&Count(current_offset.item_ix), Bias::Right);
 
@@ -667,6 +677,21 @@ impl ListState {
             state.follow_state.stop_following();
         }
 
+        state.rebase_pending_scroll(scroll_top);
+        state.logical_scroll_top = Some(scroll_top);
+    }
+
+    /// Put the top of item `ix` `below` the viewport's top (above it when negative) at the
+    /// next layout, which measures the items that stand between.
+    ///
+    /// Unlike [`Self::scroll_to`] it takes no part in the tail follow: use it to hold an item
+    /// in place when the items above it change.
+    pub fn hold_item(&self, ix: usize, below: Pixels) {
+        let state = &mut *self.0.borrow_mut();
+        let scroll_top = state.normalize_scroll_top(ListOffset {
+            item_ix: ix,
+            offset_in_item: -below,
+        });
         state.rebase_pending_scroll(scroll_top);
         state.logical_scroll_top = Some(scroll_top);
     }
@@ -856,9 +881,12 @@ impl ListState {
 }
 
 impl StateInner {
+    /// `scroll_top` as an offset into the item it falls in. One above an item no layout has
+    /// measured stays above it (its offset negative): `measure_up_to` takes it the rest of the
+    /// way, where a height taken for zero would land it on another item.
     fn normalize_scroll_top(&self, mut scroll_top: ListOffset) -> ListOffset {
         let item_count = self.items.summary().count;
-        if scroll_top.item_ix >= item_count {
+        if scroll_top.item_ix >= item_count && scroll_top.offset_in_item >= px(0.) {
             return ListOffset {
                 item_ix: item_count,
                 offset_in_item: px(0.),
@@ -870,8 +898,11 @@ impl StateInner {
             cursor.seek(&Count(scroll_top.item_ix), Bias::Right);
             while scroll_top.offset_in_item < px(0.) {
                 cursor.prev();
-                let Some(size) = cursor.item().and_then(ListItem::size) else {
+                let Some(item) = cursor.item() else {
                     scroll_top.offset_in_item = px(0.);
+                    break;
+                };
+                let Some(size) = item.size() else {
                     break;
                 };
                 scroll_top.item_ix = cursor.start().0;
@@ -879,6 +910,37 @@ impl StateInner {
             }
         }
 
+        scroll_top
+    }
+
+    /// Settle a scroll top above items no layout had measured: measure them, up to the one it
+    /// falls in.
+    fn measure_up_to(
+        &self,
+        mut scroll_top: ListOffset,
+        available_item_space: Size<AvailableSpace>,
+        render_item: &mut RenderItemFn,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> ListOffset {
+        let mut cursor = self.items.cursor::<Count>(());
+        cursor.seek(&Count(scroll_top.item_ix), Bias::Right);
+        while scroll_top.offset_in_item < px(0.) {
+            cursor.prev();
+            let Some(item) = cursor.item() else {
+                scroll_top.offset_in_item = px(0.);
+                break;
+            };
+            scroll_top.item_ix = cursor.start().0;
+            let size = item.size().unwrap_or_else(|| {
+                render_item(scroll_top.item_ix, window, cx).layout_as_root(
+                    available_item_space,
+                    window,
+                    cx,
+                )
+            });
+            scroll_top.offset_in_item += size.height;
+        }
         scroll_top
     }
 
@@ -937,7 +999,6 @@ impl StateInner {
 
     fn scroll(
         &mut self,
-        scroll_top: &ListOffset,
         height: Pixels,
         delta: Point<Pixels>,
         current_view: EntityId,
@@ -953,13 +1014,23 @@ impl StateInner {
         let padding = self.last_padding.unwrap_or_default();
         let scroll_max =
             (self.items.summary().height + padding.top + padding.bottom - height).max(px(0.));
-        let new_scroll_top = (self.scroll_top(scroll_top) - delta.y)
+        let from = self.logical_scroll_top();
+        let new_scroll_top = (self.scroll_top(&from).min(scroll_max) - delta.y)
             .max(px(0.))
             .min(scroll_max);
+        let offset_in_item = from.offset_in_item - delta.y;
 
         if self.alignment == ListAlignment::Bottom && new_scroll_top == scroll_max {
             self.pending_scroll = None;
             self.logical_scroll_top = None;
+        } else if offset_in_item < px(0.) && from.item_ix < self.items.summary().count {
+            // Up past the item's top, by its own distance: those above it may not be measured.
+            let scroll_top = self.normalize_scroll_top(ListOffset {
+                offset_in_item,
+                ..from
+            });
+            self.rebase_pending_scroll(scroll_top);
+            self.logical_scroll_top = Some(scroll_top);
         } else {
             let (start, ..) =
                 self.items
@@ -980,7 +1051,7 @@ impl StateInner {
         }
 
         if let Some(handler) = self.scroll_handler.as_mut() {
-            let visible_range = Self::visible_range(&self.items, height, scroll_top);
+            let visible_range = Self::visible_range(&self.items, height, &from);
             handler(
                 &ListScrollEvent {
                     visible_range,
@@ -1096,6 +1167,13 @@ impl StateInner {
             }),
             AvailableSpace::MinContent,
         );
+
+        if scroll_top.offset_in_item < px(0.) {
+            scroll_top =
+                self.measure_up_to(scroll_top, available_item_space, render_item, window, cx);
+            self.logical_scroll_top = Some(scroll_top);
+            self.pending_scroll = None;
+        }
 
         let mut cursor = old_items.cursor::<Count>(());
 
@@ -1641,15 +1719,13 @@ impl Element for List {
         // div-based scroll containers.
         let list_state = self.state.clone();
         let height = bounds.size.height;
-        let scroll_top = prepaint.layout.scroll_top;
         let hitbox_id = prepaint.hitbox.id;
-        let mut accumulated_scroll_delta = ScrollDelta::default();
         window.on_mouse_event(move |event: &ScrollWheelEvent, phase, window, cx| {
             if phase == DispatchPhase::Bubble && hitbox_id.should_handle_scroll(window) {
-                accumulated_scroll_delta = accumulated_scroll_delta.coalesce(event.delta);
-                let pixel_delta = accumulated_scroll_delta.pixel_delta(px(20.));
+                // From where the list stands now: items may have come above it since it was
+                // painted, and each event before this one has moved it.
+                let pixel_delta = event.delta.pixel_delta(px(20.));
                 list_state.0.borrow_mut().scroll(
-                    &scroll_top,
                     height,
                     pixel_delta,
                     current_view,
@@ -1987,11 +2063,18 @@ mod test {
             item_ix: 4,
             offset_in_item: px(-16.),
         });
+        // Item 3's height is not known until the next layout, which settles the offset.
         let offset = state.logical_scroll_top();
         assert_eq!(offset.item_ix, 4);
-        assert_eq!(offset.offset_in_item, px(0.));
+        assert_eq!(offset.offset_in_item, px(-16.));
         state.scroll_by(px(6.));
-        assert_eq!(state.logical_scroll_top().offset_in_item, px(6.));
+        assert_eq!(state.logical_scroll_top().offset_in_item, px(-10.));
+        cx.draw(point(px(0.), px(0.)), size(px(100.), px(60.)), |_, _| {
+            view.clone().into_any_element()
+        });
+        let offset = state.logical_scroll_top();
+        assert_eq!(offset.item_ix, 3);
+        assert_eq!(offset.offset_in_item, px(10.));
     }
 
     #[gpui::test]
@@ -3093,5 +3176,117 @@ mod test {
              the bottom of its track, even when content has grown during the drag \
              (so frozen_bottom < live_bottom)"
         );
+    }
+
+    /// Items of uneven heights, named so a test can follow one as others come above it.
+    struct Named {
+        state: ListState,
+        ids: Rc<std::cell::RefCell<Vec<i64>>>,
+    }
+
+    impl Render for Named {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let ids = self.ids.clone();
+            list(self.state.clone(), move |ix, _, _| {
+                let height = 20. + (ids.borrow()[ix].rem_euclid(7) * 13) as f32;
+                div().h(px(height)).w_full().into_any()
+            })
+            .size_full()
+        }
+    }
+
+    impl Named {
+        /// How far `id`'s top is from the viewport's.
+        fn top_of(&self, id: i64) -> Option<crate::Pixels> {
+            let ix = self.ids.borrow().iter().position(|at| *at == id)?;
+            let bounds = self.state.bounds_for_item(ix)?;
+            Some(bounds.top() - self.state.viewport_bounds().top())
+        }
+    }
+
+    /// 200 items come above at every frame of a fling, before that frame's wheel event or
+    /// after it, and at speeds past what the overdraw measured: what is on screen moves by the
+    /// wheel's distance and no more.
+    #[gpui::test]
+    fn test_a_fling_is_not_moved_by_items_added_above(cx: &mut TestAppContext) {
+        for wheel in [0., 37., 180., 450.] {
+            for added_first in [false, true] {
+                let ids = Rc::new(std::cell::RefCell::new((0..300).collect::<Vec<i64>>()));
+                let state = ListState::new(300, crate::ListAlignment::Top, px(200.));
+                let (rows, shown) = (ids.clone(), state.clone());
+                let (view, cx) = cx.add_window_view(|_, _| Named {
+                    state: shown,
+                    ids: rows,
+                });
+                cx.simulate_resize(size(px(600.), px(500.)));
+                state.scroll_to(gpui::ListOffset {
+                    item_ix: 2,
+                    offset_in_item: px(7.),
+                });
+                view.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                for frame in 0..30 {
+                    let anchor = ids.borrow()[state.logical_scroll_top().item_ix];
+                    let from = view.read_with(cx, |view, _| view.top_of(anchor)).unwrap();
+                    let add = || {
+                        let first = ids.borrow()[0];
+                        ids.borrow_mut().splice(0..0, first - 200..first);
+                        state.splice(0..0, 200);
+                    };
+                    if added_first {
+                        add();
+                    }
+                    if wheel > 0. {
+                        // Two events to a frame, as a wheel gives them.
+                        for _ in 0..2 {
+                            cx.simulate_event(ScrollWheelEvent {
+                                position: point(px(300.), px(250.)),
+                                delta: ScrollDelta::Pixels(point(px(0.), px(wheel / 2.))),
+                                ..Default::default()
+                            });
+                        }
+                    }
+                    if !added_first {
+                        add();
+                    }
+                    view.update(cx, |_, cx| cx.notify());
+                    cx.run_until_parked();
+                    let to = view.read_with(cx, |view, _| view.top_of(anchor)).unwrap();
+                    // The first frame's wheel meets the list's top.
+                    if frame > 0 || added_first {
+                        assert_eq!(to - from, px(wheel), "frame {frame}, wheel {wheel}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// An item is held where it stood when others come between it and the one above it, though
+    /// no layout has measured them.
+    #[gpui::test]
+    fn test_hold_item_measures_what_stands_above_it(cx: &mut TestAppContext) {
+        let ids = Rc::new(std::cell::RefCell::new((0..50).collect::<Vec<i64>>()));
+        let state = ListState::new(50, crate::ListAlignment::Top, px(200.));
+        let (rows, shown) = (ids.clone(), state.clone());
+        let (view, cx) = cx.add_window_view(|_, _| Named {
+            state: shown,
+            ids: rows,
+        });
+        cx.simulate_resize(size(px(600.), px(500.)));
+        cx.run_until_parked();
+        let below = view.read_with(cx, |view, _| view.top_of(3)).unwrap();
+        ids.borrow_mut().splice(1..1, 100..300);
+        state.splice(1..1, 200);
+        state.hold_item(203, below);
+        view.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        assert_eq!(view.read_with(cx, |view, _| view.top_of(3)), Some(below));
+        let top = state.logical_scroll_top();
+        assert!(top.item_ix < 203 && top.offset_in_item >= px(0.), "{top:?}");
+        // With nothing above it to fill the room, the list starts at its top.
+        state.hold_item(0, px(80.));
+        view.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        assert_eq!(view.read_with(cx, |view, _| view.top_of(0)), Some(px(0.)));
     }
 }

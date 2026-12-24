@@ -81,7 +81,7 @@ fn the_composers_sends_go_in_order_and_none_waits(cx: &mut gpui::TestAppContext)
     let on_the_way = |cx: &mut gpui::VisualTestContext| view.read_with(cx, |view, _| view.sends.on_the_way(thread));
     // The Server cannot save what it queues here, so it refuses the second.
     let store = std::env::temp_dir().join(format!("ferrite-view-{}-send-outbox/box", std::process::id()));
-    std::fs::create_dir_all(store.join(thread.thread().to_string()).join("queue.json")).unwrap();
+    let store = Store::open(store).unwrap();
     waits::start();
     for words in ["one", "two"] {
         cx.simulate_input(words);
@@ -92,6 +92,11 @@ fn the_composers_sends_go_in_order_and_none_waits(cx: &mut gpui::TestAppContext)
     assert_eq!((first[0].op.as_str(), first[0].waited), ("send", false), "{first:?}");
     assert_eq!(on_the_way(cx), 2);
 
+    // The window asks for the second only once it hears of the first.
+    ferrite_core::doorbell::until("the first prompt never went", || {
+        !store.load(thread.thread()).unwrap().prompt_texts().is_empty()
+    });
+    store.faults().fail_commit.store(true, std::sync::atomic::Ordering::SeqCst);
     waits::start();
     until(cx, |cx| on_the_way(cx) == 0);
     let second = asked();
@@ -99,6 +104,33 @@ fn the_composers_sends_go_in_order_and_none_waits(cx: &mut gpui::TestAppContext)
     assert_eq!((second[0].op.as_str(), second[0].waited), ("queue", false), "{second:?}");
     let left = view.read_with(cx, |view, cx| view.panes[0].read(cx).composer.read(cx).text().to_string());
     assert_eq!(left, "two", "a draft the Server refused later is back in the Composer");
+}
+
+/// The first of three prompts typed in a row is refused: the two behind it are
+/// not sent past it, a prompt sent again hears so, and both drafts are back in
+/// the order typed.
+#[gpui::test]
+fn no_prompt_goes_past_one_that_was_refused(cx: &mut gpui::TestAppContext) {
+    use std::{cell::RefCell, rc::Rc};
+    let (_engine, view, thread, cx) = super::browser_chrome::browser_window(cx, "send-refused");
+    let store = std::env::temp_dir().join(format!("ferrite-view-{}-send-refused/box", std::process::id()));
+    Store::open(store).unwrap().faults().fail_commit.store(true, std::sync::atomic::Ordering::SeqCst);
+    let heard = Rc::new(RefCell::new(None));
+    waits::start();
+    cx.simulate_input("one");
+    cx.simulate_keystrokes("enter");
+    view.update(cx, |view, cx| {
+        let heard = heard.clone();
+        view.send_again_then(0, thread, "again".into(), move |_, handoff, _| *heard.borrow_mut() = Some(handoff), cx);
+    });
+    cx.simulate_input("two");
+    cx.simulate_keystrokes("enter");
+    until(cx, |cx| view.read_with(cx, |view, _| view.sends.on_the_way(thread)) == 0);
+    let asked: Vec<_> = waits::take().into_iter().filter(|wait| ["send", "queue"].contains(&wait.op.as_str())).collect();
+    assert_eq!(asked.len(), 1, "only the first is asked of the Server: {asked:?}");
+    let left = view.read_with(cx, |view, cx| view.panes[0].read(cx).composer.read(cx).text().to_string());
+    assert_eq!(left, "one\n\ntwo");
+    assert!(matches!(&*heard.borrow(), Some(Err(_))), "{:?}", heard.borrow());
 }
 
 /// A prompt sent again over a Server does not wait: it goes behind the

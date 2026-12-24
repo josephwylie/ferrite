@@ -2,12 +2,15 @@
 //! (process + protocol + quirks). No shared transport middle layer unless
 //! real duplication demands one.
 
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::sync::mpsc::{sync_channel, Receiver};
 
 use ferrite_core::activity::AgentKey;
 use ferrite_core::endpoint::GivenBack;
 use ferrite_core::prompt_files::FileSuggestion;
+use ferrite_core::provider::Provider;
+use ferrite_core::thread_log::Handed;
 use ferrite_core::{ControlKind, DecisionAnswer, PermissionModeChoice, SessionControl, SessionEvent};
 
 pub(crate) mod acp;
@@ -29,6 +32,7 @@ pub(crate) mod listeners;
 pub mod local_servers;
 pub(crate) mod model_cache;
 pub(crate) mod oneshot;
+mod outbox;
 mod plugins;
 pub(crate) mod process;
 pub use process::within;
@@ -635,18 +639,60 @@ pub fn usage_read(provider: ferrite_core::provider::Provider) -> Option<UsageRea
     }
 }
 
-/// Which of the prompts handed over under `ids` conversation `session` shows
-/// its agent read, once its Session is gone. Only Claude keeps a file that
-/// says so and no queue of its own.
-pub(crate) fn prompts_read(
-    provider: ferrite_core::provider::Provider,
-    session: Option<&str>,
-    ids: &[String],
-) -> std::collections::HashSet<String> {
-    match (provider, session) {
-        (ferrite_core::provider::Provider::Claude, Some(session)) => claude::prompts_read(session, ids),
-        _ => Default::default(),
+/// What is known of a prompt handed to a Session that is gone.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Reading {
+    Read,
+    NotRead,
+    /// Its agent may have read it, and this is why nobody can say.
+    Unknown(String),
+}
+
+/// Why nobody says what became of a prompt handed to a conversation of
+/// Codex's that is not the Thread's now.
+pub(crate) const LEFT_ITS_QUEUE: &str = "Codex keeps its queue with a conversation this Thread is no longer on";
+
+/// Whether `prompts_read` waits for the disk to say what `provider`'s agents
+/// read: only Claude keeps a file that does.
+pub(crate) fn files_what_it_read(provider: Provider) -> bool {
+    provider == Provider::Claude
+}
+
+/// What became of each of the prompts `handed` over, once their Sessions
+/// are gone. `now` is the conversation the Thread is on: where one that had
+/// not said its name yet may have gone on.
+pub(crate) fn prompts_read(handed: &[(String, Handed)], now: &Handed) -> HashMap<String, Reading> {
+    let mut sessions: HashMap<&Handed, Vec<String>> = HashMap::new();
+    for (id, to) in handed {
+        sessions.entry(to).or_default().push(id.clone());
     }
+    let mut readings = HashMap::new();
+    for (to, ids) in sessions {
+        let session = to.session.as_ref().or(now.session.as_ref().filter(|_| to.provider == now.provider));
+        let mut read = HashSet::new();
+        let unsure = match (to.provider, session) {
+            (Provider::Claude, Some(session)) => match claude::prompts_read(session, &ids) {
+                Ok(file) => {
+                    read = file.read;
+                    if file.damaged {
+                        Some("part of Claude's own record of the conversation cannot be read".into())
+                    } else {
+                        to.session.is_none().then(|| "Claude had not said which conversation it was on".into())
+                    }
+                }
+                Err(error) => Some(format!("Claude's own record of the conversation cannot be read: {error}")),
+            },
+            (Provider::Claude, None) => Some("Claude had not said which conversation it was on".into()),
+            (Provider::Codex, _) => Some(LEFT_ITS_QUEUE.into()),
+            (provider, _) => Some(format!("{} does not say what it has read", provider.cli_name())),
+        };
+        let unread = unsure.map_or(Reading::NotRead, Reading::Unknown);
+        readings.extend(ids.into_iter().map(|id| {
+            let reading = if read.contains(&id) { Reading::Read } else { unread.clone() };
+            (id, reading)
+        }));
+    }
+    readings
 }
 
 pub use claude::discovery::list as claude_sessions;

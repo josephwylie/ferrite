@@ -96,8 +96,8 @@ fn remote_changes_reads_and_stages_only_the_servers_index() {
 #[test]
 fn a_window_searches_a_machines_past_threads_and_reads_round_a_hit() {
     use ferrite_core::search::{Reply, Request};
-    let harness = start("remote-search");
-    let thread = harness.dir.join("threads").join("7");
+    let dir = scratch("remote-search");
+    let thread = dir.join("threads").join("7");
     std::fs::create_dir_all(&thread).unwrap();
     std::fs::write(
         thread.join("log.jsonl"),
@@ -109,6 +109,7 @@ fn a_window_searches_a_machines_past_threads_and_reads_round_a_hit() {
         ),
     )
     .unwrap();
+    let harness = serve_configured(dir, None, Tuning::default(), Box::new(|_| {}));
     let sent = Arc::default();
     let mut cockpit = machine(&harness, &sent);
     let machine = cockpit.first_machine();

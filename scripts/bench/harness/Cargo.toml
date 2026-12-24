@@ -17,6 +17,7 @@ ferrite-engine = { path = "../../../crates/ferrite-engine", features = ["test-su
 ferrite-client = { path = "../../../crates/ferrite-client", features = ["test-support"] }
 ferrite-server = { path = "../../../crates/ferrite-server", features = ["test-support"] }
 ferrite-cockpit = { path = "../../../crates/ferrite-cockpit", features = ["headless"] }
+ferrite-pane = { path = "../../../crates/ferrite-pane", features = ["test-support"] }
 ferrite-ui = { path = "../../../crates/ferrite-ui" }
 ferrite-frame = { path = "../../../crates/ferrite-frame" }
 gpui = { package = "gpui-kit", version = "=0.6.0", features = ["test-support"] }

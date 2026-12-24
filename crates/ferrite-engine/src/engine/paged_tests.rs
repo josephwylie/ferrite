@@ -31,6 +31,12 @@ fn prompt_id(nth: usize) -> String {
 /// The `nth` turn, whole: a prompt and its answer.
 fn turn(engine: &mut Engine, thread: ThreadId, said: &Said, nth: usize, answer: String) {
     let _ = engine.send_as(thread, format!("prompt {nth}"), Some(&prompt_id(nth)));
+    let went = || {
+        engine.settle_saves();
+        engine.pump();
+        !engine.holds_prompt(thread)
+    };
+    until(went, "the disk never had the prompt");
     said.send(SessionEvent::TextDelta { text: answer }).unwrap();
     let outcome = ferrite_core::TurnOutcome::Completed;
     said.send(SessionEvent::TurnEnded { outcome, cost_usd: None }).unwrap();
@@ -225,7 +231,14 @@ impl Opened {
         &self.engine.threads[&self.thread]
     }
 
+    /// Once nothing keeps it from opening, as where its agent was when it
+    /// parked is still being looked at.
     fn open(&mut self) {
+        let free = || {
+            self.engine.settle_saves();
+            self.engine.waits_for(self.thread).is_none()
+        };
+        until(free, "it never could open");
         let read = self.engine.reopen_later(self.thread).unwrap().read().unwrap();
         self.engine.take_in(read).unwrap();
         self.watch();

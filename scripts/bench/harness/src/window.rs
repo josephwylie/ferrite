@@ -140,18 +140,25 @@ impl Step {
 }
 
 impl Window {
+    /// The production window, on `core`.
     pub fn open(core: Cockpit) -> Self {
+        Self::holding(|window, cx| {
+            let cockpit = cx.new(|cx| {
+                ferrite_cockpit::cockpit::CockpitView::new_with_provider(core, Provider::Claude, cx)
+            });
+            cx.new(|cx| ferrite_cockpit::cockpit_window::CockpitWindow::new(cockpit, window, cx))
+                .into()
+        })
+    }
+
+    /// A window that draws `content` alone.
+    pub fn holding(content: impl FnOnce(&mut gpui::Window, &mut gpui::App) -> gpui::AnyView) -> Self {
         ferrite_ui::frame::install(ferrite_frame::Frame { menus: Vec::new });
         let keys = ferrite_ui::keymap::with_user_keys(ferrite_ui::keymap::PLATFORM, &Default::default()).0;
         let mut cx = ferrite_cockpit::headless::app(keys);
         let window = cx
             .open_window(gpui::size(gpui::px(1440.), gpui::px(900.)), |window, cx| {
-                let cockpit = cx.new(|cx| {
-                    ferrite_cockpit::cockpit::CockpitView::new_with_provider(core, Provider::Claude, cx)
-                });
-                let content = cx.new(|cx| {
-                    ferrite_cockpit::cockpit_window::CockpitWindow::new(cockpit, window, cx)
-                });
+                let content = content(window, cx);
                 cx.new(|cx| {
                     gpui::component::Root::new(content, window, cx)
                         .bordered(false)
@@ -166,6 +173,10 @@ impl Window {
         };
         this.draw();
         this
+    }
+
+    pub fn update<R>(&mut self, update: impl FnOnce(&mut gpui::App) -> R) -> R {
+        self.cx.update(update)
     }
 
     pub fn step(&mut self) -> Step {

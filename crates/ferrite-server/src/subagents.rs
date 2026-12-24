@@ -979,7 +979,7 @@ impl Server {
                     .engine
                     .thread(parent)
                     .and_then(|view| view.workspace())
-                    .and_then(|ws| ferrite_core::repository::repository_key(ws.cwd()));
+                    .and_then(|ws| self.engine.registry().looked().repository_key(ws.cwd()));
                 let peers = Arc::clone(&self.delegation.peers);
                 let session = RemoteSubagentSession::spawn(
                     peers,
@@ -1458,7 +1458,7 @@ impl Server {
         let repository = from
             .and_then(|t| self.engine.thread(t))
             .and_then(|view| view.workspace())
-            .and_then(|ws| ferrite_core::repository::repository_key(ws.cwd()));
+            .and_then(|ws| self.engine.registry().looked().repository_key(ws.cwd()));
         let peers = Arc::clone(&self.delegation.peers);
         let (tx, rx) = doorbell::channel();
         thread::spawn(move || {
