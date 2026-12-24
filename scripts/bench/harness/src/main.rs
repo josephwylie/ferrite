@@ -1,6 +1,7 @@
 mod fixture;
 mod pump_disk;
 mod lines;
+mod pages;
 mod scenarios;
 mod threads;
 mod window;
@@ -91,6 +92,48 @@ const METRICS: &[Metric] = &[
                 name: "long-answer",
                 what: "into one answer that already holds 40 KB of Markdown prose",
                 run: || scenarios::stream(Transcript::LongAnswer, 0),
+            },
+        ],
+    },
+    Metric {
+        name: "pages",
+        what: "window-thread time per stream delta in a transcript, by how many older pages it holds",
+        cases: &[
+            Case {
+                name: "older20",
+                what: "20 older pages of 200 Blocks each",
+                run: || pages::stream(20),
+            },
+            Case {
+                name: "older1",
+                what: "1 older page of 200 Blocks",
+                run: || pages::stream(1),
+            },
+        ],
+    },
+    Metric {
+        name: "agents",
+        what: "window-thread time per progress line of a running Subagent, by how much history is held",
+        cases: &[
+            Case {
+                name: "agents20",
+                what: "20 older pages of 200 Blocks each, every turn of which started a Subagent",
+                run: || pages::agents(20),
+            },
+            Case {
+                name: "agents1",
+                what: "1 such page",
+                run: || pages::agents(1),
+            },
+            Case {
+                name: "turn20",
+                what: "one settled turn over 21 pages, which left the Subagents running",
+                run: || pages::turn(20),
+            },
+            Case {
+                name: "turn1",
+                what: "one settled turn over 2 pages",
+                run: || pages::turn(1),
             },
         ],
     },

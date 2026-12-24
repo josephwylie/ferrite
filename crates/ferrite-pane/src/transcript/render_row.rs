@@ -7,8 +7,8 @@ use ferrite_core::transcript::Body;
 use gpui::{div, prelude::*, px, AnyElement, App, Context, Entity, MouseButton, SharedString, Window};
 
 use super::actions::{actions_listener, answer_first, message_actions, message_time, MESSAGE_GROUP};
-use super::divider::{compaction_divider, date_divider, earlier_boundary, note_line, parent_divider};
-use super::rows::{live_anchor, Held, RowKind, TranscriptRow};
+use super::divider::{compaction_divider, date_divider, earlier_boundary, parent_divider};
+use super::rows::{Held, RowKind, TranscriptRow};
 use super::{message_menu, turns, LineDisclosure, TranscriptEvent, TranscriptView, Unread};
 use crate::pane::{self, DisclosureId, DisclosureState};
 use crate::select::TextRuns;
@@ -84,7 +84,7 @@ impl TranscriptView {
     fn row_cx<'a>(&'a self, selection: &'a TextRuns) -> pane::block::RowCx<'a> {
         pane::block::RowCx {
             selection,
-            preview: &self.input.body.preview,
+            preview: &self.input.preview,
             grid: self.grid(),
             skills: &self.input.presentation.skills,
             names: &pane::LONE_FILE,
@@ -106,9 +106,9 @@ impl TranscriptView {
     }
 
     /// The live row's press, when the running turn has trailing work: it
-    /// opens that work's rows above it (`rows::live_anchor`).
+    /// opens that work's rows above it (`TranscriptRows::live_anchor`).
     fn line_disclosure(&self, view: Entity<Self>) -> Option<LineDisclosure> {
-        let call = live_anchor(&self.input.body.blocks, &self.input.shape())?;
+        let call = self.rows.live_anchor()?.clone();
         Some(LineDisclosure {
             open: self.tool_state(&call) == DisclosureState::Expanded,
             toggle: Rc::new(move |_, cx| {
@@ -161,7 +161,7 @@ impl TranscriptView {
                 )
                 .children(acts),
         );
-        pane::prompt::unread_row(unread, sources, clamp, &self.input.body.preview, foot.into_any_element())
+        pane::prompt::unread_row(unread, sources, clamp, &self.input.preview, foot.into_any_element())
     }
 
     /// A settled turn's fold (`pane::turn_fold`): a press toggles it
@@ -241,10 +241,7 @@ impl TranscriptView {
         if let Some(Body::Compaction(compaction)) = blocks.first().map(|block| &block.body) {
             return compaction_divider(compaction).into_any_element();
         }
-        if row.kind() == RowKind::Note {
-            return note_line(row.source().unwrap_or_default()).into_any_element();
-        }
-        if let Some(source) = row.source() {
+        if let (Some(source), Some(linked)) = (row.source(), row.linked()) {
             let first = answer_first(blocks);
             // Prose on the column's edge, narration (more work follows it
             // in its turn) in the answer's ink. A turn's answer carries its
@@ -265,12 +262,9 @@ impl TranscriptView {
                 menu.target == message_menu::Target::Answer { last }
             });
             let shown = if menu_open { 1. } else { self.actions_shown(&id) };
-            let time = blocks
-                .iter()
-                .find_map(|block| self.answer_times.get(&block.id))
-                .map(|at| {
-                    message_time(SharedString::from(format!("{id}-time")), "answer-time", at)
-                });
+            let time = row.finished().map(|at| {
+                message_time(SharedString::from(format!("{id}-time")), "answer-time", at)
+            });
             // Its finish time, `⋯` (the message menu) and, pinned, its
             // chapter mark, in its foot on the prose's left edge.
             let actions = (!narration && !streaming).then(|| {
@@ -317,7 +311,7 @@ impl TranscriptView {
                     .children(actions)
             });
             let prose = selection
-                .answer(first, self.linked.answer(first, source))
+                .answer(first, linked.clone())
                 .streaming(streaming && !ferrite_ui::motion::reduced_motion(cx))
                 .landing(landing)
                 .pretty();
@@ -472,12 +466,7 @@ impl TranscriptView {
         };
         // Still being thought: the running turn's last block.
         let live = self.input.presentation.working.is_some()
-            && self
-                .input
-                .body
-                .blocks
-                .last()
-                .is_some_and(|last| last.id == block.id);
+            && self.rows.blocks().next_back().is_some_and(|last| last.id == block.id);
         pane::block::render_block(
             block,
             row_cx,
@@ -558,23 +547,8 @@ impl TranscriptView {
         })
     }
 
-    /// The disclosure naming a group row: its first call's (what the live
-    /// row opens, `rows::live_anchor`), or a group of thoughts alone, its
-    /// first thought's.
-    pub(super) fn group_id(row: &TranscriptRow) -> Option<DisclosureId> {
-        let blocks = row.blocks();
-        blocks
-            .iter()
-            .find_map(|block| match &block.body {
-                Body::Tool(tool) => Some(tool.call.clone()),
-                _ => None,
-            })
-            .or_else(|| blocks.first().map(|block| format!("thoughts-{:?}", block.id)))
-            .map(DisclosureId::Group)
-    }
-
     pub(super) fn group_expanded(&self, row: &TranscriptRow) -> bool {
-        Self::group_id(row).is_some_and(|id| self.tool_state(id) == DisclosureState::Expanded)
+        DisclosureId::of_group(row.blocks()).is_some_and(|id| self.tool_state(id) == DisclosureState::Expanded)
     }
 
     /// A group row (`pane::render_tool_group`): its summary is the
@@ -588,7 +562,7 @@ impl TranscriptView {
         window: &mut Window,
         cx: &App,
     ) -> AnyElement {
-        let (Some(id), Some(leader)) = (Self::group_id(row), row.blocks().first()) else {
+        let (Some(id), Some(leader)) = (DisclosureId::of_group(row.blocks()), row.blocks().first()) else {
             return div().into_any_element();
         };
         let expanded = self.group_expanded(row);
@@ -678,8 +652,8 @@ impl TranscriptView {
     fn disclosure_control(&self, call: &DisclosureId, view: Entity<Self>) -> pane::StepControl {
         let expanded = self.tool_state(call) == DisclosureState::Expanded;
         let tip = match (call, expanded) {
-            (DisclosureId::Reasoning(_), false) => "Show reasoning",
-            (DisclosureId::Reasoning(_), true) => "Hide reasoning",
+            (DisclosureId::Reasoning(_) | DisclosureId::Thoughts(_), false) => "Show reasoning",
+            (DisclosureId::Reasoning(_) | DisclosureId::Thoughts(_), true) => "Hide reasoning",
             (DisclosureId::Group(_), false) => "Show tool calls",
             (DisclosureId::Group(_), true) => "Hide tool calls",
             (_, false) => "Show tool details",

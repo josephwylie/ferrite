@@ -1577,11 +1577,14 @@ impl Transcript {
         Self::with_capacity(highlighter, DEFAULT_CAPACITY)
     }
 
-    /// Count the rows still to come from `first` on, where no line names
-    /// them (`BlockId`).
-    pub(crate) fn number_from(&mut self, first: Option<BlockId>) {
-        if let Some(BlockId { line: 0, nth }) = first {
-            self.last_id = BlockId { line: 0, nth: nth - 1 };
+    /// Count the rows still to come as `replaced` counted its own, where no
+    /// line names them (`BlockId`): from its first on, or on from its last
+    /// when it holds none.
+    pub(crate) fn number_from(&mut self, replaced: &Self) {
+        let before = |first: &Block| BlockId { nth: first.id.nth.saturating_sub(1), ..first.id };
+        let last = replaced.blocks.first().map_or(replaced.last_id, before);
+        if last.line == 0 {
+            self.last_id = last;
         }
     }
 

@@ -818,7 +818,7 @@ impl SubjectState {
         let drawn = Transcript::with_capacity(Arc::new(lexer), limits.blocks_per_subject);
         let was = std::mem::replace(&mut self.transcript, drawn);
         // Blocks trimmed off the front leave the rest their names.
-        self.transcript.number_from(was.blocks().first().map(|block| block.id));
+        self.transcript.number_from(&was);
         self.highlights = highlights; // drops answers for the old content revision
         self.authors.clear();
         for at in 0..self.records.len() {

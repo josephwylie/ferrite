@@ -5,6 +5,7 @@
 
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use ferrite_core::activity::{Activity, ActivityInput, Subject};
 use ferrite_core::protocol::{incoming, WireInput, WireRecord};
@@ -18,7 +19,8 @@ use crate::transcript::{Earlier, TranscriptPresentation, TranscriptTail};
 pub struct Passage {
     /// Where the message it was read for is in `blocks`.
     message: Range<usize>,
-    pub blocks: Vec<Block>,
+    /// Its one page: the same as long as it is drawn.
+    pub blocks: Arc<[Block]>,
     namespace: SharedString,
     earlier: bool,
     later: bool,
@@ -54,7 +56,7 @@ impl Passage {
     /// `read` round the message at `at` in `thread`'s log; `None` when a
     /// transcript draws nothing of that message.
     pub fn of(thread: ThreadId, at: u64, read: search::Passage) -> Option<Self> {
-        let blocks: Vec<_> = replayed(&read.records).into_iter().map(Block::apart).collect();
+        let blocks: Arc<[Block]> = replayed(&read.records).into_iter().map(Block::apart).collect();
         let before = |records: Range<usize>| Some(replayed(read.records.get(records)?).len().min(blocks.len()));
         let message = before(0..read.message.start)?..before(0..read.message.end)?;
         if message.is_empty() {
