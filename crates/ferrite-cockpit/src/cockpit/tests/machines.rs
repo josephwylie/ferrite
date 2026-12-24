@@ -22,6 +22,7 @@ mod everywhere;
 mod on_its_machine;
 mod restart;
 mod servers;
+mod stopping;
 
 /// A bridge whose every tunnel ends as ssh does after `failure`.
 fn failing(machine: &Machine, settings_dir: &std::path::Path, failure: Failure) -> Bridge {
@@ -1883,8 +1884,8 @@ fn prompt_stop_and_park_reach_the_threads_machine(cx: &mut TestAppContext) {
     until(cx, |cx| view.read_with(cx, |view, _| view.pane_for(theirs).is_some()));
 
     prompt(&view, theirs, "hello box", cx);
+    until(cx, |_| agents.sent("hello box"));
     until(cx, |cx| running(&view, theirs, cx));
-    assert!(agents.sent("hello box"), "box's agent has it");
     prompt(&view, mine, "hello here", cx);
     assert!(fake.sent.borrow().iter().any(|sent| sent.contains("hello here")));
     assert!(
@@ -2471,8 +2472,10 @@ fn remote_inbox_follows_its_status_and_another_clients_park(cx: &mut TestAppCont
             .cockpit
             .update(cx, |cockpit, _| cockpit.send(theirs, "go".into()));
     });
-    agents.say(0, SessionEvent::TextDelta { text: "working\n\n".into() });
     until(cx, |cx| running(&view, theirs, cx));
+    // It runs from the moment it is sent, while the disk still saves it.
+    until(cx, |_| agents.sent("go"));
+    agents.say(0, SessionEvent::TextDelta { text: "working\n\n".into() });
     assert_eq!(rows(cx), 0, "at work, it needs nothing");
     agents.say(
         0,

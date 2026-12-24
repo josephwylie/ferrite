@@ -59,6 +59,13 @@ fn history_arrows_only_replace_the_composer_and_restore_the_exact_draft(cx: &mut
     let (mut core, fake) = cockpit("prompt-history-view", 1);
     let thread = core.threads()[0];
     let _ = core.send(thread, "one".into());
+    fake.streams.borrow()[0]
+        .send(SessionEvent::TurnEnded {
+            outcome: ferrite_core::TurnOutcome::Completed,
+            cost_usd: None,
+        })
+        .unwrap();
+    core.pump();
     let _ = core.send(thread, "two".into());
     fake.streams.borrow()[0]
         .send(SessionEvent::TurnEnded {
@@ -125,9 +132,16 @@ fn history_arrows_only_replace_the_composer_and_restore_the_exact_draft(cx: &mut
 
 #[gpui::test]
 fn recalling_a_slash_prompt_does_not_open_its_menu_until_a_real_edit(cx: &mut TestAppContext) {
-    let (mut core, _) = cockpit("prompt-history-slash", 1);
+    let (mut core, fake) = cockpit("prompt-history-slash", 1);
     let thread = core.threads()[0];
     let _ = core.send(thread, "older".into());
+    fake.streams.borrow()[0]
+        .send(SessionEvent::TurnEnded {
+            outcome: ferrite_core::TurnOutcome::Completed,
+            cost_usd: None,
+        })
+        .unwrap();
+    core.pump();
     let _ = core.send(thread, "/".into());
     bind_production_keys(cx);
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));

@@ -7,7 +7,7 @@
 //!
 //! ```sh
 //! FERRITE_DISK_DELAY_MS=0,100,5000 cargo nextest run -p ferrite-server \
-//!     --no-capture a_window_waits_for_the_disk
+//!     --no-capture no_window_waits_for_the_disk
 //! ```
 
 use super::*;
@@ -40,37 +40,34 @@ struct Stage {
 
 struct Row {
     action: &'static str,
-    /// How many syncs the pump runs itself for it.
-    syncs: usize,
     act: fn(Stage),
 }
 
-/// The syncs left are `queue.json`'s (`pump::Excuse::Queue`).
 const ROWS: &[Row] = &[
-    Row { action: "words stream", syncs: 0, act: words },
-    Row { action: "an agent asks, right after a turn ended", syncs: 0, act: ask_behind_a_sync },
-    Row { action: "a prompt, the agent idle", syncs: 0, act: idle_prompt },
-    Row { action: "a prompt steers the running turn", syncs: 3, act: steer },
-    Row { action: "a prompt waits for the turn's end", syncs: 3, act: queued },
-    Row { action: "first send, known Project", syncs: 0, act: first_send },
-    Row { action: "first send, new Project", syncs: 0, act: first_send_elsewhere },
-    Row { action: "a parked Thread opens", syncs: 0, act: revive },
-    Row { action: "a Thread parks and opens again", syncs: 0, act: park_and_revive },
-    Row { action: "a Thread parks", syncs: 0, act: park },
-    Row { action: "a rewind", syncs: 0, act: rewind },
-    Row { action: "a Thread is renamed", syncs: 0, act: rename },
-    Row { action: "an agent says its commands", syncs: 0, act: commands },
-    Row { action: "a Project is renamed", syncs: 0, act: rename_project },
-    Row { action: "this machine's defaults change", syncs: 0, act: defaults },
-    Row { action: "the active account changes", syncs: 0, act: account },
-    Row { action: "a Factory Task starts", syncs: 2, act: task },
-    Row { action: "a window attaches and watches", syncs: 0, act: attaches },
-    Row { action: "a past session is imported", syncs: 0, act: import },
-    Row { action: "a keyed start, right after a park", syncs: 0, act: keyed_start },
+    Row { action: "words stream", act: words },
+    Row { action: "an agent asks, right after a turn ended", act: ask_behind_a_sync },
+    Row { action: "a prompt, the agent idle", act: idle_prompt },
+    Row { action: "a prompt steers the running turn", act: steer },
+    Row { action: "a prompt waits for the turn's end", act: queued },
+    Row { action: "first send, known Project", act: first_send },
+    Row { action: "first send, new Project", act: first_send_elsewhere },
+    Row { action: "a parked Thread opens", act: revive },
+    Row { action: "a Thread parks and opens again", act: park_and_revive },
+    Row { action: "a Thread parks", act: park },
+    Row { action: "a rewind", act: rewind },
+    Row { action: "a Thread is renamed", act: rename },
+    Row { action: "an agent says its commands", act: commands },
+    Row { action: "a Project is renamed", act: rename_project },
+    Row { action: "this machine's defaults change", act: defaults },
+    Row { action: "the active account changes", act: account },
+    Row { action: "a Factory Task starts", act: task },
+    Row { action: "a window attaches and watches", act: attaches },
+    Row { action: "a past session is imported", act: import },
+    Row { action: "a keyed start, right after a park", act: keyed_start },
 ];
 
 #[test]
-fn a_window_waits_for_the_disk_only_where_the_table_says() {
+fn no_window_waits_for_the_disk() {
     let delays = std::env::var("FERRITE_DISK_DELAY_MS").unwrap_or_else(|_| "0".into());
     let mut wrong = Vec::new();
     for delay in delays.split(',').map(|ms| Duration::from_millis(ms.trim().parse().unwrap())) {
@@ -88,24 +85,22 @@ fn a_window_waits_for_the_disk_only_where_the_table_says() {
                 waited.answers,
                 waited.held.as_secs_f64() * 1e3,
             );
-            if row.syncs == 0 && waited.worst > ANSWERED {
+            if waited.worst > ANSWERED {
                 wrong.push(format!("{}: another window waited {:?}", row.action, waited.worst));
             }
-            if waited.syncs != row.syncs || waited.behind != 0 || waited.held < delay * row.syncs as u32 {
-                wrong.push(format!("{}: {waited:?}, expected {} syncs, none behind another", row.action, row.syncs));
+            if waited.syncs != 0 || waited.behind != 0 {
+                wrong.push(format!("{}: the pump waited for the drive, {waited:?}", row.action));
             }
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// Each on a drive that takes longer than a window may wait: another window
-/// waits for the syncs the table gives the pump, and for nothing else.
+/// Each on a drive that takes longer than a window may wait.
 fn holds_no_window(action: &str) {
     let row = ROWS.iter().find(|row| row.action == action).expect("a row of the table");
-    let delay = ANSWERED * 3 / 2;
-    let waited = measure("disk-real", delay, row.act);
-    assert!(waited.worst < ANSWERED + delay * row.syncs as u32, "{waited:?}");
+    let waited = measure("disk-real", ANSWERED * 3 / 2, row.act);
+    assert!(waited.worst < ANSWERED, "{waited:?}");
 }
 
 #[test]
@@ -119,7 +114,7 @@ fn a_park_and_a_reopen_hold_no_other_window() {
 }
 
 #[test]
-fn a_factory_task_holds_other_windows_for_its_queue_file_alone() {
+fn a_factory_task_holds_no_other_window() {
     holds_no_window("a Factory Task starts");
 }
 

@@ -437,11 +437,9 @@ pub struct ClaudeCapabilities {
 }
 
 /// `super::prompts_read`, of Claude's own session file.
-pub(super) fn prompts_read(session: &str, ids: &[String]) -> std::collections::HashSet<String> {
-    queue::read_in(&rewind::projects_root(), session, ids).unwrap_or_else(|error| {
-        ferrite_core::log!("claude: what session {session} read is not known: {error}");
-        Default::default()
-    })
+pub(super) fn prompts_read(session: &str, ids: &[String]) -> io::Result<queue::FileRead> {
+    queue::read_in(&rewind::projects_root(), session, ids)
+        .inspect_err(|error| ferrite_core::log!("claude: what session {session} read is not known: {error}"))
 }
 
 /// `get_usage` reads the CLI sign-in's windows with no model call. Where it
@@ -540,7 +538,7 @@ impl Shared {
 /// a field is added.
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
-struct Carried {
+pub(super) struct Carried {
     cwd: Option<PathBuf>,
     capabilities: ClaudeCapabilities,
     next_request_id: u64,
@@ -560,6 +558,11 @@ struct Carried {
     menu: menu::McpMenu,
     shells: shell_output::ShellOutputs,
     mcp: mcp::State,
+}
+
+/// What `freeze` wrote down of a Session, read back.
+pub(super) fn carried(adapter: &serde_json::Value) -> io::Result<Carried> {
+    Carried::deserialize(adapter).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
 impl ClaudeSession {
@@ -678,8 +681,7 @@ impl ClaudeSession {
                 format!("a {} hand-off is not Claude's", handoff.provider),
             ));
         }
-        let carried: Carried = serde_json::from_value(handoff.adapter)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let carried = carried(&handoff.adapter)?;
         let pipes = (stdin.into(), stdout.into(), stderr.into());
         Self::run(process, pipes, handoff.unread, carried, config, None)
     }

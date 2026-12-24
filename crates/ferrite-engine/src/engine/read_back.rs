@@ -32,6 +32,20 @@ impl Engine {
         open
     }
 
+    /// Keep new Threads from starting until what is given back is settled or
+    /// dropped: a worktree one might start in is being removed.
+    pub fn removing_worktree(&mut self) -> Settles {
+        let (told, over) = Settles::pending();
+        self.removals.retain(|removal| removal.poll().is_none());
+        self.removals.push(over);
+        told
+    }
+
+    /// What a new Thread waits for before it starts.
+    pub fn start_waits_for(&self) -> Option<Receipt> {
+        self.removals.iter().find(|removal| removal.poll().is_none()).cloned()
+    }
+
     /// What must be over before `thread` is acted on or watched
     /// (`waits_for`). A let-go Thread begins to be read back here.
     pub fn ready(&mut self, thread: ThreadId) -> Option<Receipt> {

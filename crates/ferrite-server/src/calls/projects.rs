@@ -185,6 +185,7 @@ impl Server {
         path: PathBuf,
         then: impl FnOnce(&mut Server, Owing<Result<Value, ApiError>>) + 'static,
     ) {
+        let over = self.engine.removing_worktree();
         let (tree, bound) = (path.clone(), self.engine.threads_in_worktree(&path));
         let look = move || {
             let checkout = workspace::checkout_of(&tree)
@@ -242,8 +243,38 @@ impl Server {
                     Ok(json!({ "removed": path, "parked": threads }))
                 });
                 gone.settle(Ok(()));
+                over.settle(Ok(()));
                 then(server, retired);
             });
+        });
+    }
+
+    /// Delete `thread`. One from before Projects takes the worktree it was
+    /// made with (`Engine::own_worktree`), by the rules of `remove_worktree`,
+    /// unless another Thread works there, a fork of it: refused that, it
+    /// stays too.
+    pub(crate) fn delete_thread(
+        &mut self,
+        thread: ThreadId,
+        then: impl FnOnce(&mut Server, Result<Option<Done>, ApiError>) + 'static,
+    ) {
+        let delete = move |server: &mut Server, then| {
+            let deleted = server.owing(|server| server.execute(Op::Delete { thread }));
+            server.answer(deleted, then);
+        };
+        let Some(tree) = self.engine.own_worktree(thread) else {
+            return delete(self, then);
+        };
+        let bound = self.engine.threads_in_worktree(&tree);
+        self.apart(move || bound().map_err(failed), move |server, bound| match bound {
+            Err(error) => then(server, Err(error)),
+            Ok(bound) if bound.iter().any(|(other, ..)| *other != thread) => delete(server, then),
+            Ok(_) => server.remove_worktree(tree, move |server, removed| {
+                server.answer(removed, move |server, removed| match removed {
+                    Err(error) if error.code != Code::WorktreeNotFound => then(server, Err(error)),
+                    _ => delete(server, then),
+                });
+            }),
         });
     }
 

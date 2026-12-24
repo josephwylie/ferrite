@@ -104,7 +104,7 @@ pub fn read(path: &Path) -> Result<Imported, ImportError> {
         model: parsed.model,
     };
     let entries = parsed.entries.into_iter().filter_map(|entry| match entry {
-        Entry::Prompt(text) => Some(Record::Prompt { text }),
+        Entry::Prompt(text) => Some(Record::Prompt { text, id: None }),
         Entry::Event(event) => Record::from_event(&event, None),
     });
     Ok(Imported {

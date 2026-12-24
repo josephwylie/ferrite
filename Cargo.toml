@@ -45,8 +45,9 @@ license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
-# preserve_order keeps a JSON object's keys as written (fixtures, the
-# API's answers); float_roundtrip reads a written time back exactly.
+# preserve_order keeps a JSON object's keys as written, for people who read
+# them (fixtures, the API's answers): what must keep its order is a list.
+# float_roundtrip reads a written time back exactly.
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 libc = "0.2"
 # From rc.5 its Windows watcher says when it lost events. rc.8 is the last

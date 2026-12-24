@@ -251,12 +251,12 @@ fn a_subagents_decision_stops_a_turn_only_in_the_foreground() {
     pump_engine_until(&mut engine, "only the Subagent waits", |engine| {
         !engine.agents_at_work() && engine.thread(thread).unwrap().working()
     });
-    let _ = engine.send(thread, "meanwhile".into());
+    let sent = "0f8e2c1a-5b7d-4e3f-9a10-2c4b6d8e0f12";
+    let _ = engine.send_as(thread, "meanwhile".into(), Some(sent));
+    reads_queued(&agent, sent.into());
     agent.send(started("shell", "Bash")).unwrap();
-    pump_engine_until(&mut engine, "the next turn runs", |engine| {
-        engine.thread(thread).unwrap().working()
-    });
-    assert!(engine.decision_pending(thread) && engine.agents_at_work());
+    pump_engine_until(&mut engine, "the next turn runs", Engine::agents_at_work);
+    assert!(engine.decision_pending(thread));
 }
 
 /// A Decision waiting beside a command of Main's that runs is work until the

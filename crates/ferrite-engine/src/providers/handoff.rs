@@ -151,6 +151,19 @@ impl<H: Clone> SessionHandoff<H> {
 }
 
 impl SessionHandoff<Transferred> {
+    /// Whether its provider's adapter here can read what it holds, as it
+    /// does when it thaws. A Session with no process answers for itself then.
+    pub fn check(&self) -> io::Result<()> {
+        let Self::Cli(cli) = self else {
+            return Ok(());
+        };
+        match cli.provider {
+            Provider::Claude => super::claude::carried(&cli.adapter).map(drop),
+            Provider::Codex => super::codex::carried(&cli.adapter).map(drop),
+            _ => super::acp::carried(&cli.adapter).map(drop),
+        }
+    }
+
     /// Own the handles a predecessor transferred into this process
     /// (`CliHandoff::adopt`).
     ///
@@ -261,6 +274,37 @@ impl ProcessHandoff {
             close_on_exec(fd, !keep)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl ProcessHandoff<Transferred> {
+    /// `command`, started here with its pipes and given up to a hand-off this
+    /// same process is to take, as after an `exec`.
+    pub fn started(mut command: std::process::Command) -> io::Result<Self> {
+        use std::process::Stdio;
+        command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let (mut process, pipes) = super::process::Process::tree(command)?;
+        let (Some(stdin), Some(stdout), Some(stderr)) = pipes else {
+            unreachable!("each was asked for");
+        };
+        let held = process.release(stdin.into(), stdout.into(), stderr.into())?;
+        #[cfg(windows)]
+        let value = |handle: Held| std::os::windows::io::IntoRawHandle::into_raw_handle(handle) as Transferred;
+        #[cfg(unix)]
+        let value = std::os::fd::IntoRawFd::into_raw_fd;
+        Ok(Self {
+            pid: held.pid,
+            #[cfg(windows)]
+            process: value(held.process),
+            #[cfg(windows)]
+            job: value(held.job),
+            #[cfg(unix)]
+            group: held.group,
+            stdin: value(held.stdin),
+            stdout: value(held.stdout),
+            stderr: value(held.stderr),
+        })
     }
 }
 

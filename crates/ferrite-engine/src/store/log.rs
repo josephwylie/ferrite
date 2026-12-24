@@ -13,7 +13,7 @@ use super::worker::lock;
 use super::{line, Shared, Store, SyncLevel, Tail, OPEN_MARKER, OPEN_STATE_MARKER};
 use ferrite_core::disk::pump;
 use ferrite_core::thread_log::activity::PersistedActivity;
-use ferrite_core::thread_log::{Base, Facts, Record, Summary};
+use ferrite_core::thread_log::{Base, Facts, Handed, Record, Summary};
 use ferrite_core::SessionEvent;
 use std::collections::VecDeque;
 use std::fs::{File, OpenOptions};
@@ -87,6 +87,7 @@ enum Entry {
         record: Record,
         after: Vec<Receipt>,
         told: Settles,
+        settled: Settled,
     },
     /// Settled once everything before it is synced through the drive's
     /// cache, with a mark after it.
@@ -95,6 +96,18 @@ enum Entry {
     Boundary(mpsc::Sender<io::Result<Through>>),
     /// The owner is done with the log, its Thread parked or not.
     Release { parked: bool },
+}
+
+/// When whoever waits for a commit hears that it is in the log.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Settled {
+    /// Once it is written, which a crash of Ferrite cannot undo.
+    Written,
+    /// Once a sync covers it, which a power cut cannot undo either. A sync
+    /// that fails refuses nothing: the line may be on the drive, so it is
+    /// tried until one covers it, however long that is. Whoever waits says
+    /// how long it does (`Queue::settle`).
+    Synced,
 }
 
 /// A log as it stood at a hand-over.
@@ -147,6 +160,8 @@ pub(super) struct Disk {
     /// full sync.
     released: bool,
     finishing: Vec<Settles>,
+    /// Who waits for a sync to cover the log this far.
+    saving: Vec<(u64, Settles)>,
     /// The open marker a park removes, and the store's open-state marker.
     unmark: Option<(PathBuf, PathBuf)>,
     #[cfg(any(test, feature = "test-support"))]
@@ -221,7 +236,53 @@ impl ThreadWriter {
     /// Accept one line the operator sent. Not a Session event: the prompt is
     /// Ferrite's own act, and no provider will ever echo it back.
     pub fn record_prompt(&mut self, text: &str) {
-        self.log.accept(Record::Prompt { text: text.into() });
+        self.log.accept(Record::Prompt { text: text.into(), id: None });
+    }
+
+    /// Hold a prompt the operator sent, in place of the held ones `replaces`
+    /// names, for `to` if it goes there at once. The receipt is settled once
+    /// a power cut cannot lose it: no agent is handed it, and no window told
+    /// it is taken, before that.
+    pub fn hold_prompt(
+        &mut self,
+        id: &str,
+        text: &str,
+        replaces: Vec<String>,
+        to: Option<Handed>,
+    ) -> io::Result<Receipt> {
+        self.log.commit(
+            Record::PromptHeld {
+                id: id.into(),
+                text: text.into(),
+                replaces,
+                to,
+            },
+            Settled::Synced,
+        )
+    }
+
+    /// Say that the prompt held under `id` goes to `to`: it is handed over
+    /// once the receipt is settled, so no crash finds an agent with a prompt
+    /// its log calls unread by any.
+    pub fn hand_prompt(&mut self, id: &str, to: Handed) -> io::Result<Receipt> {
+        self.log.commit(Record::PromptHanded { id: id.into(), to }, Settled::Synced)
+    }
+
+    /// Accept that an agent has the prompt held under `id`: it is history,
+    /// and held no longer.
+    pub fn record_sent(&mut self, id: &str, text: &str) {
+        self.log.accept(Record::Prompt {
+            text: text.into(),
+            id: Some(id.into()),
+        });
+    }
+
+    /// Accept that the held prompts `ids` go to no agent, and that `from` may
+    /// have them queued all the same. Nobody waits for it: lost, they come
+    /// back to the Composer once more, and it is ahead of whatever the
+    /// operator sends next.
+    pub fn let_go_prompts(&mut self, ids: Vec<String>, from: Option<Handed>) {
+        self.log.accept(Record::PromptsLetGo { ids, from });
     }
 
     pub fn record_wake(&mut self, wake: &ferrite_core::wake::Wake) {
@@ -264,7 +325,7 @@ impl ThreadWriter {
     }
 
     pub fn record_resume_at(&mut self, point: &super::ResumePoint) -> io::Result<Receipt> {
-        self.log.commit(point.record())
+        self.log.commit(point.record(), Settled::Written)
     }
 
     /// Record a provider switch after the first prompt the old way: a
@@ -539,6 +600,7 @@ impl Log {
             full_synced: tail.len,
             released: false,
             finishing: Vec::new(),
+            saving: Vec::new(),
             unmark: None,
             #[cfg(any(test, feature = "test-support"))]
             shared: self.shared.clone(),
@@ -677,12 +739,12 @@ impl Log {
         for (_, told) in unread {
             told.settle(Err(why.into()));
         }
-        let finishing = disk.take().map(|disk| disk.finishing).unwrap_or_default();
+        let waiting_for_it = disk.take().map(Disk::into_waiting).unwrap_or_default();
         drop(disk);
         for entry in waiting {
             entry.refuse(why);
         }
-        for told in finishing {
+        for told in waiting_for_it {
             told.settle(Err(why.into()));
         }
     }
@@ -723,11 +785,11 @@ impl Log {
         }
     }
 
-    fn commit(self: &Arc<Self>, record: Record) -> io::Result<Receipt> {
+    fn commit(self: &Arc<Self>, record: Record, settled: Settled) -> io::Result<Receipt> {
         self.shared.writable()?;
         lock(&self.pending).takes_commit()?;
         let (told, receipt) = Settles::pending();
-        self.hand(Entry::Commit { record, after: Vec::new(), told });
+        self.hand(Entry::Commit { record, after: Vec::new(), told, settled });
         Ok(receipt)
     }
 
@@ -767,7 +829,13 @@ impl Log {
     /// it. A write the disk refuses keeps the records for the next try and
     /// refuses every commit behind them.
     pub(super) fn write(&self) -> io::Result<()> {
-        self.write_to(self.disk().as_mut())
+        let written = self.write_to(self.disk().as_mut());
+        if written.is_ok() {
+            // Once the log is let go of: the worker passes over one that is
+            // held, and would sync this only on its next sweep.
+            self.shared.worker().poke();
+        }
+        written
     }
 
     fn write_to(&self, disk: Option<&mut Disk>) -> io::Result<()> {
@@ -778,9 +846,6 @@ impl Log {
         // No commit may land later than whoever asked for it was told it did
         // not.
         let written = caught(|| self.write_entries(disk)).inspect_err(|error| self.refuse_commits(error));
-        if written.is_ok() {
-            self.shared.worker().poke();
-        }
         let mut pending = lock(&self.pending);
         heard(&mut pending.unwritable, &written);
         written
@@ -943,15 +1008,15 @@ impl Log {
             }
         };
         self.shared.sync_in_worker(&file, level)?;
-        let ended = {
+        let settled = {
             let mut slot = self.disk();
             let Some(disk) = slot.as_mut() else {
                 return Ok(false);
             };
             disk.synced(len, level);
-            disk.ended()
+            disk.settled()
         };
-        for told in ended {
+        for told in settled {
             #[cfg(any(test, feature = "test-support"))]
             ferrite_core::disk::slow::step();
             told.settle(Ok(()));
@@ -1119,7 +1184,7 @@ impl Pending {
             .read()
             .expect("the caller read them")
             .change(facts, |after| {
-                entries.push_back(Entry::Commit { record, after, told });
+                entries.push_back(Entry::Commit { record, after, told, settled: Settled::Written });
                 Ok(receipt)
             })
             .expect("it is only handed over");
@@ -1221,6 +1286,27 @@ pub(super) fn flush_records(
     Ok(())
 }
 
+/// A file that takes half of the first write, and nothing after it.
+#[cfg(any(test, feature = "test-support"))]
+struct Torn<'a> {
+    file: &'a mut File,
+    wrote: bool,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Write for Torn<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if std::mem::replace(&mut self.wrote, true) {
+            return Err(io::Error::other("injected failure half-way through a write"));
+        }
+        self.file.write(&bytes[..bytes.len().div_ceil(2)])
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 impl Disk {
     fn note_subagents(&mut self, count: usize) {
         if let Some(summary) = self.summary.as_mut() {
@@ -1236,9 +1322,14 @@ impl Disk {
                 record,
                 after,
                 told,
+                settled,
             } => {
                 let saved = wait_all(&after)
                     .and_then(|()| self.commit(record).map_err(|error| error.to_string()));
+                if settled == Settled::Synced && saved.is_ok() {
+                    self.saving.push((self.len, told));
+                    return;
+                }
                 #[cfg(any(test, feature = "test-support"))]
                 ferrite_core::disk::slow::step();
                 told.settle(saved);
@@ -1272,7 +1363,7 @@ impl Disk {
         if self.buffer.is_empty() {
             return Ok(());
         }
-        if self.synced == self.len && self.mark_due() {
+        if self.vouches() && self.mark_due() {
             // Everything before is synced already: a mark may vouch for it
             // here, ahead of what this flush adds.
             self.mark()?;
@@ -1286,6 +1377,11 @@ impl Disk {
         let (tracker, summary, inherited) = (&mut self.tracker, &mut self.summary, &mut self.inherited);
         #[cfg(any(test, feature = "test-support"))]
         let _writing = ferrite_core::disk::slow::log(&self.file);
+        #[cfg(any(test, feature = "test-support"))]
+        if self.shared.faults.tear_flush.load(Ordering::Relaxed) {
+            let mut torn = Torn { file: &mut self.file, wrote: false };
+            return flush_records(&mut torn, &mut self.buffer, &mut self.pending_flush, &mut |_, _| {});
+        }
         flush_records(
             &mut self.file,
             &mut self.buffer,
@@ -1325,9 +1421,8 @@ impl Disk {
     }
 
     /// The syncs' next step: what to sync, how far, or nothing for now.
-    fn next_sync(&mut self) -> io::Result<Option<(Arc<File>, u64, SyncLevel)>> {
-        // A mark vouches for every line before it, so it follows their sync.
-        if self.synced == self.len && (self.mark_due() || self.ending() && !self.marked()) {
+    pub(super) fn next_sync(&mut self) -> io::Result<Option<(Arc<File>, u64, SyncLevel)>> {
+        if self.vouches() && (self.mark_due() || self.ending() && !self.marked()) {
             self.mark()?;
         }
         // An ended log has one full sync, after its mark: barrier first.
@@ -1347,8 +1442,8 @@ impl Disk {
     fn due(&self) -> bool {
         self.unmark.is_some()
             || self.synced < self.len
-            || self.mark_due()
-            || self.ending() && !(self.marked() && self.full_synced >= self.len)
+            || self.vouches() && self.mark_due()
+            || self.ending() && !self.torn() && !(self.marked() && self.full_synced >= self.len)
             || self.full_synced < self.len && self.fully_synced.elapsed() >= self.full_sync_interval
     }
 
@@ -1360,13 +1455,20 @@ impl Disk {
         }
     }
 
-    /// Whoever waits for the log to be ended, once it is.
-    fn ended(&mut self) -> Vec<Settles> {
+    /// Whoever waits for what is synced now, and for the log to be ended
+    /// once it is.
+    fn settled(&mut self) -> Vec<Settles> {
+        let covered = self.saving.partition_point(|(end, _)| *end <= self.synced);
+        let mut settled: Vec<Settles> = self.saving.drain(..covered).map(|(_, told)| told).collect();
         if self.finished() {
-            std::mem::take(&mut self.finishing)
-        } else {
-            Vec::new()
+            settled.append(&mut self.finishing);
         }
+        settled
+    }
+
+    fn into_waiting(self) -> Vec<Settles> {
+        let covered = self.saving.into_iter().map(|(_, told)| told);
+        covered.chain(self.finishing).collect()
     }
 
     fn finished(&self) -> bool {
@@ -1378,6 +1480,18 @@ impl Disk {
 
     fn marked(&self) -> bool {
         self.since_mark() == 0
+    }
+
+    /// Whether a mark may go at the end of the log now: it vouches for every
+    /// line before it, so each is whole and synced.
+    fn vouches(&self) -> bool {
+        self.synced == self.len && !self.torn()
+    }
+
+    /// Whether the log may end in half a record, which only the rest of it
+    /// may follow.
+    fn torn(&self) -> bool {
+        self.pending_flush.is_some()
     }
 
     /// Whether a mark is due: the bytes since the last one.

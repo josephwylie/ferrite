@@ -955,4 +955,13 @@ pub enum QueueEvent {
         client_id: String,
         error: String,
     },
+    /// The turn a prompt was to steer ended without it: the provider has
+    /// nothing of it.
+    Missed {
+        client_id: String,
+    },
+    /// The provider could not say what its queue holds.
+    Unlisted {
+        error: String,
+    },
 }

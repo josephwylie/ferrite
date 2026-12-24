@@ -302,6 +302,7 @@ pub(crate) fn gh_output(cwd: &Path, args: &[&str]) -> io::Result<std::process::O
 /// Whether the tree at `cwd` is clean exactly as `git status` defines it:
 /// nothing modified, nothing untracked — an empty porcelain listing.
 pub fn is_clean(cwd: &Path) -> Result<bool, GitError> {
+    ferrite_core::disk::pump::waits();
     Ok(git(cwd, &["status", "--porcelain"])?.trim().is_empty())
 }
 
@@ -310,6 +311,7 @@ pub fn is_clean(cwd: &Path) -> Result<bool, GitError> {
 /// worktree's branch survives removal — a clean tree can still hold
 /// unmerged commits, and the branch is what keeps them reachable.
 pub fn remove_worktree(repo: &Path, path: &Path) -> Result<(), GitError> {
+    ferrite_core::disk::pump::waits();
     git(repo, &["worktree", "remove", path_str(path)?])?;
     Ok(())
 }

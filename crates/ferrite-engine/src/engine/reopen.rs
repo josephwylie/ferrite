@@ -140,7 +140,7 @@ impl Reopen {
             })?;
         }
 
-        let mut start = Start::read(boot, &store, thread);
+        let mut start = Start::read(boot, &store, revival.snapshot());
         if let Some(error) = unreadable_args {
             start.say(format!(
                 "the launch arguments saved for this Thread could not be read ({error}); \
@@ -159,13 +159,6 @@ impl Reopen {
                 kept.display()
             ));
         }
-        let unheard = start.native_queue.disconnect(provider == Provider::Codex, |ids| {
-            crate::providers::prompts_read(provider, resume.as_deref(), ids)
-        });
-        for text in unheard {
-            revival.writer().record_prompt(&text);
-            start.activity.apply(ActivityInput::Replay(Input::Prompt(text)));
-        }
         start.activity.apply(ActivityInput::Connect {
             generation: start.generation,
         });
@@ -181,13 +174,14 @@ impl Reopen {
     }
 }
 
-fn read_apart(read: impl FnOnce() -> Result<Reopened, LoadError> + Send + 'static) -> Reading {
-    let (told, reopened) = ferrite_core::doorbell::channel();
+/// What `read` gives, on a thread of its own: it may wait for the disk.
+pub(super) fn read_apart<T: Send + 'static>(read: impl FnOnce() -> T + Send + 'static) -> Receiver<T> {
+    let (told, over) = ferrite_core::doorbell::channel();
     std::thread::spawn(move || {
         ferrite_core::spawn::serve_the_operator();
         let _ = told.send(read());
     });
-    reopened
+    over
 }
 
 fn stopped() -> LoadError {
@@ -356,13 +350,16 @@ impl Engine {
         // It is not let go again for a while.
         state.read_back_at = Some(ferrite_core::clock::instant());
 
-        let owes_delivery = state.native_queue.holds_unsent();
+        let asks = state.native_queue.next_session_says(&state.goes_on_as());
         self.threads.insert(thread, state);
         self.note_open(thread);
-        // Queued prompts the provider keeps are sent only by a running agent.
-        if owes_delivery {
-            self.start_or_say(thread, "the queued prompts could not be sent");
+        // Only a running agent says which it still has, and sends those.
+        let starts = asks && self.start_or_say(thread, "the queued prompts could not be sent");
+        let state = self.threads.get_mut(&thread).expect("inserted");
+        if asks && !starts {
+            state.settle_unasked();
         }
+        state.ask_what_was_read();
         Ok(first_args)
     }
 }

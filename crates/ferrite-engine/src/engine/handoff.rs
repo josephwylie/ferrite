@@ -113,8 +113,9 @@ pub struct ThreadHandoff<H = Held> {
     /// Its `Carried`, written down as it froze: a Thread holding anything
     /// with no JSON is left out of the hand-off, and no other.
     carried: serde_json::Value,
-    /// Its turn ended while it was frozen, with prompts held over an
-    /// interrupt: they go out once its Session runs again (`resend_held`).
+    /// Said by a Server up to schema 20: its turn was stopped while it was
+    /// frozen, and what Codex had queued is still to go out again.
+    #[serde(default, skip_serializing)]
     resend: bool,
     session: Option<SessionHandoff<H>>,
     /// Each managed Subagent's Session, by the Subagent's id.
@@ -147,7 +148,9 @@ struct ThreadLive {
     resume_lost: bool,
     history_errors: HashMap<AgentKey, String>,
     wake_waiting: bool,
-    awaiting: VecDeque<queue::Held>,
+    /// What a Server up to schema 20 kept beside its queue.
+    #[serde(default, skip_serializing)]
+    awaiting: Vec<queue::Held>,
     woken: bool,
     #[serde(with = "ferrite_core::clock::carried::option")]
     settled_at: Option<Instant>,
@@ -155,9 +158,11 @@ struct ThreadLive {
     held: bool,
     #[serde(with = "ferrite_core::clock::carried::option")]
     read_back_at: Option<Instant>,
-    native_queue: queue::Queue,
-    resend_held_on_turn_end: bool,
+    native_queue: queue::Carried,
     resume: Option<String>,
+    /// An earlier Server does not say.
+    #[serde(default)]
+    resume_said: bool,
     branch: Option<String>,
     follow: Follow,
     preface_pending: bool,
@@ -254,13 +259,11 @@ pub struct ThawFailure {
     pub error: io::Error,
 }
 
-/// A Thread's Sessions as a freeze took them: each one's hand-off, and
-/// whether held prompts are owed (`ThreadHandoff::resend`).
+/// A Thread's Sessions as a freeze took them: each one's hand-off.
 #[derive(Default)]
 struct Taken {
     main: Option<SessionHandoff>,
     subagents: Vec<(String, SessionHandoff)>,
-    resend: bool,
 }
 
 impl Taken {
@@ -562,9 +565,6 @@ impl Engine {
         for (_, session) in ended {
             self.given.end(session);
         }
-        if heard.turn_ended && std::mem::take(&mut thread.resend_held_on_turn_end) {
-            taken.resend = true;
-        }
         if heard.closed {
             thread.session_closed(&mut update);
             if let Some(main) = taken.main.take() {
@@ -626,6 +626,7 @@ impl Engine {
         taken: Taken,
     ) -> Result<ThreadHandoff, (Taken, Unfreezable)> {
         let thread = self.threads.get_mut(&id).expect("an open Thread");
+        thread.native_queue.log(&mut thread.writer);
         // It may wait for the disk: no window is served any more.
         if let Err(error) = thread.writer.write_now() {
             thread.heed_store();
@@ -646,7 +647,7 @@ impl Engine {
             Ok(carried) => Ok(ThreadHandoff {
                 thread: id,
                 carried,
-                resend: taken.resend,
+                resend: false,
                 session: taken.main,
                 subagents: taken.subagents,
             }),
@@ -662,15 +663,15 @@ impl Engine {
             resume_lost: thread.resume_lost,
             history_errors: thread.history_errors.clone(),
             wake_waiting: thread.wake_waiting,
-            awaiting: thread.native_queue.awaiting().clone(),
+            awaiting: Vec::new(),
             woken: thread.woken,
             settled_at: thread.settled_at,
             scheduled_work: thread.scheduled_work,
             held: thread.held,
             read_back_at: thread.read_back_at,
-            native_queue: thread.native_queue.clone(),
-            resend_held_on_turn_end: thread.resend_held_on_turn_end,
+            native_queue: queue::Carried::Now(thread.native_queue.clone()),
             resume: thread.resume.clone(),
+            resume_said: thread.resume_said,
             branch: thread.branch.clone(),
             follow: thread.follow.clone(),
             preface_pending: thread.preface_pending,
@@ -698,7 +699,6 @@ impl Engine {
             let taken = Taken {
                 main: thread.session,
                 subagents: thread.subagents,
-                resend: thread.resend,
             };
             failures.extend(self.take_back(thread.thread, taken));
         }
@@ -783,11 +783,7 @@ impl Engine {
             session,
             subagents,
         } = handoff;
-        let taken = Taken {
-            main: session,
-            subagents,
-            resend,
-        };
+        let taken = Taken { main: session, subagents };
         let Carried {
             generation,
             published,
@@ -825,10 +821,15 @@ impl Engine {
             }
             activity.activity.restore_runtime(runtime);
         }
+        let to = Handed { provider: revival.snapshot().provider(), session: live.resume.clone() };
+        let mut native_queue = live.native_queue.open(live.awaiting, to, revival.snapshot().held_prompts());
+        if resend {
+            native_queue.turn_ended(true);
+        }
         let start = Start {
             generation,
             activity,
-            native_queue: live.native_queue.with_awaiting(live.awaiting),
+            native_queue,
             announced: announced::Announced::open(&self.store, id),
         };
         let writer = revival.take_writer();
@@ -845,12 +846,12 @@ impl Engine {
         state.scheduled_work = live.scheduled_work;
         state.held = live.held;
         state.read_back_at = live.read_back_at;
-        state.resend_held_on_turn_end = live.resend_held_on_turn_end;
         state.branch = live.branch;
         state.follow = live.follow;
         state.preface_pending = live.preface_pending;
         state.carry = live.carry;
         state.first_prompt_sent = live.first_prompt_sent;
+        state.resume_said = live.resume_said;
         // A title being written there is asked again here: the answer
         // would come back to a process that is gone.
         state.titling = match live.titling {
@@ -866,6 +867,10 @@ impl Engine {
         // What the Server holds of it, as its Activity told it there.
         if state.held {
             state.sync_server_holds();
+        }
+        // What the Server before was still finding out.
+        if state.native_queue.unsettled() {
+            state.ask_what_was_read();
         }
         self.threads.insert(id, state);
         self.note_open(id);
@@ -883,18 +888,14 @@ impl Engine {
     /// none started; a managed Subagent's on another machine, by whoever
     /// gave it (`given`). One that will not thaw ends as a Session whose
     /// provider died; one with no Thread or managed Subagent to go to has
-    /// its process ended. Held prompts owed go out once its Session runs.
+    /// its process ended.
     fn take_back(&mut self, id: ThreadId, taken: Taken) -> Vec<ThawFailure> {
         let project = self.project_id(id);
         let Some(thread) = self.threads.get_mut(&id) else {
             taken.end(&mut *self.given);
             return Vec::new();
         };
-        let Taken {
-            main,
-            subagents,
-            resend,
-        } = taken;
+        let Taken { main, subagents } = taken;
         let mut failures = Vec::new();
         if let Some(handoff) = main {
             let cwd = checkout::effective_cwd(
@@ -973,13 +974,6 @@ impl Engine {
         }
         for failure in &failures {
             self.end_session_frozen(id, failure.subagent.as_deref(), &failure.error);
-        }
-        if resend {
-            // Thawed, or never frozen: a Session that refused runs on.
-            let running = self.threads.get_mut(&id).filter(|thread| thread.session.is_some());
-            if let Some(thread) = running {
-                resend_held(thread, self.suggestions_enabled);
-            }
         }
         failures
     }
@@ -1169,6 +1163,18 @@ impl EngineHandoff {
 }
 
 impl EngineHandoff<Transferred> {
+    /// Whether this build can read all that keeps a Session running, down to
+    /// what each part carries for its own reader alone: asked before a handle
+    /// is owned, so a build that cannot leaves every process as it found it.
+    pub fn check(&self) -> io::Result<()> {
+        let invalid = |error| io::Error::new(io::ErrorKind::InvalidData, error);
+        for thread in &self.threads {
+            let Carried { live, .. } = Carried::deserialize(&thread.carried).map_err(invalid)?;
+            BTreeMap::<String, subagents::ManagedSubagent>::deserialize(live.managed_subagents).map_err(invalid)?;
+        }
+        self.sessions().try_for_each(SessionHandoff::check)
+    }
+
     /// Own every handle a predecessor transferred into this process
     /// (`SessionHandoff::adopt`), all or none: should one Session's fail,
     /// every process it hands over is ended, so none runs on with nothing

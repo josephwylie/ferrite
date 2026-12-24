@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ferrite_core::provider::Provider;
+use ferrite_core::session_file;
 use ferrite_core::usage_history::{prices, Kind, Speed, Spent, Tokens, UsageHistory};
 use serde::{Deserialize, Serialize};
 
@@ -106,15 +107,10 @@ struct HistoryFile {
 /// Where this computer's Claude and Codex keep their history: a session
 /// Codex archives leaves the one folder for the other.
 pub fn roots() -> Vec<(Provider, PathBuf)> {
-    let var = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from);
-    let home = var("HOME").or_else(|| var("USERPROFILE")).unwrap_or_else(|| ".".into());
-    let claude = var("CLAUDE_CONFIG_DIR").unwrap_or_else(|| home.join(".claude"));
-    let codex = var("CODEX_HOME").unwrap_or_else(|| home.join(".codex"));
-    vec![
-        (Provider::Claude, claude.join("projects")),
-        (Provider::Codex, codex.join("sessions")),
-        (Provider::Codex, codex.join("archived_sessions")),
-    ]
+    let archived = session_file::vendor_dir("CODEX_HOME", ".codex").join("archived_sessions");
+    let mut roots = session_file::default_roots();
+    roots.push((Provider::Codex, archived));
+    roots
 }
 
 /// The Server's count, read by a thread that lives as long as a read.

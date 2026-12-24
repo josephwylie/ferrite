@@ -50,7 +50,7 @@ impl Spawner for Talkers {
 /// How long a test waits for what must come.
 const PATIENCE: Duration = Duration::from_secs(30);
 
-fn scratch(name: &str) -> PathBuf {
+pub(super) fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("ferrite-engine-disk-{name}"));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
@@ -68,7 +68,7 @@ fn talking(store: Store) -> (Engine, ThreadId, mpsc::Sender<SessionEvent>) {
     (engine, thread, sessions.recv_timeout(PATIENCE).unwrap())
 }
 
-fn until(mut met: impl FnMut() -> bool, never: &str) {
+pub(super) fn until(mut met: impl FnMut() -> bool, never: &str) {
     let deadline = Instant::now() + PATIENCE;
     while !met() {
         assert!(Instant::now() < deadline, "{never}");
@@ -77,7 +77,7 @@ fn until(mut met: impl FnMut() -> bool, never: &str) {
 }
 
 /// Pump until the Thread's transcript shows `words`.
-fn until_shown(engine: &mut Engine, thread: ThreadId, words: &str) {
+pub(super) fn until_shown(engine: &mut Engine, thread: ThreadId, words: &str) {
     let shown = || {
         engine.pump();
         format!("{:?}", engine.threads[&thread].transcript().blocks()).contains(words)
@@ -213,7 +213,7 @@ fn a_thread_that_is_open_is_not_taken_in_again() {
 fn what_is_said_after_a_rewind_outlives_it() {
     const PROMPT: &str = "3f2b8c1e-5d4a-4c6b-9e7f-0a1b2c3d4e5f";
     let (mut engine, thread, said) = talking(Store::open(scratch("rewind-said")).unwrap());
-    let _ = engine.send_as(thread, "go".into(), Some(PROMPT));
+    engine.saved(|_| (), |engine| Ok(engine.send_as(thread, "go".into(), Some(PROMPT)))).unwrap();
     let done = SessionEvent::TurnEnded { outcome: ferrite_core::TurnOutcome::Completed, cost_usd: None };
     said.send(done).unwrap();
     until(

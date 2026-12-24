@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 
 use ferrite_engine::api::tools::Tools;
 use ferrite_engine::api::{Api, ApiError, Code};
-use ferrite_engine::engine::{Engine, Reopen};
+use ferrite_engine::engine::{Engine, Reopen, Sent};
 use ferrite_engine::connection::{self, ClientId, Connection, Heard, Ring};
 use ferrite_core::disk::pump::{self, Excuse};
 use ferrite_core::doorbell::{self, Hears};
@@ -181,11 +181,14 @@ pub fn run(options: Options) -> i32 {
     if options.handoff.is_none() {
         ferrite_core::login_shell::adopt_login_environment();
     }
-    let taken = options
-        .handoff
-        .as_deref()
-        .map(|file| handoff::take(file, options.after))
-        .unwrap_or_default();
+    let taken = match options.handoff.as_deref().map(|file| handoff::take(file, options.after)) {
+        None => handoff::Taken::default(),
+        Some(Ok(taken)) => taken,
+        Some(Err(error)) => {
+            ferrite_core::log!("server: not starting: the hand-off does not read here, so the server that wrote it carries on: {error}");
+            return 1;
+        }
+    };
     taken.wait_for_predecessor(options.after);
     let store = match taken.open_store(&options.store) {
         Ok(store) => store,
@@ -1078,9 +1081,13 @@ impl Server {
     }
 
     fn command(&mut self, id: ClientId, Command { id: request, op }: Command) {
+        let sent = Sent::of(&op);
         let act = self.owing(|server| server.carry_out_command(id, request, op));
         if let Some(act) = act.transpose() {
-            self.answer(act, move |server, executed| server.reply(id, request, executed));
+            self.answer(act, move |server, executed| {
+                let executed = sent.answer(&server.engine, executed);
+                server.reply(id, request, executed);
+            });
         }
     }
 
@@ -1575,14 +1582,11 @@ impl Server {
                 self.next_start += 1;
                 let tag = DraftId::new(self.next_start);
                 match self.engine.bootstrap_command(tag, &op) {
-                    Ok(Some(thread)) => Ok(Some(Done::Thread { thread })),
-                    Ok(None) => {
+                    Ok(thread) => {
                         self.starting.insert(tag, (id, request));
                         // Before the Thread's first state, so the window
                         // knows whose wait that state shows.
-                        if let Some(thread) = self.engine.draft_thread(tag) {
-                            self.send(id, ServerMessage::Starting { request, thread });
-                        }
+                        self.send(id, ServerMessage::Starting { request, thread });
                         self.broadcast();
                         return None;
                     }
@@ -1610,6 +1614,12 @@ impl Server {
             Op::Stop { when } => {
                 self.stopping = Some(*when);
                 Ok(None)
+            }
+            Op::Delete { thread } => {
+                self.delete_thread(*thread, move |server, deleted| {
+                    server.reply(id, request, deleted.map_err(factory::wire_error));
+                });
+                return None;
             }
             Op::Task { action: TaskAction::Delete { task } } => {
                 self.delete_task(task.clone(), move |server, deleted| {
