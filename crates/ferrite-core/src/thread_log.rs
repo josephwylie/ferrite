@@ -4,11 +4,14 @@
 //! live-model churn is never a data migration. Reading and writing a log's
 //! file is the Store's.
 
+use std::borrow::Borrow;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
+use crate::activity::{ActivityEvent, AgentKey, ExecutionEvent, Subject};
 use crate::checkout::WorkspaceBinding;
 use crate::header::{ThreadMeta, ThreadSummary};
 use crate::project::ProjectId;
@@ -17,6 +20,8 @@ use crate::transcript::Input;
 use crate::SessionEvent;
 
 pub mod activity;
+pub mod heard;
+pub mod page;
 use activity::PersistedActivity;
 
 /// The schema this store writes. Every log names the schema it was written
@@ -322,14 +327,6 @@ impl Summary {
     }
 }
 
-/// A replay base, as a mark names it: the offset of a turn start, and the
-/// offsets of the records before it a replay from there needs first.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Base {
-    pub at: u64,
-    pub carry: Vec<u64>,
-}
-
 /// The persisted form of a Thread's workspace binding, mirroring
 /// `checkout::WorkspaceBinding` shape for shape — but the store's own type,
 /// so the live vocabulary can change without rewriting anyone's history.
@@ -369,8 +366,8 @@ impl PersistedBinding {
 /// One line of the log body: the persisted schema, owned by the store.
 /// Converted from `SessionEvent`, never `SessionEvent` itself — the live
 /// event vocabulary may grow any day, and this one changes only with a
-/// schema bump. Text deltas are coalesced into one record per run: the log
-/// stores what was said, not how the wire chopped it.
+/// schema bump. Each event keeps its own line, which nothing extends: a
+/// `Reader` was told where it stands.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Record {
@@ -395,10 +392,20 @@ pub enum Record {
         turn_id: String,
         diff: String,
     },
-    ContentBoundary,
+    /// `over`: what else ended here (`Input::Retired`, `Input::Revived`). A
+    /// Ferrite from before it reads the boundary alone, and ends the turn
+    /// itself when it reopens the Thread.
+    ContentBoundary {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        over: Option<Over>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        stopped: Vec<StoppedCall>,
+    },
     /// Schema 9: a durable attributed fact, never a pending request handle.
     Activity {
         observation: PersistedActivity,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        stopped: Vec<StoppedCall>,
     },
     Init {
         session_id: String,
@@ -507,10 +514,14 @@ pub enum Record {
     /// Schema 18: the provider refused this call by its permission mode.
     ToolDenied {
         id: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        stopped: Vec<StoppedCall>,
     },
     TurnEnded {
         outcome: Outcome,
         cost_usd: Option<f64>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        stopped: Vec<StoppedCall>,
     },
     RunState {
         state: StoredRunState,
@@ -569,6 +580,8 @@ pub enum Record {
     },
     Closed {
         reason: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        stopped: Vec<StoppedCall>,
     },
     /// The Thread moved to another provider after its first prompt (schema
     /// 8+). Everything before this line was said to `from`; the Session
@@ -602,13 +615,47 @@ pub enum Record {
         /// The parked row's counts at this point.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         summary: Option<Summary>,
-        /// Where a revive may start reading, and what it replays first.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        base: Option<Base>,
     },
 }
 
+/// A call that the line it is on ended with no result, and how long it had
+/// run. A Ferrite from before it reads past these, and shows no time.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StoppedCall {
+    /// Whose call; absent for Main's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    agent: Option<String>,
+    call: String,
+    ms: u64,
+}
+
+/// What a Session that is gone left running.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Over {
+    /// Its calls and turns.
+    Session,
+    /// Those, and Main's turn reads as interrupted.
+    Turn,
+}
+
 impl Record {
+    fn over(over: Over) -> Self {
+        Self::ContentBoundary {
+            over: Some(over),
+            stopped: Vec::new(),
+        }
+    }
+
+    /// `event` in Main's conversation, which no provider said.
+    fn said(event: ExecutionEvent) -> Self {
+        let event = ActivityEvent::MainContent { id: None, event };
+        Self::Activity {
+            observation: PersistedActivity::from_live(&event, None).expect("content is kept"),
+            stopped: Vec::new(),
+        }
+    }
+
     /// The facts this record restates, when it carries them.
     pub fn facts(&self) -> Option<&Facts> {
         match self {
@@ -616,6 +663,71 @@ impl Record {
             Record::Handover { facts, .. } => facts.as_ref(),
             _ => None,
         }
+    }
+
+    /// The calls this line ends with no result, on a line that can end any.
+    fn stopped(&self) -> &[StoppedCall] {
+        match self {
+            Record::ContentBoundary { stopped, .. }
+            | Record::Activity { stopped, .. }
+            | Record::ToolDenied { stopped, .. }
+            | Record::TurnEnded { stopped, .. }
+            | Record::Closed { stopped, .. } => stopped,
+            _ => &[],
+        }
+    }
+
+    /// Say that this ended `calls`, if it is a line that can.
+    pub fn stop(&mut self, calls: &[(Subject, String, Duration)]) -> bool {
+        let (Record::ContentBoundary { stopped, .. }
+        | Record::Activity { stopped, .. }
+        | Record::ToolDenied { stopped, .. }
+        | Record::TurnEnded { stopped, .. }
+        | Record::Closed { stopped, .. }) = self
+        else {
+            return false;
+        };
+        stopped.extend(calls.iter().map(|(subject, call, ran)| StoppedCall {
+            agent: match subject {
+                Subject::Main => None,
+                Subject::Subagent(key) => Some(key.as_str().into()),
+            },
+            call: call.clone(),
+            ms: ran.as_millis() as u64,
+        }));
+        true
+    }
+
+    /// How long each call that this record ends ran, and whose it is.
+    pub fn durations(&self) -> impl Iterator<Item = (Subject, String, Duration)> + '_ {
+        let stopped = self.stopped().iter().map(|stopped| {
+            let agent = stopped.agent.clone().map(AgentKey::from_stored);
+            (
+                agent.map_or(Subject::Main, Subject::Subagent),
+                stopped.call.clone(),
+                Duration::from_millis(stopped.ms),
+            )
+        });
+        self.tool_duration().into_iter().chain(stopped)
+    }
+
+    /// How long the call this record settles ran, and whose call it is.
+    fn tool_duration(&self) -> Option<(Subject, String, Duration)> {
+        match self {
+            Record::Activity { observation, .. } => observation.tool_duration(),
+            Record::ToolCompleted {
+                id,
+                duration_ms: Some(ms),
+                ..
+            } => Some((Subject::Main, id.clone(), Duration::from_millis(*ms))),
+            _ => None,
+        }
+    }
+
+    /// Whether it is what a log has where a change the disk refused would
+    /// stand.
+    pub fn says_nothing(&self) -> bool {
+        matches!(self, Record::ToolSummary { ids, .. } if ids.is_empty())
     }
 
     /// The store's own bookkeeping, folded into the facts when a log is
@@ -628,6 +740,7 @@ impl Record {
     /// next Session starts with.
     pub fn replays(&self) -> bool {
         !self.is_bookkeeping()
+            && !self.says_nothing()
             && !matches!(
                 self,
                 Record::ResumeAt { .. }
@@ -664,7 +777,7 @@ struct Lines<T> {
 }
 
 /// A prompt a log holds, and where it says that prompt is.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HeldPrompt {
     pub id: String,
     pub text: String,
@@ -672,7 +785,7 @@ pub struct HeldPrompt {
 }
 
 /// Where a log says a prompt it holds is.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Went {
     /// No agent has it.
     Nowhere,
@@ -717,20 +830,24 @@ impl<T: Copy> HeldPrompts<T> {
         }
     }
 
-    /// What is kept of every record that says where a held prompt stands.
-    pub fn values(&self) -> impl Iterator<Item = &T> {
-        self.0.values().flat_map(|lines| std::iter::once(&lines.held).chain(&lines.went))
+    /// The same, with what `read` finds for each record kept.
+    pub fn try_map<U, E>(&self, mut read: impl FnMut(T) -> Result<U, E>) -> Result<HeldPrompts<U>, E> {
+        let lines = self.0.iter().map(|(id, lines)| {
+            let (held, went) = (read(lines.held)?, lines.went.map(&mut read).transpose()?);
+            Ok((id.clone(), Lines { held, went }))
+        });
+        lines.collect::<Result<_, E>>().map(HeldPrompts)
     }
 }
 
-impl HeldPrompts<&Record> {
+impl<T: Borrow<Record>> HeldPrompts<T> {
     /// Each prompt, the first held first.
     pub fn prompts(&self) -> Vec<HeldPrompt> {
         let prompts = self.0.values().filter_map(|lines| {
-            let Record::PromptHeld { id, text, to, .. } = lines.held else {
+            let Record::PromptHeld { id, text, to, .. } = lines.held.borrow() else {
                 return None;
             };
-            let went = match (lines.went, to) {
+            let went = match (lines.went.as_ref().map(Borrow::borrow), to) {
                 (Some(Record::PromptsLetGo { from: Some(from), .. }), _) => Went::BackFrom(from.clone()),
                 (Some(Record::PromptHanded { to, .. }), _) | (None, Some(to)) => Went::To(to.clone()),
                 _ => Went::Nowhere,
@@ -748,10 +865,22 @@ impl HeldPrompts<&Record> {
 #[serde(transparent)]
 pub struct LogRecord(Record);
 
+impl From<LogRecord> for Record {
+    fn from(line: LogRecord) -> Self {
+        line.0
+    }
+}
+
+impl AsRef<Record> for LogRecord {
+    fn as_ref(&self) -> &Record {
+        &self.0
+    }
+}
+
 impl LogRecord {
     /// The line a live transcript input is logged as, or `None` for what
     /// the log never keeps. `duration` is as `ThreadWriter::record_event`'s.
-    pub fn of(input: &Input, duration: Option<std::time::Duration>) -> Option<Self> {
+    pub fn of(input: &Input, duration: Option<Duration>) -> Option<Self> {
         Some(Self(match input {
             Input::Event(event) => Record::from_event(event, duration)?,
             Input::Prompt(text) => Record::Prompt { text: text.clone(), id: None },
@@ -770,6 +899,13 @@ impl LogRecord {
                 dropped: *dropped,
             },
             Input::ClockObservation { at } => Record::Clock { at: at.clone() },
+            Input::Retired => Record::over(Over::Session),
+            Input::Revived => Record::over(Over::Turn),
+            Input::Notice(text) => Record::said(ExecutionEvent::Notice { text: text.clone() }),
+            Input::Answered { allowed, tool_name } => Record::said(ExecutionEvent::Answered {
+                allowed: *allowed,
+                tool_name: tool_name.clone(),
+            }),
             Input::CompletionObservation {
                 elapsed_ms,
                 completed_at,
@@ -783,17 +919,12 @@ impl LogRecord {
                 output_tokens: *output_tokens,
                 account: account.clone(),
             },
-            Input::Notice(_)
-            | Input::Answered { .. }
-            | Input::Revived
-            | Input::Retired
-            | Input::Joined { .. }
-            | Input::Highlighted { .. } => return None,
+            Input::Joined { .. } | Input::Highlighted { .. } => return None,
         }))
     }
 
-    /// Extend this line with the next when the log would keep the two as
-    /// one (a run of deltas): what lets a waiting client take one line.
+    /// Extend this line with the next, a delta that goes on from it, for a
+    /// client that waits. The log keeps two, at places `heard::Heard` tells.
     pub fn coalesce(&mut self, next: &LogRecord) -> bool {
         self.0.coalesce(&next.0)
     }
@@ -808,6 +939,11 @@ impl LogRecord {
             }
             _ => None,
         }
+    }
+
+    /// How long each call that this line ends ran, and whose it is.
+    pub fn durations(&self) -> impl Iterator<Item = (Subject, String, Duration)> + '_ {
+        self.0.durations()
     }
 
     /// What this line replays as, if it does (`Record::replays`).
@@ -1402,7 +1538,7 @@ impl Record {
     /// with its Session; there is nothing to replay it into). `duration` is
     /// the wall clock the cockpit measured for a settled tool call — the one
     /// thing in the record no event carries.
-    pub fn from_event(event: &SessionEvent, duration: Option<std::time::Duration>) -> Option<Record> {
+    pub fn from_event(event: &SessionEvent, duration: Option<Duration>) -> Option<Record> {
         Some(match event {
             SessionEvent::ReasoningSummaryPart {
                 item_id,
@@ -1447,9 +1583,13 @@ impl Record {
                 turn_id: turn_id.clone(),
                 diff: diff.clone(),
             },
-            SessionEvent::ContentBoundary => Record::ContentBoundary,
+            SessionEvent::ContentBoundary => Record::ContentBoundary {
+                over: None,
+                stopped: Vec::new(),
+            },
             SessionEvent::Activity(observation) => Record::Activity {
                 observation: PersistedActivity::from_live(observation, duration)?,
+                stopped: Vec::new(),
             },
             SessionEvent::Init { session_id, model } => Record::Init {
                 session_id: session_id.clone(),
@@ -1484,7 +1624,10 @@ impl Record {
                 ids: ids.clone(),
                 summary: summary.clone(),
             },
-            SessionEvent::ToolDenied { id } => Record::ToolDenied { id: id.clone() },
+            SessionEvent::ToolDenied { id } => Record::ToolDenied {
+                id: id.clone(),
+                stopped: Vec::new(),
+            },
             SessionEvent::TurnEnded { outcome, cost_usd } => Record::TurnEnded {
                 outcome: match outcome {
                     crate::TurnOutcome::Completed => Outcome::Completed,
@@ -1492,12 +1635,14 @@ impl Record {
                     crate::TurnOutcome::Error(message) => Outcome::Error(message.clone()),
                 },
                 cost_usd: *cost_usd,
+                stopped: Vec::new(),
             },
             SessionEvent::RunState { state } => Record::RunState {
                 state: StoredRunState::from_live(*state),
             },
             SessionEvent::Closed { reason } => Record::Closed {
                 reason: reason.clone(),
+                stopped: Vec::new(),
             },
             SessionEvent::ReasoningSummaryDelta {
                 text,
@@ -1604,8 +1749,16 @@ impl Record {
                 turn_id: turn_id.clone(),
                 diff: diff.clone(),
             }),
-            Record::ContentBoundary => Input::Event(SessionEvent::ContentBoundary),
-            Record::Activity { observation } => {
+            Record::ContentBoundary { over: None, .. } => Input::Event(SessionEvent::ContentBoundary),
+            Record::ContentBoundary {
+                over: Some(Over::Session),
+                ..
+            } => Input::Retired,
+            Record::ContentBoundary {
+                over: Some(Over::Turn),
+                ..
+            } => Input::Revived,
+            Record::Activity { observation, .. } => {
                 Input::Event(SessionEvent::Activity(observation.live()))
             }
             Record::Init { session_id, model } => Input::Event(SessionEvent::Init {
@@ -1659,8 +1812,10 @@ impl Record {
                 ids: ids.clone(),
                 summary: summary.clone(),
             }),
-            Record::ToolDenied { id } => Input::Event(SessionEvent::ToolDenied { id: id.clone() }),
-            Record::TurnEnded { outcome, cost_usd } => Input::Event(SessionEvent::TurnEnded {
+            Record::ToolDenied { id, .. } => Input::Event(SessionEvent::ToolDenied { id: id.clone() }),
+            Record::TurnEnded {
+                outcome, cost_usd, ..
+            } => Input::Event(SessionEvent::TurnEnded {
                 outcome: match outcome {
                     Outcome::Completed => crate::TurnOutcome::Completed,
                     Outcome::Interrupted => crate::TurnOutcome::Interrupted,
@@ -1728,7 +1883,7 @@ impl Record {
             Record::ContextDetails { details } => Input::Event(SessionEvent::ContextDetails {
                 details: details.clone(),
             }),
-            Record::Closed { reason } => Input::Event(SessionEvent::Closed {
+            Record::Closed { reason, .. } => Input::Event(SessionEvent::Closed {
                 reason: reason.clone(),
             }),
             Record::Handover { to, model, .. } => {
@@ -1749,7 +1904,7 @@ impl Record {
     /// the operator sent, and the Session it went to: a quiet tool call can
     /// be the last record for an hour, and a crash must cost neither.
     pub fn is_boundary(&self) -> bool {
-        matches!(self, Record::Activity { observation } if observation.is_boundary())
+        matches!(self, Record::Activity { observation, .. } if observation.is_boundary())
             || matches!(
                 self,
                 Record::Prompt { .. }
@@ -1846,6 +2001,57 @@ mod tests {
             format!("continued on gpu · qwen3-coder-30b{tail}")
         );
         assert_eq!(handover_notice(Provider::Codex, None), format!("continued on Codex · default{tail}"));
+    }
+
+    /// A log's first line that does not parse is where it ends, so what a
+    /// Ferrite from before these lines knows must read each of them.
+    #[test]
+    fn an_older_ferrite_reads_what_ferrite_says_and_ends() {
+        #[derive(Debug, PartialEq, Deserialize)]
+        #[serde(tag = "type", rename_all = "snake_case")]
+        enum Older {
+            ContentBoundary,
+            Activity { observation: Observation },
+        }
+        #[derive(Debug, PartialEq, Deserialize)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        enum Observation {
+            MainContent { id: Option<String>, event: Event },
+        }
+        #[derive(Debug, PartialEq, Deserialize)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        enum Event {
+            Notice { text: String },
+        }
+        let notice = |text: &str| Older::Activity {
+            observation: Observation::MainContent {
+                id: None,
+                event: Event::Notice { text: text.into() },
+            },
+        };
+        let answered = Input::Answered { allowed: false, tool_name: "Bash".into() };
+        for (input, older) in [
+            (Input::Retired, Older::ContentBoundary),
+            (Input::Revived, Older::ContentBoundary),
+            (Input::Notice("slow".into()), notice("slow")),
+            (answered, notice("denied Bash")),
+        ] {
+            let line = serde_json::to_string(&LogRecord::of(&input, None).unwrap()).unwrap();
+            assert_eq!(serde_json::from_str::<Older>(&line).unwrap(), older, "{line}");
+            let read: LogRecord = serde_json::from_str(&line).unwrap();
+            let again = LogRecord::of(&read.input().unwrap(), None);
+            assert_eq!(again, Some(read), "{line}");
+        }
+
+        let agent = Subject::Subagent(AgentKey::from_stored("a".into()));
+        let ran = Duration::from_millis(7);
+        let stopped = [(Subject::Main, "b".into(), ran), (agent, "c".into(), ran)];
+        let mut line = Record::over(Over::Session);
+        assert!(line.stop(&stopped));
+        let line = serde_json::to_string(&line).unwrap();
+        assert_eq!(serde_json::from_str::<Older>(&line).unwrap(), Older::ContentBoundary);
+        let read: LogRecord = serde_json::from_str(&line).unwrap();
+        assert!(read.durations().eq(stopped));
     }
 
     #[test]

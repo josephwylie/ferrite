@@ -304,6 +304,69 @@ fn a_restart_that_cannot_relaunch_carries_on_here() {
     assert_eq!(harness.server.join().unwrap(), 0);
 }
 
+/// A hand-off as the build before the Server opened a Thread by pages wrote
+/// it (`main` at 4bf08d4aa): the first test above run there to its restart,
+/// its file and its Store copied as its successor was given it. The Store's
+/// path reads `@STORE@`.
+const HANDED_OVER: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/tests/fixtures/handoff-v1");
+
+/// An update to this build from that one hands over the turn that runs: the
+/// window resumes from the ring, the question asked there is answered here,
+/// and the turn goes on to its end.
+#[test]
+fn a_server_before_pages_hands_its_running_turn_to_this_one() {
+    let dir = scratch("handover-before-pages");
+    let (store, written) = (dir.join("threads"), Path::new(HANDED_OVER));
+    std::fs::create_dir_all(store.join("1")).unwrap();
+    for file in ["log.jsonl", "queue.json", "announced.json"] {
+        let file = Path::new("1").join(file);
+        std::fs::copy(written.join("store").join(&file), store.join(file)).unwrap();
+    }
+    let path = serde_json::to_string(&store).unwrap();
+    let handoff = std::fs::read_to_string(written.join("handoff.json")).unwrap();
+    let file = dir.join("handoff.json");
+    std::fs::write(&file, handoff.replace("@STORE@", path.trim_matches('"'))).unwrap();
+    let taken = handoff::take(&file, Some(std::process::id())).unwrap();
+    assert!(!file.exists(), "it says it took it");
+
+    let (spawn, sessions) = Spawn::new(None);
+    let (provider, pipe) = doorbell::channel();
+    spawn.parked.pipes.lock().unwrap().insert(0, pipe);
+    let peers = Arc::new(crate::peers::Peers::new(dir.clone()));
+    let base = store.clone();
+    let harness = launch(dir.clone(), &base, (spawn, sessions), peers, taken, Tuning::default(), Box::new(|_| {}));
+
+    let thread = ThreadId::new(1);
+    let mut window = attach(&harness.address);
+    window.watch(thread, Some(Resume { boot_id: window.boot_id.clone(), after: 2 }));
+    window.until(heard(thread, "BEFORE-RESTART"));
+    assert_eq!(window.histories, 0, "resumed from the ring");
+    // The question's handle is of the Session's generation, which a history says.
+    let mut window = attach(&harness.address);
+    window.watch(thread, None);
+    provider.send(text("AFTER-RESTART ")).unwrap();
+    window.until(heard(thread, "AFTER-RESTART"));
+    let handle = pending_handle(&mut window, thread, None);
+    let answered = window.command(2, allow(thread, &handle));
+    assert!(matches!(answered, ServerMessage::Reply { error: None, .. }), "{answered:?}");
+    assert_eq!(harness.answers.lock().unwrap().len(), 1, "it reached the provider");
+    provider.send(turn_ended()).unwrap();
+    let client_id = "00006284-0001-4000-8003-f989951d647c".into();
+    let started = ferrite_core::QueueEvent::Started { historical: false, client_id, text: None };
+    provider.send(SessionEvent::Queue(started)).unwrap();
+    window.until(heard(thread, "QUEUED-PROMPT"));
+    provider.send(turn_ended()).unwrap();
+    window.until(|window| window.mirrors.view(thread).is_some_and(|view| !view.busy()));
+    window.command(3, Op::Send { thread, text: "again".into(), prompt_id: None });
+    assert_eq!(told_prompts(&harness, 1), ["again"], "the same agent goes on");
+    window.command(4, Op::Stop { when: When::Now });
+    assert_eq!(harness.server.join().unwrap(), 0);
+    for text in ["BEFORE-RESTART", "AFTER-RESTART", "QUEUED-PROMPT", "again"] {
+        assert_eq!(logged(&dir, thread, text), 1, "{text} logged once");
+    }
+    assert_eq!(logged(&dir, thread, "\"type\":\"turn_ended\""), 2, "each turn ended once");
+}
+
 /// A Thread that still cannot be frozen when the quiesce runs out is left
 /// out: it ends, its Decision closes as `server_restart`, and the successor
 /// reopens it with nothing running, its turn read as interrupted, while the

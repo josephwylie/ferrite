@@ -38,6 +38,7 @@ mod machine_restart;
 mod remote_handover;
 mod remote_operations;
 mod older_build;
+mod open_files;
 mod owned;
 mod restart;
 mod peers;
@@ -5862,7 +5863,14 @@ fn a_thread_read_back_stays_held_a_minute() {
 fn a_revived_thread_is_still_held_when_its_window_watches_it() {
     let (mut engine, thread, _, clock, _providers) = let_go("revive-then-watch");
     engine.park(thread).unwrap();
-    engine.take_messages();
+    // Its row in the list of parked Threads is read off the pump: not in what
+    // is counted below.
+    let deadline = Instant::now() + PATIENCE;
+    let listed = |message: &ServerMessage| matches!(message, ServerMessage::Parked { threads, .. } if !threads.is_empty());
+    while !engine.take_messages().iter().any(listed) {
+        assert!(Instant::now() < deadline, "its row never came");
+        engine.pump();
+    }
 
     let start = engine.log_bytes_read();
     engine.saved(|why| why, |engine| engine.revive(thread, None).map_err(|error| error.to_string())).unwrap();
@@ -5886,47 +5894,19 @@ fn a_revived_thread_is_still_held_when_its_window_watches_it() {
     );
 }
 
-/// The API's read of a let-go Thread takes its log to read on another
-/// thread: the pump reads none of it, and the Thread stays let go.
+/// The API's read of a let-go Thread is of its log, off the pump, and the
+/// Thread stays let go.
 #[test]
-fn a_read_of_a_let_go_thread_reads_nothing_on_the_pump() {
+fn a_read_of_a_let_go_thread_leaves_it_let_go() {
     let (mut engine, thread, before, _clock, _providers) = let_go("read-off-pump");
 
-    let start = engine.log_bytes_read();
-    let read_back = engine.read_back_later(thread).expect("let go");
+    let read = engine.read_log(thread, |pages, end| pages.last_rows(end, |_| false));
+    let rows = read.expect("open").recv().unwrap().unwrap();
+    let said: Vec<_> = rows.iter().map(|row| format!("{:?}", row.body)).collect();
+    assert_eq!(said, before, "it reads as a hold would read it");
     engine.pump();
     engine.take_messages();
-    assert_eq!(engine.log_bytes_read(), start, "the pump read none of the log");
     assert!(said_in(&engine, thread).is_empty(), "still let go");
-
-    let said = std::thread::spawn(move || {
-        let read = read_back.read().unwrap();
-        let blocks = read.view().main().transcript().blocks();
-        blocks.iter().map(|block| format!("{:?}", block.body)).collect::<Vec<_>>()
-    })
-    .join()
-    .unwrap();
-    assert_eq!(said, before, "it reads as a hold would read it");
-    assert!(engine.log_bytes_read() > start);
-
-    engine.set_watched([thread].into());
-    assert!(engine.read_back_later(thread).is_none(), "a held Thread is read where it is");
-}
-
-/// What a read off the pump read back is held, so the next read reads
-/// none of the log, as a read on the pump held it before.
-#[test]
-fn a_thread_read_off_the_pump_is_held_for_the_next_read() {
-    let (mut engine, thread, before, _clock, _providers) = let_go("read-then-read");
-
-    let read_back = engine.read_back_later(thread).expect("let go");
-    let read = std::thread::spawn(move || read_back.read().unwrap()).join().unwrap();
-    let start = engine.log_bytes_read();
-    engine.adopt(read);
-    assert_eq!(said_in(&engine, thread), before, "held as a hold reads it");
-    assert!(engine.read_back_later(thread).is_none(), "the next read is read where it is");
-    engine.set_watched([thread].into());
-    assert_eq!(engine.log_bytes_read(), start, "and reads none of the log");
 }
 
 /// A read off the pump that a hold overtook is dropped: the Thread holds
@@ -5935,9 +5915,13 @@ fn a_thread_read_off_the_pump_is_held_for_the_next_read() {
 fn a_read_off_the_pump_is_dropped_once_the_thread_is_held() {
     let (mut engine, thread, before, _clock, _providers) = let_go("read-overtaken");
 
-    let read_back = engine.read_back_later(thread).expect("let go");
+    let read = engine.ready(thread).expect("let go");
     engine.set_watched([thread].into());
-    engine.adopt(read_back.read().unwrap());
+    engine.rename_thread(thread, "Renamed").unwrap();
+    while read.poll().is_none() {
+        engine.settle_saves();
+        std::thread::sleep(Duration::from_millis(1));
+    }
     assert_eq!(said_in(&engine, thread), before);
 }
 

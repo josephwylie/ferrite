@@ -1749,7 +1749,7 @@ mod tests {
             "past answer",
         ));
         let mut activity = Activity::default();
-        activity.apply(ActivityInput::Connect { generation: 1 });
+        activity.apply(ActivityInput::connect(1));
         for event in discovered.events.into_iter().chain(response.events) {
             if let SessionEvent::Activity(event) = event {
                 activity.apply(ActivityInput::Observe {
@@ -1814,7 +1814,7 @@ mod tests {
         ));
         let root = router.root.clone().unwrap();
         let mut activity = Activity::default();
-        activity.apply(ActivityInput::Connect { generation: 1 });
+        activity.apply(ActivityInput::connect(1));
         for event in events {
             let at = Instant::now();
             activity.apply(match event {

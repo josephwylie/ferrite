@@ -27,7 +27,7 @@ fn world(name: &str) -> (Cockpit, ProjectKey, ThreadKey) {
     let mine = core
         .open(core.first_machine(), Provider::Claude, WorkspaceChoice::Main { checkout: here() })
         .unwrap();
-    did_something_now(&dir, mine);
+    did_something_now(&mut core, mine);
     let project = core.project_of(mine).unwrap();
     core.fixture_live_factory();
     (core, project, mine)

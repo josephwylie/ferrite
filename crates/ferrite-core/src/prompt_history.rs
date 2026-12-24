@@ -19,6 +19,15 @@ impl PromptHistory {
         }
     }
 
+    pub fn entries(&self) -> &[String] {
+        &self.entries
+    }
+
+    /// The last one sent.
+    pub fn latest(&self) -> Option<&str> {
+        self.entries.last().map(String::as_str)
+    }
+
     pub fn has_entries(&self) -> bool {
         !self.entries.is_empty()
     }

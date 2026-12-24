@@ -69,6 +69,10 @@ impl ServerProcess {
         let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
     }
 
+    pub fn id(&self) -> u32 {
+        self.0.id()
+    }
+
     /// `counter` is a property of PowerShell's `Get-Process`; elsewhere than
     /// on Windows this is NaN.
     pub fn working_set_mb(&self, counter: &str) -> f64 {

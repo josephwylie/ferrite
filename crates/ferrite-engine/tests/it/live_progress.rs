@@ -49,7 +49,7 @@ fn probe(provider: &str) {
     };
     let prompt = "Read README.md and notes.txt in this directory, using your native file-reading tools. Briefly say what you are checking as you work. Then give one sentence explaining their shared requirement. Do not edit files, launch subagents, or search the internet.";
     let mut activity = Activity::default();
-    activity.apply(ActivityInput::Connect { generation: 1 });
+    activity.apply(ActivityInput::connect(1));
     activity.apply(ActivityInput::Main {
         input: Input::Prompt(prompt.into()),
         at: Instant::now(),

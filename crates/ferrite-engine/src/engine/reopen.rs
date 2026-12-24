@@ -1,14 +1,13 @@
-//! Reopening a parked Thread (ADR 0018, 0032). The read (its log read from
-//! the bounded base, its history replayed, its own files amended and
-//! marked open) touches nothing of the Engine's, so it runs on a thread of
-//! its own and the Engine only takes the Thread in. Until then the Thread
-//! is `opening`: whoever holds the Engine keeps what is asked of it, in
-//! order, for when it is open.
+//! Reopening a parked Thread (ADR 0018, 0032). The read (its log indexed and
+//! its newest page read, its own files amended and marked open) touches
+//! nothing of the Engine's, so it runs on a thread of its own and the Engine
+//! only takes the Thread in. Until then the Thread is `opening`: whoever holds
+//! the Engine keeps what is asked of it, in order, for when it is open.
 
 use std::sync::mpsc::{Receiver, TryRecvError};
 
 use super::*;
-use crate::store::{LogAt, ResumePoint, Revival};
+use crate::store::{LogAt, Reopening, ResumePoint};
 
 pub type Reading = Receiver<Result<Reopened, LoadError>>;
 
@@ -49,11 +48,9 @@ pub struct Reopen {
 /// A parked Thread read (`Reopen::read`), for the Engine to take in.
 pub struct Reopened {
     thread: ThreadId,
-    /// Its log as read, the writer still in it.
-    revival: Revival,
-    /// Its history replayed.
     start: Start,
-    resume: Option<String>,
+    /// How it goes on with its provider, as its log says it.
+    going_on: Reopening,
     agent_args: Option<launch_args::LaunchArgs>,
     /// What its first Session starts with.
     first_args: Option<launch_args::LaunchArgs>,
@@ -64,22 +61,23 @@ impl Reopen {
         read_apart(move || self.read())
     }
 
-    /// Read the Thread's log from its bounded base and replay it with
-    /// nothing running, amend what reopening changes, and mark it open.
+    /// Read what the Thread goes on from off its log, with nothing running,
+    /// amend what reopening changes, and mark it open.
     pub fn read(self) -> Result<Reopened, LoadError> {
         ferrite_core::disk::pump::waits();
         let Self {
             thread,
-            writer,
+            mut writer,
             launch,
             store,
             boot,
             registry,
         } = self;
-        // Bounded: what Activity retains, not the whole log (ADR 0009).
-        let mut revival = store.revive_on(thread, writer)?;
-        let snapshot = revival.snapshot();
-        let provider = snapshot.provider();
+        store.open_taken(thread, &writer)?;
+        let mut pages = store.log_pages(thread, &writer);
+        let mut going_on = pages.reopening()?;
+        let facts = writer.facts();
+        let provider = facts.provider;
         // The board may still remember the Provider from before a handover.
         // Its flags and resume id belong to that Provider alone;
         // keep the Thread's current conversation and saved launch instead.
@@ -88,26 +86,24 @@ impl Reopen {
                 .launch_provider
                 .is_none_or(|target| target == provider)
         });
-        let workspace = snapshot.workspace();
-        let resume = match &launch {
-            Some(launch) => launch.resume.clone(),
-            None => snapshot.resume_target().map(str::to_string),
-        };
+        if let Some(launch) = &launch {
+            going_on.resume = launch.resume.clone();
+        }
         // A worktree the agent made and the Thread followed into is the
         // agent's, not Ferrite's: gone while parked, the Thread goes back
         // to main rather than rebuilding somebody else's tree. Ferrite's
         // own (registered, or pre-registry under the store) are recreated
         // when its Session starts, as ever.
-        if let Some(WorkspaceBinding::Worktree { repo, path }) = &workspace {
+        if let Some(WorkspaceBinding::Worktree { repo, path }) =
+            facts.workspace.as_ref().map(PersistedBinding::live)
+        {
             if !path.exists()
-                && registry.branch_for(path).is_none()
+                && registry.branch_for(&path).is_none()
                 && !path.starts_with(store.dir())
             {
-                let main = WorkspaceBinding::Main {
-                    checkout: repo.clone(),
-                };
+                let main = WorkspaceBinding::Main { checkout: repo };
                 let bound = PersistedBinding::from_live(&main);
-                revival.writer().amend(|facts| facts.workspace = Some(bound))?;
+                writer.amend(|facts| facts.workspace = Some(bound))?;
             }
         }
         let saved = launch_args::path(store.dir(), thread);
@@ -135,23 +131,40 @@ impl Reopen {
                 .map_err(io::Error::other)?;
         }
         if retuned {
-            revival.writer().amend(|facts| {
+            writer.amend(|facts| {
                 facts.model = named.model.or(facts.model.take());
                 facts.effort = named.effort.or(facts.effort.take());
             })?;
         }
 
-        let mut start = Start::read(boot, &store, revival.snapshot());
+        let announced = announced::Announced::open(&store, thread);
+        let mut activity = Journaled::new(Reader::open(pages.opening(None)?), boot);
+        for input in goes_on(&announced) {
+            activity.hear(input, &mut writer);
+        }
+        let native_queue = queue::Queue::read(
+            std::mem::take(&mut going_on.held),
+            std::mem::take(&mut going_on.sent),
+        );
+        let mut start = Start {
+            generation: next_generation(),
+            activity,
+            desk: Desk::new(pages),
+            writer,
+            native_queue,
+            announced,
+        };
+        if let Some(kept) = store.unread_queue(thread) {
+            start.say(format!(
+                "the prompts queued before Ferrite was updated could not be read; they are kept in {}",
+                kept.display()
+            ));
+        }
         if let Some(error) = unreadable_args {
             start.say(format!(
                 "the launch arguments saved for this Thread could not be read ({error}); \
                  its agent started without them"
             ));
-        }
-        let read_at = ferrite_core::clock::instant();
-        let servers = start.announced.mcp_servers().to_vec();
-        for input in read_back_inputs(revival.activity_inputs(), servers, read_at) {
-            start.activity.apply(input);
         }
         for kept in store.pending_records(thread) {
             start.say(format!(
@@ -160,19 +173,31 @@ impl Reopen {
                 kept.display()
             ));
         }
-        start.activity.apply(ActivityInput::Connect {
-            generation: start.generation,
-        });
+        start.take(ActivityInput::connect(start.generation));
+        // Whoever watches it from here on is given its history, and nobody
+        // watched it parked.
+        start.activity.applied.clear();
+        start.activity.reset = false;
         store.mark_open(thread)?;
         Ok(Reopened {
             thread,
-            revival,
             start,
-            resume,
+            going_on,
             agent_args,
             first_args,
         })
     }
+}
+
+/// What a Thread read off its log hears first: nothing runs in it, and what
+/// its last Session announced still stands (ADR 0032).
+pub(super) fn goes_on(announced: &announced::Announced) -> impl Iterator<Item = ActivityInput> {
+    let at = ferrite_core::clock::instant();
+    let servers = announced.mcp_servers().to_vec();
+    let announced = (!servers.is_empty())
+        .then_some(Input::Event(SessionEvent::McpServers { servers }));
+    let inputs = std::iter::once(Input::Revived).chain(announced);
+    inputs.map(move |input| ActivityInput::Main { input, at })
 }
 
 /// What `read` gives, on a thread of its own: it may wait for the disk.
@@ -190,8 +215,8 @@ fn stopped() -> LoadError {
 }
 
 impl Engine {
-    /// Reopen a parked Thread: its history is replayed from the log into a
-    /// fresh Transcript, with nothing running in it (ADR 0032). Its Session
+    /// Reopen a parked Thread at the newest page of its log, with nothing
+    /// running in it (ADR 0032). Its Session
     /// starts when the Thread is used, told where to resume. Whoever asked
     /// is owed that it is open.
     ///
@@ -283,15 +308,15 @@ impl Engine {
         self.reopen_with(thread, None)
     }
 
-    /// Take in a Thread read with no window to watch it. Nobody holds any
-    /// of its history yet, so none of it goes out (`publish`), and it is
-    /// let go to its digest as soon as that is published: a launch holds
-    /// only the Threads it is reading.
-    pub fn take_unwatched(&mut self, mut reopened: Reopened) -> Result<(), LoadError> {
-        reopened.start.activity.settle();
+    /// Take in a Thread read with no window to watch it: what was read of its
+    /// log is let go here, and the rest, to its digest, as soon as that is
+    /// published. A launch holds only the Threads it is reading.
+    pub fn take_unwatched(&mut self, reopened: Reopened) -> Result<(), LoadError> {
         let thread = reopened.thread;
         self.take_in(reopened)?;
-        self.threads.get_mut(&thread).expect("taken in").read_back_at = None;
+        let state = self.threads.get_mut(&thread).expect("taken in");
+        state.read_back_at = None;
+        state.desk.let_go_unused(Duration::ZERO);
         Ok(())
     }
 
@@ -327,31 +352,29 @@ impl Engine {
         &mut self,
         Reopened {
             thread,
-            mut revival,
             start,
-            resume,
+            going_on,
             agent_args,
             first_args,
         }: Reopened,
     ) -> Result<Option<launch_args::LaunchArgs>, LoadError> {
         self.refuse_open(thread)?;
-        let writer = revival.take_writer();
-        let snapshot = revival.snapshot();
-        let mut state = Thread::fresh(start, None, writer, resume);
+        let mut state = Thread::fresh(start, None, going_on.resume);
         state.follow(&self.active_accounts);
         state.agent_args = agent_args;
         // A switch whose carry never went out (parked before the next
         // prompt) still owes it: the new Provider has heard nothing yet.
-        if let Some(handover) = revival.owed_handover() {
-            state.carry = Some(carry_digest(handover.from, &handover.exchanges));
-        }
-        state.prompt_history = PromptHistory::new(snapshot.prompt_texts());
-        state.resume_at = snapshot.resume_at();
-        state.first_prompt_sent = revival.prompted();
+        let owed = going_on.owed.as_ref();
+        state.carry = owed.map(|switch| carry_digest(switch.from, &switch.exchanges));
+        state.prompt_history = PromptHistory::new(going_on.prompts);
+        state.resume_at = going_on.resume_at;
+        state.first_prompt_sent = going_on.prompted;
         // It is not let go again for a while.
         state.read_back_at = Some(ferrite_core::clock::instant());
 
         let asks = state.native_queue.next_session_says(&state.goes_on_as());
+        // One that watched its earlier life has not all of this one.
+        self.published.entry(thread).or_default().seq += 1;
         self.threads.insert(thread, state);
         self.note_open(thread);
         // Only a running agent says which it still has, and sends those.

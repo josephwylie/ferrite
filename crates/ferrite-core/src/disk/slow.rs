@@ -4,8 +4,8 @@
 //! question about a path) take at least [`delay`]; a write to the page cache does not. A log write also
 //! waits for a sync of the same open file, as Windows makes it: a cloned
 //! handle is the same kernel file object, which runs one call at a time. So
-//! does opening that file by its path, which Windows holds until the sync
-//! is over.
+//! does opening, reading or closing that file through a handle of its own,
+//! which Windows may hold until the sync is over.
 //! With no delay set, every call takes what the real disk takes.
 //!
 //! It is also where a test stops the writers, as a crash would
@@ -57,6 +57,10 @@ struct Syncing {
 
 struct Disk {
     delay: Duration,
+    /// How much longer a log takes to be opened for a read.
+    reading: Duration,
+    /// How much longer one that was read takes to be closed.
+    closing: Duration,
     syncing: Vec<Syncing>,
     /// `None` until it is first asked for.
     took: Option<Vec<Took>>,
@@ -74,6 +78,8 @@ struct Disk {
 
 static DISK: Mutex<Disk> = Mutex::new(Disk {
     delay: Duration::ZERO,
+    reading: Duration::ZERO,
+    closing: Duration::ZERO,
     syncing: Vec::new(),
     took: None,
     steps: None,
@@ -97,6 +103,32 @@ fn disk() -> MutexGuard<'static, Disk> {
 /// From now on, each call that waits for the drive takes `delay` more.
 pub fn delay(delay: Duration) {
     disk().delay = delay;
+}
+
+/// From now on, each log opened to be read takes `delay` more, as one that is
+/// long does.
+pub fn reading(delay: Duration) {
+    disk().reading = delay;
+}
+
+/// From now on, each log that was read takes `delay` more to be closed, as
+/// one behind a sync does on Windows.
+pub fn closing(delay: Duration) {
+    disk().closing = delay;
+}
+
+/// The log at `path` is about to be opened to be read.
+pub fn open_log(path: &Path) {
+    drop(beside(path));
+    let delay = disk().reading;
+    std::thread::sleep(delay);
+}
+
+/// The log at `path`, which was read, is about to be closed.
+pub fn close_log(path: &Path) {
+    drop(beside(path));
+    let delay = disk().closing;
+    std::thread::sleep(delay);
 }
 
 /// Every call that returned since this was last asked, in that order; the
@@ -197,6 +229,47 @@ pub fn renaming(from: &Path, to: &Path, rename: impl FnOnce() -> io::Result<()>)
 #[cfg(not(windows))]
 pub fn renaming(_: &Path, _: &Path, rename: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
     rename()
+}
+
+/// The files under `dir` this process holds open now, each as often as it is
+/// open. An operating system allows a process only so many: macOS 256, unless
+/// it asks for more.
+pub fn open_files(dir: &Path) -> io::Result<Vec<PathBuf>> {
+    let dir = std::fs::canonicalize(dir)?;
+    Ok(all_open()?.into_iter().filter(|file| file.starts_with(&dir)).collect())
+}
+
+/// Handles are named by small multiples of four, and one not in use answers at
+/// once that it is not.
+#[cfg(windows)]
+fn all_open() -> io::Result<Vec<PathBuf>> {
+    use windows_sys::Win32::Storage::FileSystem::{GetFileType, FILE_TYPE_DISK};
+    // SAFETY: it only asks what a handle is.
+    let on_disk = |handle: &usize| unsafe { GetFileType(*handle as _) == FILE_TYPE_DISK };
+    Ok((4..1 << 18).step_by(4).filter(on_disk).filter_map(path).collect())
+}
+
+#[cfg(unix)]
+fn all_open() -> io::Result<Vec<PathBuf>> {
+    let open = std::fs::read_dir("/dev/fd")?;
+    Ok(open.flatten().filter_map(|fd| path_of(fd.file_name().to_str()?.parse().ok()?)).collect())
+}
+
+#[cfg(target_os = "macos")]
+fn path_of(fd: i32) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    let mut name = vec![0u8; libc::PATH_MAX as usize];
+    // SAFETY: the buffer is as long as the call asks; a refused one answers -1.
+    if unsafe { libc::fcntl(fd, libc::F_GETPATH, name.as_mut_ptr()) } == -1 {
+        return None;
+    }
+    name.truncate(name.iter().position(|byte| *byte == 0)?);
+    Some(std::ffi::OsString::from_vec(name).into())
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn path_of(fd: i32) -> Option<PathBuf> {
+    std::fs::read_link(format!("/proc/self/fd/{fd}")).ok()
 }
 
 /// Whether a sync is running.
@@ -301,8 +374,9 @@ pub fn log(file: &File) -> Running {
     behind(Call::Log, |sync| same_open_file(sync.file, file))
 }
 
-/// The file at `path` is about to be opened, if only to ask its time.
-pub fn open(path: &Path) -> Running {
+/// The file at `path` is about to be opened, if only to ask its time, or read
+/// or closed through a handle that no sync runs through.
+pub fn beside(path: &Path) -> Running {
     let asked = std::path::absolute(path).ok();
     behind(Call::Look, |sync| {
         // One file in one Store: its folder's and its own name tell it.
@@ -373,7 +447,7 @@ fn path(file: usize) -> Option<PathBuf> {
         .then(|| std::ffi::OsString::from_wide(&name[..len]).into())
 }
 
-/// Elsewhere an open does not wait for a sync of its file.
+/// Elsewhere another handle does not wait for a sync of its file.
 #[cfg(not(windows))]
 fn path(_: usize) -> Option<PathBuf> {
     None

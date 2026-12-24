@@ -3096,6 +3096,10 @@ pub enum Live {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         subject: Option<WireSubject>,
         decision: WireDecision,
+        /// It waited before the client came, and the history before this has
+        /// what was said of it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        pending: bool,
     },
     DecisionReply {
         id: String,
@@ -3531,10 +3535,15 @@ pub fn outgoing(input: &ActivityInput, duration: Option<Duration>) -> Outgoing {
         .map_or(Outgoing::Local, |record| {
             Outgoing::Input(WireInput::Replay(WireRecord::Known(Box::new(record))))
         }),
-        ActivityInput::Connect { generation } => live(Live::Connect {
+        ActivityInput::Connect { generation, .. } => live(Live::Connect {
             generation: *generation,
         }),
-        ActivityInput::Disconnect => live(Live::Disconnect),
+        ActivityInput::Disconnect { .. } => live(Live::Disconnect),
+        ActivityInput::Pending { subject, decision } => live(Live::Decision {
+            subject: subject.as_ref().map(Into::into),
+            decision: decision.into(),
+            pending: true,
+        }),
         ActivityInput::Prompted(subject) => live(Live::Prompted {
             subject: subject.into(),
         }),
@@ -3575,16 +3584,24 @@ fn durations(calls: &BTreeMap<String, u64>) -> HashMap<String, Duration> {
 }
 
 fn main_outgoing(input: &Input, duration: Option<Duration>) -> Outgoing {
+    // The log keeps these in words an older Ferrite reads; live they have
+    // their own.
+    let live = match input {
+        Input::Notice(text) => Some(Live::Notice {
+            text: text.clone(),
+            replayed: false,
+        }),
+        Input::Revived => Some(Live::Revived),
+        _ => None,
+    };
+    if let Some(live) = live {
+        return Outgoing::Input(WireInput::Live(live));
+    }
     if let Some(record) = LogRecord::of(input, duration) {
         return Outgoing::Input(WireInput::Record(WireRecord::Known(Box::new(record))));
     }
     let live = match input {
-        Input::Notice(text) => Live::Notice {
-            text: text.clone(),
-            replayed: false,
-        },
-        Input::Revived => Live::Revived,
-        Input::Retired | Input::Joined { .. } => return Outgoing::Local,
+        Input::Joined { .. } => return Outgoing::Local,
         Input::Event(SessionEvent::ToolDraft { id, name, input }) => {
             return Outgoing::ToolDraft {
                 id: id.clone(),
@@ -3637,11 +3654,9 @@ fn main_outgoing(input: &Input, duration: Option<Duration>) -> Outgoing {
             message: message.clone(),
         },
         // Queue acknowledgements and scheduled work are the Thread's state,
-        // not its Activity's; the highlighter is each side's own; `Answered`
-        // is Activity's.
+        // not its Activity's; the highlighter is each side's own.
         Input::Event(SessionEvent::Queue(_) | SessionEvent::ScheduledWork { .. })
-        | Input::Highlighted { .. }
-        | Input::Answered { .. } => return Outgoing::Local,
+        | Input::Highlighted { .. } => return Outgoing::Local,
         // Named, not caught: an event added to `SessionEvent` must be
         // placed here, kept by the log, live or local, before it builds.
         Input::Event(
@@ -3670,6 +3685,10 @@ fn main_outgoing(input: &Input, duration: Option<Duration>) -> Outgoing {
             | SessionEvent::ContextDetails { .. }
             | SessionEvent::Closed { .. },
         )
+        | Input::Notice(_)
+        | Input::Answered { .. }
+        | Input::Retired
+        | Input::Revived
         | Input::Prompt(_)
         | Input::Wake(_)
         | Input::PromptObservation { .. }
@@ -3685,6 +3704,7 @@ fn live_activity(event: &ActivityEvent) -> Option<Live> {
         ActivityEvent::Decision { subject, decision } => Live::Decision {
             subject: subject.as_ref().map(Into::into),
             decision: decision.into(),
+            pending: false,
         },
         ActivityEvent::DecisionReply { id, error } => Live::DecisionReply {
             id: id.clone(),
@@ -3744,8 +3764,9 @@ pub fn incoming(
                 },
                 Live::Connect { generation } => ActivityInput::Connect {
                     generation: *generation,
+                    at,
                 },
-                Live::Disconnect => ActivityInput::Disconnect,
+                Live::Disconnect => ActivityInput::Disconnect { at },
                 Live::Prompted { subject } => ActivityInput::Prompted(subject.try_into().ok()?),
                 Live::AnswerSubmitted { handle } => ActivityInput::AnswerSubmitted {
                     handle: handle.into(),
@@ -3758,13 +3779,21 @@ pub fn incoming(
                 Live::DecisionRequested { decision } => main(SessionEvent::DecisionRequested {
                     decision: decision.try_into().ok()?,
                 }),
-                Live::Decision { subject, decision } => observe(ActivityEvent::Decision {
-                    subject: match subject {
+                Live::Decision {
+                    subject,
+                    decision,
+                    pending,
+                } => {
+                    let subject = match subject {
                         Some(subject) => Some(subject.try_into().ok()?),
                         None => None,
-                    },
-                    decision: decision.try_into().ok()?,
-                }),
+                    };
+                    let decision = decision.try_into().ok()?;
+                    match pending {
+                        true => ActivityInput::Pending { subject, decision },
+                        false => observe(ActivityEvent::Decision { subject, decision }),
+                    }
+                }
                 Live::DecisionReply { id, error } => observe(ActivityEvent::DecisionReply {
                     id: id.clone(),
                     error: error.clone(),

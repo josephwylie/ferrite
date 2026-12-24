@@ -633,12 +633,17 @@ fn a_failed_amendment_never_lands_later() {
     store.faults().fail_commit.store(true, Ordering::SeqCst);
     assert!(amend(&mut writer, |facts| facts.title = Some("refused".into())).is_err());
     store.faults().fail_commit.store(false, Ordering::SeqCst);
-    assert_eq!(fs::read(&log).unwrap(), before, "taken back off the log");
+    let after = fs::read(&log).unwrap();
+    assert!(after.starts_with(&before));
 
-    writer.record_prompt("later");
+    let later = writer.record_prompt("later").unwrap();
     writer.record_event(&turn_end(), None);
     writer.write_fully().unwrap();
-    assert!(!fs::read_to_string(&log).unwrap().contains("refused"));
+    let after = fs::read_to_string(&log).unwrap();
+    assert!(!after.contains("refused"), "taken back off the log");
+    assert!(after[later.offset() as usize..].starts_with(r#"{"type":"prompt","text":"later"#));
+    // Where it would stand is a line that says nothing.
+    assert_eq!(store.load(id).unwrap().activity_inputs().len(), 4);
     assert_eq!(store.peek(id).unwrap().title, None);
 }
 
@@ -869,11 +874,13 @@ fn tail_counts_agree_with_a_full_load() {
                             session_id: format!("s-{step}"),
                         },
                         None,
-                    ),
-                1 => writer.write_fully().unwrap(),
-                2 => writer.record_event(&turn_end(), None),
-                _ => writer.record_prompt(&format!("p{step}")),
+                    )
+                    .map(drop),
+                1 => Some(writer.write_fully().unwrap()),
+                2 => writer.record_event(&turn_end(), None).map(drop),
+                _ => writer.record_prompt(&format!("p{step}")).map(drop),
             }
+            .unwrap();
         }
         writer.write_now().unwrap();
         let summary = store.peek(id).unwrap().summary.unwrap();
@@ -982,7 +989,7 @@ fn a_mark_never_follows_half_a_record() {
     writer.record_prompt("torn");
     assert!(writer.write_now().is_err());
     store.faults().fail_sync.store(false, Ordering::SeqCst);
-    while writer.disk(|disk| disk.next_sync().unwrap()).is_some() {
+    while writer.disk(|disk| disk.next_sync()).is_some() {
         std::thread::sleep(std::time::Duration::from_millis(5));
         writer.log.sync();
     }
@@ -1133,10 +1140,12 @@ fn hand_over_in_some_order(seed: u64) {
     for step in 0..150 {
         let (id, writer, handed) = &mut threads[roll(3) as usize];
         let word = format!("<{step}>");
-        let open = writer.get_or_insert_with(|| store.revive(*id).unwrap().take_writer());
+        let open = writer.get_or_insert_with(|| store.writer(*id).unwrap());
         match roll(8) {
-            0 | 1 => open.record_prompt(&word),
-            2..=4 => open.record_event(&SessionEvent::TextDelta { text: word.clone() }, None),
+            0 | 1 => drop(open.record_prompt(&word)),
+            2..=4 => {
+                open.record_event(&SessionEvent::TextDelta { text: word.clone() }, None);
+            }
             5 => {
                 let title = Some(word.clone());
                 receipts.extend(open.amend(|facts| facts.title = title).unwrap());
@@ -1216,6 +1225,59 @@ fn a_thinking_estimate_is_never_logged() {
     let log = lines(&dir.join(id.to_string()).join("log.jsonl"));
     assert!(log.iter().all(|line| !line.contains("1400")), "{log:?}");
     assert_eq!(store.load(id).unwrap().prompt_texts(), vec!["think"]);
+}
+
+/// The place a line was told at while it was buffered is where it stands,
+/// whatever joined it, and whatever else was appended meanwhile: marks and
+/// amendments.
+#[test]
+fn a_line_stands_where_the_writer_said_it_would() {
+    let dir = scratch("place");
+    let limits = ferrite_core::activity::ActivityLimits::default();
+    let store = Store::with_flush_interval(&dir, std::time::Duration::from_secs(3600))
+        .unwrap()
+        .scaled(512, limits);
+    let (id, mut writer) = store.create(Provider::Claude, None, main()).unwrap();
+    let mut told = Vec::new();
+    for at in 0..400u64 {
+        let text = format!("[{at}]");
+        let event = match at % 7 {
+            0 => SessionEvent::ToolOutputDelta {
+                id: text.clone(),
+                text: "out".into(),
+            },
+            6 if at % 3 == 0 => SessionEvent::Closed {
+                reason: text.clone(),
+            },
+            _ => SessionEvent::TextDelta { text: text.clone() },
+        };
+        let place = writer.record_event(&event, None);
+        told.push((place.unwrap(), text));
+        match at % 41 {
+            13 => writer.write_now().unwrap(),
+            27 => {
+                let title = format!("title {at}");
+                writer.amend(|facts| facts.title = Some(title)).unwrap();
+                let model = Some(format!("({at})"));
+                let (_, heard, _) = writer
+                    .commit_handover(Provider::Claude, model, vec![])
+                    .unwrap();
+                told.push((heard.place().unwrap(), format!("({at})")));
+            }
+            40 => writer.write_fully().unwrap(),
+            _ => {}
+        }
+    }
+    writer.write_fully().unwrap();
+    let log = fs::read_to_string(dir.join(id.to_string()).join("log.jsonl")).unwrap();
+    for (place, text) in told {
+        let at = place.offset() as usize;
+        assert_eq!(&log[at - 1..at], "\n", "{text} at {at}");
+        let line = log[at..].lines().next().unwrap();
+        assert!(line.contains(&text), "{text} at {at}: {line}");
+    }
+    let marks = log.matches(r#"{"type":"mark""#).count();
+    assert!(marks >= 5, "{marks} marks to stand among");
 }
 
 /// Words that no boundary follows are written once they have waited the
@@ -1313,4 +1375,20 @@ fn a_log_whose_writer_panicked_is_written_the_next_time() {
     let read = store.load(id).unwrap();
     assert_eq!(read.prompt_texts(), ["said through a panic"]);
     assert_eq!(read.title(), Some("kept"));
+}
+
+/// A virus scanner or a backup has the log to itself for a moment: a change
+/// made meanwhile waits for that, and is not refused.
+#[cfg(windows)]
+#[test]
+fn a_change_waits_for_a_program_that_has_the_log_for_a_moment() {
+    let dir = scratch("scanned");
+    let store = Store::open(&dir).unwrap();
+    let (id, mut writer) = store.create(Provider::Claude, None, main()).unwrap();
+    let scanner = Pinned::new(&dir, id).unwrap();
+    let renamed = writer.amend(|facts| facts.title = Some("Renamed".into())).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    drop(scanner);
+    renamed.expect("a change").wait().unwrap();
+    assert_eq!(store.load(id).unwrap().title(), Some("Renamed"));
 }

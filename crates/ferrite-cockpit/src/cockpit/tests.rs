@@ -471,20 +471,8 @@ fn hold_wall_clock() -> ferrite_core::clock::ThreadFixture {
 
 /// A turn that ended just now, dated as the log dates them: what the bell
 /// lists a Thread for (`Store::last_activity`); an unused Thread has none.
-fn did_something_now(store: &std::path::Path, thread: ThreadKey) {
-    did_something_at(store, thread, &ferrite_core::clock::now_stamp());
-}
-
-fn did_something_at(store: &std::path::Path, thread: ThreadKey, stamp: &str) {
-    use std::io::Write;
-    let record = format!(
-        r#"{{"type":"completion_observation","elapsed_ms":1,"completed_at":"{stamp}"}}"#
-    );
-    let mut log = std::fs::OpenOptions::new()
-        .append(true)
-        .open(store.join(thread.thread().to_string()).join("log.jsonl"))
-        .unwrap();
-    writeln!(log, "{record}").unwrap();
+fn did_something_now(core: &mut Cockpit, thread: ThreadKey) {
+    core.fixture_did_something(thread, &ferrite_core::clock::now_stamp());
 }
 
 /// Every Thread's checkout says no branch, whatever branch this checkout
@@ -526,7 +514,7 @@ fn cockpit_in(name: &str, panes: usize, checkout: &std::path::Path) -> (Cockpit,
         let thread = cockpit
             .open(cockpit.first_machine(), Provider::Claude, WorkspaceChoice::Main { checkout: checkout.to_path_buf() })
             .unwrap();
-        did_something_at(&dir, thread, &now);
+        cockpit.fixture_did_something(thread, &now);
     }
     (cockpit, fake)
 }

@@ -11,6 +11,11 @@ description = "Ferrite's Engine: the Store, the providers and their Sessions, th
 # (`engine/probe.rs`).
 test-support = ["ferrite-core/test-support"]
 
+[[example]]
+name = "history-check"
+path = "examples/history_check.rs"
+required-features = ["test-support"]
+
 [dependencies]
 ferrite-core = { path = "../ferrite-core" }
 # herdr-reviewr's review core, vendored: the Review slot's reads (ADR 0021).

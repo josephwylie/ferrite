@@ -612,7 +612,7 @@ mod tests {
     fn async_question_delivery_keeps_work_live_and_retains_rejected_answers() {
         let mut decoder = super::super::wire::Decoder::default();
         let mut activity = Activity::new(Default::default());
-        activity.apply(ActivityInput::Connect { generation: 1 });
+        activity.apply(ActivityInput::connect(1));
         let apply = |activity: &mut Activity, event| {
             activity.apply(ActivityInput::Main {
                 input: Input::Event(event),

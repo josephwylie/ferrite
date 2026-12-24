@@ -22,7 +22,6 @@ use ferrite_core::pane_update::PaneUpdate;
 use ferrite_core::provider::Provider;
 use ferrite_core::runtime_mode::RuntimeMode;
 use ferrite_core::transcript::tools::starts_subagent;
-use ferrite_core::transcript::Body;
 use ferrite_core::{DecisionAnswer, SessionEvent, ThreadId, TurnOutcome};
 use serde::{Deserialize, Serialize};
 
@@ -1034,7 +1033,7 @@ pub(super) fn handle_managed_event(
                 .activity
                 .view()
                 .subject(&Subject::Subagent(key.clone()))
-                .and_then(|s| s.transcript().turn_result().reply);
+                .and_then(|s| s.reply());
             let (managed_status, agent_status, error) = match outcome {
                 TurnOutcome::Completed => (ManagedStatus::Completed, AgentStatus::Idle, None),
                 TurnOutcome::Interrupted => {
@@ -1218,18 +1217,11 @@ fn record_activity(
     at: Instant,
     update: Option<&mut PaneUpdate>,
 ) {
-    let applied = thread.activity.apply(ActivityInput::Observe {
+    let applied = thread.take(ActivityInput::Observe {
         generation: thread.generation,
         event,
         at,
     });
-    for accepted in &applied.accepted {
-        if !matches!(accepted, ActivityEvent::Status { .. }) || !applied.blocks.is_empty() {
-            thread.buffer_history(accepted, applied.completed_tool_duration);
-        }
-        let session_event = SessionEvent::Activity(accepted.clone());
-        thread.writer.record_event(&session_event, applied.completed_tool_duration);
-    }
     if let Some(update) = update {
         update.absorb(applied, true);
     }
@@ -1252,21 +1244,9 @@ fn find_open_spawn_call(thread: &Thread) -> Option<String> {
     let view = thread.activity.view();
     let aliased: std::collections::HashSet<String> =
         view.invocations().map(|(native, _)| native).collect();
-    view.main()
-        .transcript()
-        .blocks()
-        .iter()
-        .rev()
-        .find_map(|block| match &block.body {
-            Body::Tool(tool)
-                if starts_subagent(&tool.name)
-                    && tool.state == ferrite_core::transcript::ToolState::Running
-                    && !aliased.contains(&tool.call) =>
-            {
-                Some(tool.call.clone())
-            }
-            _ => None,
-        })
+    let mut running = view.main().transcript().running_tools().rev();
+    let open = running.find(|tool| starts_subagent(&tool.name) && !aliased.contains(&tool.call));
+    open.map(|tool| tool.call.clone())
 }
 
 fn short_description(task: &str) -> String {

@@ -320,7 +320,7 @@ fn the_coordinators_pane_draws_without_a_click(cx: &mut TestAppContext) {
     let mine = core
         .open(core.first_machine(), Provider::Claude, WorkspaceChoice::Main { checkout: here() })
         .unwrap();
-    did_something_now(&dir, mine);
+    did_something_now(&mut core, mine);
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     wide(cx);
     view.update(cx, |view, cx| {
@@ -577,7 +577,7 @@ fn template_window<'a>(
     let thread = core
         .open(core.first_machine(), Provider::Claude, WorkspaceChoice::Main { checkout: here() })
         .unwrap();
-    did_something_now(&dir, thread);
+    did_something_now(&mut core, thread);
     let project = core.project_of(thread).unwrap();
     core.fixture_live_factory();
     bind_production_keys(cx);
@@ -733,7 +733,7 @@ fn the_coordinators_settings_fit_the_window(cx: &mut TestAppContext) {
     let mine = core
         .open(core.first_machine(), Provider::Claude, WorkspaceChoice::Main { checkout: here() })
         .unwrap();
-    did_something_now(&dir, mine);
+    did_something_now(&mut core, mine);
     let project = core.project_of(mine).unwrap();
     core.fixture_live_factory();
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));

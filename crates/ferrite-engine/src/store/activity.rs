@@ -6,7 +6,6 @@ use ferrite_core::activity::{
 };
 use ferrite_core::thread_log::activity::{Execution, PersistedActivity, PersistedSubject};
 use ferrite_core::thread_log::Outcome;
-use std::time::Duration;
 
 #[derive(Default)]
 pub(super) struct Aliases(std::collections::HashMap<String, String>);
@@ -19,6 +18,7 @@ impl Aliases {
                 .filter_map(|record| match record {
                     super::Record::Activity {
                         observation: PersistedActivity::Alias { from, to },
+                        ..
                     } => Some((from.clone(), to.clone())),
                     _ => None,
                 })
@@ -69,6 +69,7 @@ pub(super) fn read_agent_inputs(
     for record in RecordReader::new(&mut file, thread, through)? {
         if let super::Record::Activity {
             observation: PersistedActivity::Alias { from, to },
+            ..
         } = record?
         {
             aliases.0.insert(from, to);
@@ -199,10 +200,15 @@ fn project_agent<R: std::borrow::Borrow<super::Record>>(
     let mut omitted = false;
     let mut bytes = 0usize;
     let mut last_status = AgentStatus::Unknown;
-    let mut content: VecDeque<(ActivityEvent, usize, Option<(String, Duration)>)> = VecDeque::new();
+    let mut content: VecDeque<(ActivityEvent, usize)> = VecDeque::new();
+    let mut timings = HashMap::new();
     for record in records {
         let record = record?;
-        let super::Record::Activity { observation } = record.borrow() else {
+        let mine = |subject| aliases.subject(subject) == Subject::Subagent(key.clone());
+        let ended = record.borrow().durations();
+        let ended = ended.filter(|(subject, ..)| mine(subject.clone()));
+        timings.extend(ended.map(|(_, call, ran)| (call, ran)));
+        let super::Record::Activity { observation, .. } = record.borrow() else {
             continue;
         };
         let observed_key = match observation {
@@ -326,15 +332,12 @@ fn project_agent<R: std::borrow::Borrow<super::Record>>(
             omitted = true;
             continue;
         }
-        let timing = observation
-            .tool_duration()
-            .map(|(_, id, duration)| (id, duration));
-        content.push_back((event, size, timing));
+        content.push_back((event, size));
         bytes = bytes.saturating_add(size);
         while bytes > limits.content_bytes_per_subject
             || content.len() > limits.blocks_per_subject.saturating_mul(8).max(1)
         {
-            if let Some((_, removed, _)) = content.pop_front() {
+            if let Some((_, removed)) = content.pop_front() {
                 bytes = bytes.saturating_sub(removed);
                 omitted = true;
             }
@@ -352,13 +355,8 @@ fn project_agent<R: std::borrow::Borrow<super::Record>>(
         ActivityInput::Retain(subject.clone()),
         ActivityInput::ReplayEvent(ActivityEvent::Discovered(info)),
     ];
-    let mut timings = HashMap::new();
-    for (event, _, duration) in content {
-        inputs.push(ActivityInput::ReplayEvent(event));
-        if let Some((id, duration)) = duration {
-            timings.insert(id, duration);
-        }
-    }
+    let content = content.into_iter().map(|(event, _)| event);
+    inputs.extend(content.map(ActivityInput::ReplayEvent));
     inputs.push(ActivityInput::ReplayEvent(ActivityEvent::Coverage {
         key: key.clone(),
         coverage,

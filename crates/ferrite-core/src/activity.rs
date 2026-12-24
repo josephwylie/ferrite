@@ -8,8 +8,31 @@ use std::sync::{mpsc::Receiver, Arc};
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::provider::Provider;
-use crate::transcript::{self, BlockId, Input, Lexer, Transcript};
+use crate::transcript::{self, BlockId, Input, Lexer, Transcript, TurnState};
 use crate::{Decision, SessionEvent, ToolResult, TurnOutcome};
+
+mod decisions;
+mod execution;
+mod gone;
+mod ids;
+mod paged;
+mod pass;
+mod reader;
+mod records;
+mod subject;
+mod tree;
+mod view;
+
+pub use execution::ExecutionEvent;
+pub use gone::{Gone, RewindTarget};
+use ids::Ids;
+pub use paged::{Live, Roster};
+pub use pass::{Carried, Effect, Pass, Standing, Took};
+pub use reader::Reader;
+pub use records::input_bytes;
+use records::*;
+use subject::*;
+pub use view::{ActivityView, AgentView, SubjectView};
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
 pub struct AgentKey(String);
@@ -94,7 +117,7 @@ impl AgentStatus {
 /// took and, when its stamp can be read, the wall time it ended (T3's
 /// `startedAt` and `completedAt`). Kept with the agent, not its transcript,
 /// so it outlives the transcript's eviction and comes back on replay.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AgentRan {
     pub took: Duration,
     pub ended: Option<SystemTime>,
@@ -187,97 +210,6 @@ pub enum ActivityEvent {
     },
 }
 
-/// Deliberately nonrecursive: execution cannot initialize or close a Session.
-#[derive(Debug, Clone, PartialEq)]
-pub enum ExecutionEvent {
-    Progress {
-        event: crate::progress::ProgressEvent,
-    },
-    ContentBoundary,
-    ReasoningSummaryPart {
-        item_id: String,
-        summary_index: u64,
-        text: String,
-        snapshot: bool,
-    },
-    ToolOutputDelta {
-        id: String,
-        text: String,
-    },
-    FileChanges {
-        id: String,
-        edits: Vec<crate::FileEdit>,
-    },
-    TurnDiff {
-        turn_id: String,
-        diff: String,
-    },
-    TextDelta {
-        text: String,
-    },
-    ThinkingDelta {
-        text: String,
-    },
-    ReasoningSummaryDelta {
-        text: String,
-        summary_index: u64,
-    },
-    /// Completed block. Content.id identifies the delivery frame, not message.id.
-    Text {
-        text: String,
-    },
-    Thinking {
-        text: String,
-    },
-    /// Authoritative completed item. Content.id matches the delta stream/item.
-    TextSnapshot {
-        text: String,
-    },
-    ThinkingSnapshot {
-        text: String,
-    },
-    /// Removes previously attributed content by its provider-owned identity.
-    Retract {
-        ids: Vec<String>,
-    },
-    Prompt {
-        text: String,
-    },
-    Notice {
-        text: String,
-    },
-    ToolStarted {
-        id: String,
-        name: String,
-        input: serde_json::Value,
-    },
-    ToolCompleted {
-        id: String,
-        output: String,
-        is_error: bool,
-        result: ToolResult,
-    },
-    TurnEnded {
-        outcome: TurnOutcome,
-        cost_usd: Option<f64>,
-    },
-    TokenUsage {
-        total_tokens: u64,
-        input_tokens: u64,
-        cached_input_tokens: u64,
-        output_tokens: u64,
-        reasoning_output_tokens: u64,
-        context_window: Option<u64>,
-    },
-    ContextUsage {
-        total_tokens: u64,
-        context_window: Option<u64>,
-    },
-    UsageDetails {
-        details: crate::UsageDetails,
-    },
-}
-
 #[derive(
     Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
 )]
@@ -318,6 +250,16 @@ impl ToolTiming {
             Self::Done(total) => *total,
         }
     }
+
+    /// The call ends at `at`, if it runs: how long it ran.
+    fn stop(&mut self, at: Instant) -> Option<Duration> {
+        let Self::Running(since) = *self else {
+            return None;
+        };
+        let ran = at.saturating_duration_since(since);
+        *self = Self::Done(ran);
+        Some(ran)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -335,8 +277,17 @@ pub enum ActivityInput {
     ReplayEvent(ActivityEvent),
     Connect {
         generation: u64,
+        at: Instant,
     },
-    Disconnect,
+    Disconnect {
+        at: Instant,
+    },
+    /// A question that waited already as this Activity was opened, which its
+    /// history says all there is to say of.
+    Pending {
+        subject: Option<Subject>,
+        decision: Decision,
+    },
     /// The turn that runs in this Subject has its prompt: what a window that
     /// attaches is told, once a `Connect` has ended what its log ran.
     Prompted(Subject),
@@ -368,6 +319,20 @@ pub enum ActivityInput {
     DrainHighlights,
 }
 
+impl ActivityInput {
+    /// A Session starts now.
+    pub fn connect(generation: u64) -> Self {
+        let at = crate::clock::instant();
+        Self::Connect { generation, at }
+    }
+
+    /// No Session is there any more.
+    pub fn disconnect() -> Self {
+        let at = crate::clock::instant();
+        Self::Disconnect { at }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct ActivityLimits {
     pub max_children: usize,
@@ -375,6 +340,16 @@ pub struct ActivityLimits {
     pub content_bytes_per_subject: usize,
     pub dedup_ids_per_subject: usize,
 }
+impl ActivityLimits {
+    /// Nothing falls away.
+    pub const NONE: Self = Self {
+        max_children: usize::MAX,
+        blocks_per_subject: usize::MAX,
+        content_bytes_per_subject: usize::MAX,
+        dedup_ids_per_subject: usize::MAX,
+    };
+}
+
 impl Default for ActivityLimits {
     fn default() -> Self {
         Self {
@@ -390,10 +365,14 @@ impl Default for ActivityLimits {
 pub struct ActivityUpdate {
     pub changed: Vec<Subject>,
     pub blocks: Vec<(Subject, transcript::Update)>,
+    /// What was live and taken, and what Ferrite said of it: the Store logs it.
     pub accepted: Vec<ActivityEvent>,
     /// Duration of this input's accepted live tool completion, for persistence.
     /// It survives removal of the completed clock from the transcript cache.
     pub completed_tool_duration: Option<Duration>,
+    /// The calls this ended with no result, whose they are and how long each
+    /// ran, for persistence too.
+    pub stopped: Vec<(Subject, String, Duration)>,
     pub main_turn_ended: bool,
     /// A live Main turn ended this frame and settled Main — the root
     /// signal, or an autonomous turn's end that was not undone by a
@@ -403,862 +382,13 @@ pub struct ActivityUpdate {
     pub attention_changed: bool,
     pub order_changed: bool,
     pub rejected: bool,
+    /// What this ended that no other line says: what a live Session that is
+    /// over still ran (`Input::Retired`, `Input::Revived`), or Main's wait on
+    /// a question that was taken back (`SessionEvent::RunState`).
+    pub over: Option<Input>,
     pub redirects: Vec<(AgentKey, AgentKey)>,
 }
 
-struct Record {
-    sequence: u64,
-    /// This prompt joined a turn that had one.
-    steer: bool,
-    /// Said of what is over (`SubjectState::past`).
-    past: bool,
-    stream: Option<(String, bool)>, // item identity, thinking versus answer
-    content_id: Option<String>,
-    input: Input,
-    bytes: usize,
-    /// Order among this Subject's records, renumbered by every rebuild.
-    serial: u64,
-    /// The newest Block this record wrote. Trimming the record drops every
-    /// Block up to the newest that any trimmed record wrote.
-    reach: Option<BlockId>,
-    /// Set once two names of the Subject join, on what settled one of them:
-    /// the calls of the other, which it did not end, each with the join
-    /// (its sequence) that brought it in.
-    spares: Option<BTreeMap<String, u64>>,
-}
-
-impl Record {
-    /// Another name of the Subject joins at `join`, which started `calls`.
-    fn spare(&mut self, calls: &BTreeSet<String>, join: u64) {
-        match &mut self.input {
-            Input::Retired | Input::Event(SessionEvent::TurnEnded { .. }) => {
-                let spares = self.spares.get_or_insert_default();
-                for call in calls {
-                    spares.entry(call.clone()).or_insert(join);
-                }
-            }
-            Input::Joined { stood, .. } => *stood = None,
-            _ => {}
-        }
-    }
-}
-
-/// What trimming the records to their limits asks of the projection.
-enum Trimmed {
-    Nothing,
-    /// Whole records left the front, `through` the last of them by serial;
-    /// `reach` is the newest Block any of them wrote.
-    Front {
-        through: u64,
-        reach: Option<BlockId>,
-    },
-    /// The newest record alone exceeded the limit and was shortened.
-    Oversized,
-}
-
-struct SubjectState {
-    transcript: Transcript,
-    highlights: Receiver<Input>,
-    records: VecDeque<Record>,
-    bytes: usize,
-    /// The serial the next record takes.
-    serials: u64,
-    /// For each Block, the last record that gave it content: created it,
-    /// or streamed into it. A Block another record only settled (a tool's
-    /// result, a prompt's time) is not that record's. Kept past the
-    /// Transcript's own eviction until the record that began the Block is
-    /// trimmed: a later record's part of it outlives the Block itself.
-    authors: BTreeMap<BlockId, u64>,
-    seen: BTreeSet<String>,
-    seen_order: VecDeque<String>,
-    retracted: BTreeSet<String>,
-    retracted_order: VecDeque<String>,
-    timings: HashMap<String, ToolTiming>,
-    status: AgentStatus,
-    fresh: bool,
-    busy: bool,
-    /// It has said more since `status` was last told. Live that makes it
-    /// work again; a replay leaves the status as told.
-    went_on: bool,
-    coverage: TranscriptCoverage,
-    last_outcome: Option<TurnOutcome>,
-    /// What is said now is of what is over, not of the turn that runs, and
-    /// leaves how the Subject stands as it is: `ActivityEvent::HistoryContent`,
-    /// or the end of a background turn while the operator's runs.
-    past: bool,
-    timings_revision: u64,
-    /// History-rebuild generation. It is intentionally distinct from the
-    /// transcript and timing presentation revisions.
-    revision: u64,
-    retained: bool,
-    // A per-subject disk replay receives new in-memory sequence numbers. They cannot order this prefix
-    // against another subject's live records when the identities join; reload their combined stored stream.
-    rehydrated: bool,
-    truncated: bool,
-}
-
-impl SubjectState {
-    fn new(limits: ActivityLimits) -> Self {
-        let (lexer, highlights) = Lexer::new();
-        Self {
-            transcript: Transcript::with_capacity(Arc::new(lexer), limits.blocks_per_subject),
-            highlights,
-            records: VecDeque::new(),
-            bytes: 0,
-            serials: 0,
-            authors: BTreeMap::new(),
-            seen: BTreeSet::new(),
-            seen_order: VecDeque::new(),
-            retracted: BTreeSet::new(),
-            retracted_order: VecDeque::new(),
-            timings: HashMap::new(),
-            status: AgentStatus::Unknown,
-            fresh: false,
-            busy: false,
-            went_on: false,
-            coverage: TranscriptCoverage::Unavailable,
-            last_outcome: None,
-            past: false,
-            timings_revision: 0,
-            revision: 0,
-            retained: true,
-            rehydrated: false,
-            truncated: false,
-        }
-    }
-
-    fn remember(&mut self, id: String, limit: usize) -> bool {
-        if !self.seen.insert(id.clone()) {
-            return false;
-        }
-        self.seen_order.push_back(id);
-        while self.seen_order.len() > limit.max(1) {
-            if let Some(old) = self.seen_order.pop_front() {
-                self.seen.remove(&old);
-            }
-        }
-        true
-    }
-
-    /// It goes on: its turn, if settled, runs again.
-    fn goes_on(&mut self, status: AgentStatus, live: bool) {
-        self.went_on = true;
-        if live {
-            self.status = status;
-            self.busy = true;
-        }
-    }
-
-    fn bookkeeping(&mut self, input: &Input, at: Instant, live: bool) {
-        match input {
-            Input::Prompt(_)
-            | Input::Wake(_)
-            | Input::Event(SessionEvent::TextDelta { .. })
-            | Input::Event(SessionEvent::ThinkingDelta { .. })
-            | Input::Event(SessionEvent::ReasoningSummaryDelta { .. })
-            | Input::Event(SessionEvent::ReasoningSummaryPart {
-                snapshot: false, ..
-            })
-            | Input::Answered { .. } => self.goes_on(AgentStatus::Working, live),
-            Input::Event(SessionEvent::ToolOutputDelta { id, .. }) => {
-                // Background work's output is not the agent working.
-                if !self.in_background(id) && self.transcript.tool(id).is_some_and(|tool| tool.state == transcript::ToolState::Running) {
-                    self.goes_on(AgentStatus::Working, live);
-                }
-            }
-            Input::Event(SessionEvent::Progress { event: crate::progress::ProgressEvent::Phase { phase, .. } }) => {
-                let waits = *phase == crate::progress::Phase::Waiting;
-                self.goes_on(if waits { AgentStatus::Waiting } else { AgentStatus::Working }, live);
-            }
-            Input::Event(SessionEvent::ToolStarted { id, .. }) => {
-                self.goes_on(AgentStatus::Working, live);
-                if live && self.retained {
-                    self.timings
-                        .entry(id.clone())
-                        .or_insert(ToolTiming::Running(at));
-                }
-            }
-            // A launch into the background: its clock counts from here to
-            // the handback, not from the call, which an approval may hold.
-            Input::Event(SessionEvent::ToolCompleted {
-                id,
-                result: ToolResult::Background { .. },
-                ..
-            }) => {
-                let launches = self
-                    .transcript
-                    .tool(id)
-                    .is_some_and(|tool| tool.state == transcript::ToolState::Running && tool.background.is_none());
-                if live && launches {
-                    self.timings.insert(id.clone(), ToolTiming::Running(at));
-                }
-            }
-            Input::Event(SessionEvent::ToolCompleted { id, result, .. }) => {
-                if !self.retained {
-                    // Completed timings belong to cached transcript history.
-                    // An evicted child still publishes durable facts and status.
-                    self.timings.remove(id);
-                } else if let Some(duration) = self.completed_tool_duration(input, at) {
-                    self.timings.insert(id.clone(), ToolTiming::Done(duration));
-                }
-                // An edit seen landing live keeps its time for the hover
-                // card's age; replay never stamps one.
-                if live && matches!(result, ToolResult::FileEdit { .. } | ToolResult::FileEdits { .. })
-                {
-                    self.transcript
-                        .note_settled_at(id, crate::clock::system_time());
-                }
-            }
-            Input::Event(SessionEvent::TurnEnded { outcome, .. }) => {
-                self.went_on = false;
-                self.status = match outcome {
-                    TurnOutcome::Completed => AgentStatus::Idle,
-                    TurnOutcome::Interrupted => AgentStatus::Interrupted,
-                    TurnOutcome::Error(_) => AgentStatus::Failed,
-                };
-                self.last_outcome = Some(outcome.clone());
-                self.busy = false;
-                self.stop_timings(at, Timings::Foreground);
-            }
-            Input::Event(SessionEvent::RunState { state }) => {
-                self.went_on = false;
-                self.status = match state {
-                    crate::RunState::Running => AgentStatus::Working,
-                    crate::RunState::RequiresAction => AgentStatus::Waiting,
-                    crate::RunState::Idle => AgentStatus::Idle,
-                };
-                self.busy = live && !matches!(state, crate::RunState::Idle);
-            }
-            Input::Event(SessionEvent::DecisionRequested { decision }) => {
-                if live && decision.blocks_execution() {
-                    self.status = AgentStatus::Waiting;
-                }
-            }
-            Input::Event(SessionEvent::Closed { .. }) => {
-                self.status = AgentStatus::Unknown;
-                self.went_on = false;
-                self.fresh = false;
-                self.busy = false;
-                self.stop_timings(at, Timings::All);
-            }
-            _ => {}
-        }
-        if live
-            && !matches!(
-                input,
-                Input::Highlighted { .. }
-                    | Input::Revived
-                    | Input::Event(SessionEvent::Closed { .. })
-            )
-        {
-            self.fresh = true;
-        }
-        if !live {
-            self.fresh = false;
-            self.busy = false;
-        }
-    }
-
-    fn completed_tool_duration(&self, input: &Input, at: Instant) -> Option<Duration> {
-        let Input::Event(SessionEvent::ToolCompleted { id, result, .. }) = input else {
-            return None;
-        };
-        if matches!(result, ToolResult::Background { .. }) {
-            return None;
-        }
-        result.duration_ms().map(Duration::from_millis).or_else(|| {
-            self.timings.get(id).map(|timing| match timing {
-                ToolTiming::Running(since) => at.saturating_duration_since(*since),
-                ToolTiming::Done(total) => *total,
-            })
-        })
-    }
-
-    /// The calls that run at `at`, and for how long each has.
-    fn running_calls(&self, at: Instant) -> HashMap<String, Duration> {
-        self.transcript
-            .blocks()
-            .iter()
-            .filter_map(|block| match &block.body {
-                transcript::Body::Tool(tool) if tool.state == transcript::ToolState::Running => {
-                    match self.timings.get(&tool.call)? {
-                        ToolTiming::Running(since) => {
-                            Some((tool.call.clone(), at.saturating_duration_since(*since)))
-                        }
-                        ToolTiming::Done(_) => None,
-                    }
-                }
-                _ => None,
-            })
-            .collect()
-    }
-
-    /// Whether `call` launched background work that has not reported back.
-    fn in_background(&self, call: &str) -> bool {
-        self.transcript.running_in_background(call)
-    }
-
-    fn stop_timings(&mut self, at: Instant, stop: Timings) {
-        if !self.retained {
-            self.timings = HashMap::new();
-            return;
-        }
-        let background: Vec<String> = match stop {
-            Timings::Foreground => self
-                .transcript
-                .background_calls()
-                .filter(|tool| tool.in_background())
-                .map(|tool| tool.call.clone())
-                .collect(),
-            Timings::All => Vec::new(),
-        };
-        for (call, timing) in self.timings.iter_mut() {
-            if background.contains(call) {
-                continue;
-            }
-            if let ToolTiming::Running(since) = timing {
-                *timing = ToolTiming::Done(at.saturating_duration_since(*since));
-            }
-        }
-    }
-
-    fn append(
-        &mut self,
-        input: Input,
-        stream: Option<(String, bool)>,
-        content_id: Option<String>,
-        sequence: u64,
-        at: Instant,
-        live: bool,
-        limits: ActivityLimits,
-    ) -> transcript::Update {
-        let separates_item = stream.as_ref().is_some_and(|stream| {
-            self.records
-                .back()
-                .and_then(|record| record.stream.as_ref())
-                .is_some_and(|previous| previous != stream)
-        });
-        if separates_item {
-            self.append(
-                Input::Event(SessionEvent::ContentBoundary),
-                None,
-                None,
-                sequence,
-                at,
-                live,
-                limits,
-            );
-        }
-        self.bookkeeping(&input, at, live);
-        if !self.retained {
-            if !self.past {
-                self.transcript.hear_unshown(&input);
-            }
-            return transcript::Update::default();
-        }
-        let newest = self.transcript.blocks().last().map(|block| block.id);
-        if self.past {
-            self.transcript.swap_past();
-        }
-        let mut update = self.transcript.apply(input.clone());
-        if self.past {
-            self.transcript.swap_past();
-        }
-        if !update.evicted.is_empty() {
-            self.truncated = true;
-        }
-        if matches!(input, Input::Highlighted { .. } | Input::Revived) {
-            return update;
-        }
-        let input = held_input(input, &self.transcript);
-        // A report repeating the last record replays as nothing after its
-        // twin; the live view above has taken it already.
-        if update.dirty.is_empty()
-            && reports(&input)
-            && self.records.back().is_some_and(|last| last.input == input)
-        {
-            return update;
-        }
-        let steer = self.transcript.steered(&input);
-        let bytes = input_bytes(&input);
-        // A streamed item is retained as one growing record, not one allocation per token,
-        // even with reports between its deltas: they write no Block, so the item's
-        // words replay the same ahead of them, and trim as the one stream they are.
-        let reports = self
-            .records
-            .iter()
-            .rev()
-            .take(REPORTS_BETWEEN_DELTAS)
-            .take_while(|record| record.reach.is_none() && reports(&record.input))
-            .count();
-        let at = self.records.len().checked_sub(reports + 1);
-        let merged = at
-            .and_then(|at| self.records.get_mut(at))
-            .filter(|last| last.stream == stream && last.content_id == content_id)
-            .filter(|last| last.past == self.past)
-            .is_some_and(|last| {
-                if append_delta(&mut last.input, &input) {
-                    last.bytes += bytes;
-                    true
-                } else {
-                    false
-                }
-            });
-        let at = if merged {
-            at.expect("merged into a record")
-        } else {
-            self.records.push_back(Record {
-                sequence,
-                steer,
-                past: self.past,
-                stream,
-                content_id,
-                input,
-                bytes,
-                serial: self.serials,
-                reach: None,
-                spares: None,
-            });
-            self.serials += 1;
-            self.records.len() - 1
-        };
-        let record = &mut self.records[at];
-        let reach = attribute(
-            &mut self.authors,
-            &self.transcript,
-            record.serial,
-            &record.input,
-            &update,
-            newest,
-        );
-        record.reach = record.reach.max(reach);
-        adopt_orphans(&mut self.records, at);
-        self.bytes += bytes;
-        match self.trim(limits) {
-            Trimmed::Nothing => {}
-            Trimmed::Front { through, reach } => {
-                let generation = self.revision;
-                let trimmed = self.evict_trimmed(through, reach, limits);
-                if self.revision == generation {
-                    // Only the oldest Blocks went; nothing this input
-                    // changed among them is still there to draw.
-                    if let Some(last) = trimmed.evicted.last() {
-                        update.dirty.retain(|id| id > last);
-                    }
-                }
-                update = merge_updates(update, trimmed);
-            }
-            Trimmed::Oversized => update = merge_updates(update, self.rebuild(limits)),
-        }
-        self.prune_timings(limits);
-        update
-    }
-
-    fn retract(&mut self, ids: &[String], limits: ActivityLimits) -> transcript::Update {
-        for id in ids {
-            if self.retracted.insert(id.clone()) {
-                self.retracted_order.push_back(id.clone());
-            }
-        }
-        while self.retracted_order.len() > limits.dedup_ids_per_subject.max(1) {
-            if let Some(old) = self.retracted_order.pop_front() {
-                self.retracted.remove(&old);
-            }
-        }
-        let before = self.records.len();
-        self.records.retain(|record| {
-            !record
-                .content_id
-                .as_ref()
-                .is_some_and(|id| self.retracted.contains(id))
-        });
-        if self.records.len() == before {
-            return transcript::Update::default();
-        }
-        self.bytes = self.records.iter().map(|record| record.bytes).sum();
-        self.rebuild(limits)
-    }
-
-    fn trim(&mut self, limits: ActivityLimits) -> Trimmed {
-        let max_records = limits.blocks_per_subject.saturating_mul(8).max(1);
-        let mut trimmed = Trimmed::Nothing;
-        while self.records.len() > 1
-            && (self.bytes > limits.content_bytes_per_subject || self.records.len() > max_records)
-        {
-            if let Some(old) = self.records.pop_front() {
-                self.bytes = self.bytes.saturating_sub(old.bytes);
-                let reach = match trimmed {
-                    Trimmed::Front { reach, .. } => reach.max(old.reach),
-                    _ => old.reach,
-                };
-                trimmed = Trimmed::Front {
-                    through: old.serial,
-                    reach,
-                };
-            }
-        }
-        // Bound a single enormous text/tool event too. The original accepted event
-        // still reaches the owning Store; only this rendering projection is shortened.
-        if self.bytes > limits.content_bytes_per_subject {
-            if let Some(last) = self.records.back_mut() {
-                let preview = bounded_input(&last.input, limits.content_bytes_per_subject);
-                last.bytes = input_bytes(&preview);
-                last.input = preview;
-                last.stream = None;
-                self.bytes = last.bytes;
-                trimmed = Trimmed::Oversized;
-            }
-        }
-        // Records that drew no row take nothing away from what shows.
-        if !matches!(trimmed, Trimmed::Nothing | Trimmed::Front { reach: None, .. }) {
-            self.truncated = true;
-            self.coverage = TranscriptCoverage::Partial;
-        }
-        trimmed
-    }
-
-    /// Drop the Blocks of records trimmed off the front without replaying
-    /// the rest. Only a Block a surviving record gave content to needs the
-    /// replay: without its beginning, that record's part would stand alone.
-    /// A survivor that only settled a trimmed Block (a tool's result) would
-    /// find nothing to settle in a replay either.
-    fn evict_trimmed(
-        &mut self,
-        through: u64,
-        reach: Option<BlockId>,
-        limits: ActivityLimits,
-    ) -> transcript::Update {
-        let Some(reach) = reach else {
-            return transcript::Update::default();
-        };
-        if self
-            .authors
-            .range(..=reach)
-            .any(|(_, author)| *author > through)
-        {
-            return self.rebuild(limits);
-        }
-        self.authors.retain(|id, _| *id > reach);
-        self.transcript.evict_through(reach)
-    }
-
-    /// Go back to before the prompt `prompt` names
-    /// (`Transcript::truncate_from`). The rewind is itself a record, so a
-    /// rebuild cuts there again and comes to the same. Of the dropped turns
-    /// only what gave their own Blocks words goes: the rest set the state
-    /// they left, or landed on rows that stay. A prompt no longer retained
-    /// came before everything that is.
-    fn rewind(&mut self, prompt: String, dropped: u64, sequence: u64) -> transcript::Update {
-        let cut = self
-            .records
-            .iter()
-            .position(|record| {
-                matches!(&record.input, Input::PromptObservation { prompt_id: Some(id), .. } if *id == prompt)
-            })
-            .and_then(|at| {
-                self.records
-                    .range(..at)
-                    .rposition(|record| matches!(record.input, Input::Prompt(_) | Input::Wake(_)))
-            })
-            .unwrap_or(0);
-        let input = Input::Rewind { prompt, dropped };
-        let update = self.transcript.apply(input.clone());
-        self.forget_authors(&update);
-        let transcript = &self.transcript;
-        let first = update.evicted.first().copied();
-        let gone = |reach: Option<BlockId>| first.zip(reach).is_some_and(|(first, reach)| reach >= first);
-        let mut at = 0;
-        self.records.retain(|record| {
-            at += 1;
-            at <= cut
-                || match &record.input {
-                    Input::Prompt(_)
-                    | Input::Wake(_)
-                    | Input::PromptObservation { .. }
-                    | Input::Event(
-                        SessionEvent::TurnEnded { .. }
-                        | SessionEvent::Closed { .. }
-                        | SessionEvent::Progress { .. },
-                    )
-                    | Input::Retired => true,
-                    // Without the row it captioned it would find another.
-                    Input::Event(SessionEvent::ToolSummary { .. }) => {
-                        record.reach.is_some() && !gone(record.reach)
-                    }
-                    Input::Event(
-                        SessionEvent::ToolStarted { id, .. }
-                        | SessionEvent::ToolOutputDelta { id, .. }
-                        | SessionEvent::FileChanges { id, .. }
-                        | SessionEvent::ToolCompleted { id, .. },
-                    ) => transcript.draws(id),
-                    _ => !gone(record.reach),
-                }
-        });
-        self.bytes = self.records.iter().map(|record| record.bytes).sum();
-        self.record(input, sequence, None);
-        self.busy = false;
-        self.revision = self.revision.wrapping_add(1);
-        update
-    }
-
-    /// The Blocks a rewind took have no authors any more.
-    fn forget_authors(&mut self, rewound: &transcript::Update) {
-        if let Some(first) = rewound.evicted.first() {
-            self.authors.retain(|block, _| block < first);
-        }
-    }
-
-    /// Nothing this Subject ran runs any more. Kept even when nothing did:
-    /// another name's records may yet join these (`Input::Joined`).
-    fn retire(&mut self, sequence: u64) -> transcript::Update {
-        let update = self.transcript.apply(Input::Retired);
-        if self.retained {
-            self.record(Input::Retired, sequence, update.dirty.iter().copied().max());
-        }
-        update
-    }
-
-    /// Keep an input the Transcript has taken, for a rebuild to take again.
-    fn record(&mut self, input: Input, sequence: u64, reach: Option<BlockId>) {
-        let bytes = input_bytes(&input);
-        self.records.push_back(Record {
-            sequence,
-            steer: false,
-            past: false,
-            stream: None,
-            content_id: None,
-            input,
-            bytes,
-            serial: self.serials,
-            reach,
-            spares: None,
-        });
-        self.serials += 1;
-        self.bytes += bytes;
-    }
-
-    fn rebuild(&mut self, limits: ActivityLimits) -> transcript::Update {
-        let runtime = self.transcript.runtime();
-        let evicted = self
-            .transcript
-            .blocks()
-            .iter()
-            .map(|block| block.id)
-            .collect();
-        let (lexer, highlights) = Lexer::new();
-        let mut anew = Transcript::with_capacity(Arc::new(lexer), limits.blocks_per_subject);
-        // Blocks trimmed off the front leave the rest their names.
-        anew.number_from(&self.transcript);
-        self.transcript = anew;
-        self.highlights = highlights; // drops answers for the old content revision
-        self.authors.clear();
-        for at in 0..self.records.len() {
-            let serial = at as u64;
-            let record = &mut self.records[at];
-            let stood = record.past.then(|| self.transcript.runtime());
-            if record.past {
-                self.transcript.swap_past();
-            }
-            let newest = self.transcript.blocks().last().map(|block| block.id);
-            let update = match &record.spares {
-                Some(spares) => self.transcript.apply_sparing(record.input.clone(), spares),
-                None => self.transcript.apply(record.input.clone()),
-            };
-            let rewound = matches!(record.input, Input::Rewind { .. });
-            if !rewound && !update.evicted.is_empty() {
-                self.truncated = true;
-            }
-            if record.steer {
-                self.transcript.mark_steer();
-            }
-            record.serial = serial;
-            record.reach = attribute(
-                &mut self.authors,
-                &self.transcript,
-                serial,
-                &record.input,
-                &update,
-                newest,
-            );
-            if let Some(stood) = stood {
-                self.transcript.swap_past();
-                self.transcript.restore_runtime(stood);
-            }
-            adopt_orphans(&mut self.records, at);
-            if rewound {
-                self.forget_authors(&update);
-            }
-        }
-        self.serials = self.records.len() as u64;
-        if self.truncated {
-            self.transcript.mark_earlier_dropped();
-        }
-        self.transcript.restore_runtime(runtime);
-        self.revision = self.revision.wrapping_add(1);
-        transcript::Update {
-            dirty: self
-                .transcript
-                .blocks()
-                .iter()
-                .map(|block| block.id)
-                .collect(),
-            evicted,
-            boundary: None,
-        }
-    }
-
-    /// Whether the item `identity`, whose first record is `first`, already
-    /// shows what its snapshot `whole` says. A record that came while it
-    /// streamed (the minute, a server's status) parts its words in two
-    /// records and leaves them whole on screen, if it wrote no row and did
-    /// not end their Block.
-    fn said_already(&self, first: usize, identity: &(String, bool), whole: &Input) -> bool {
-        let mut said = self.records[first].input.clone();
-        let mut between = false;
-        for record in self.records.iter().skip(first + 1) {
-            if record.stream.as_ref() == Some(identity) {
-                if between || !append_delta(&mut said, &record.input) {
-                    return false;
-                }
-            } else {
-                between |= record.reach.is_some()
-                    || matches!(record.input, Input::Event(SessionEvent::ContentBoundary));
-            }
-        }
-        said == *whole
-    }
-
-    fn snapshot(
-        &mut self,
-        id: Option<String>,
-        text: String,
-        thinking: bool,
-        sequence: u64,
-        at: Instant,
-        live: bool,
-        limits: ActivityLimits,
-    ) -> transcript::Update {
-        let input = if thinking {
-            Input::Event(SessionEvent::ThinkingDelta { text })
-        } else {
-            Input::Event(SessionEvent::TextDelta { text })
-        };
-        if !self.retained {
-            self.bookkeeping(&input, at, live);
-            return transcript::Update::default();
-        }
-        let stream = id.clone().map(|id| (id, thinking));
-        if let Some(identity) = stream.as_ref() {
-            if let Some(first) = self
-                .records
-                .iter()
-                .position(|record| record.stream.as_ref() == Some(identity))
-            {
-                let old_sequence = self.records[first].sequence;
-                if self.said_already(first, identity, &input) {
-                    return transcript::Update::default();
-                }
-                let bytes = input_bytes(&input);
-                let own = self.records.iter().filter(|record| record.stream.as_ref() == Some(identity));
-                let reach = own.filter_map(|record| record.reach).max();
-                let mut kept = VecDeque::new();
-                for (index, record) in self.records.drain(..).enumerate() {
-                    if index == first {
-                        // Serials and reach are renumbered by the rebuild below.
-                        kept.push_back(Record {
-                            sequence: old_sequence,
-                            steer: false,
-                            past: self.past,
-                            stream: stream.clone(),
-                            content_id: id.clone(),
-                            input: input.clone(),
-                            bytes,
-                            serial: 0,
-                            reach: None,
-                            spares: None,
-                        });
-                    }
-                    if record.stream.as_ref() != Some(identity) {
-                        kept.push_back(record);
-                    }
-                }
-                // Whether trimming it takes a row away.
-                kept[first].reach = reach;
-                self.records = kept;
-                self.bytes = self.records.iter().map(|record| record.bytes).sum();
-                self.bookkeeping(&input, at, live);
-                self.trim(limits);
-                return self.rebuild(limits);
-            }
-        } else {
-            self.coverage = TranscriptCoverage::Partial;
-        }
-        self.append(input, stream, id, sequence, at, live, limits)
-    }
-
-    fn coverage(&self) -> TranscriptCoverage {
-        if self.truncated && self.coverage != TranscriptCoverage::Unavailable {
-            TranscriptCoverage::Partial
-        } else {
-            self.coverage
-        }
-    }
-
-    fn prune_timings(&mut self, limits: ActivityLimits) {
-        if self.timings.len() <= limits.blocks_per_subject.max(1) {
-            return;
-        }
-        let visible: BTreeSet<&str> = self
-            .transcript
-            .blocks()
-            .iter()
-            .filter_map(|block| {
-                if let transcript::Body::Tool(tool) = &block.body {
-                    Some(tool.call.as_str())
-                } else {
-                    None
-                }
-            })
-            .collect();
-        self.timings.retain(|id, timing| {
-            visible.contains(id.as_str()) || matches!(timing, ToolTiming::Running(_))
-        });
-    }
-}
-
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
-struct RuntimeState {
-    transcript: transcript::Runtime,
-    status: AgentStatus,
-    fresh: bool,
-    busy: bool,
-    #[serde(default)]
-    went_on: bool,
-    outcome: Option<TurnOutcome>,
-    timings: HashMap<String, ToolTiming>,
-}
-impl RuntimeState {
-    fn capture(state: &SubjectState) -> Self {
-        Self {
-            transcript: state.transcript.runtime(),
-            status: state.status,
-            fresh: state.fresh,
-            busy: state.busy,
-            went_on: state.went_on,
-            outcome: state.last_outcome.clone(),
-            timings: state.timings.clone(),
-        }
-    }
-    fn restore(self, state: &mut SubjectState) {
-        state.transcript.restore_runtime(self.transcript);
-        state.status = self.status;
-        state.fresh = self.fresh;
-        state.busy = self.busy;
-        state.went_on = self.went_on;
-        state.last_outcome = self.outcome;
-        state.timings = self.timings;
-    }
-}
 
 /// What an Activity holds that its log does not: each subject's runtime
 /// (what `replay_event` keeps across a rebuild), the pending Decisions
@@ -1274,6 +404,17 @@ pub struct ActivityRuntime {
     main: RuntimeState,
     agents: Vec<(AgentKey, RuntimeState)>,
     pending: Vec<PendingDecision>,
+    /// The calls still being written, which the log has nothing of.
+    #[serde(default)]
+    drafts: Vec<Draft>,
+}
+
+/// A call of Main's still being written (`SessionEvent::ToolDraft`).
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct Draft {
+    id: String,
+    name: String,
+    input: serde_json::Value,
 }
 
 struct AgentState {
@@ -1312,6 +453,13 @@ pub struct Activity {
     sequence: u64,
     connected: bool,
     limited: bool,
+    /// It lives on from pages (`Activity::open`).
+    paged: bool,
+    /// It folds one page by itself (`Activity::alone`), whose lines the
+    /// whole Thread took.
+    alone: bool,
+    /// Where the last line it was told of stands in the log (`hear`).
+    said: u64,
     /// What the Server's PR watching holds of the Thread (ADR 0046): not
     /// the provider's word, so no input carries it. Its owner sets it
     /// (`set_watching`): the Engine from the Thread's watches, a window
@@ -1331,7 +479,7 @@ impl Default for Activity {
 impl Activity {
     pub fn new(limits: ActivityLimits) -> Self {
         Self {
-            main: SubjectState::new(limits),
+            main: SubjectState::new(limits, false),
             agents: BTreeMap::new(),
             aliases: BTreeMap::new(),
             aliased_by: BTreeMap::new(),
@@ -1344,6 +492,9 @@ impl Activity {
             sequence: 0,
             connected: false,
             limited: false,
+            paged: false,
+            alone: false,
+            said: 0,
             watching: Default::default(),
             delegating: Default::default(),
         }
@@ -1382,6 +533,7 @@ impl Activity {
                 .map(|(key, agent)| (key.clone(), RuntimeState::capture(&agent.state)))
                 .collect(),
             pending: self.pending.clone(),
+            drafts: self.main.drafts().collect(),
         }
     }
 
@@ -1391,6 +543,13 @@ impl Activity {
         self.generation = runtime.generation;
         self.connected = runtime.connected;
         self.next_decision = runtime.next_decision;
+        for draft in runtime.drafts {
+            let Draft { id, name, input } = draft;
+            let draft = Input::Event(SessionEvent::ToolDraft { id, name, input });
+            let (at, limits) = (crate::clock::instant(), self.limits);
+            self.main
+                .append(draft, None, None, self.sequence, at, true, limits);
+        }
         runtime.main.restore(&mut self.main);
         for (key, state) in runtime.agents {
             if let Some(agent) = self.agents.get_mut(&key) {
@@ -1424,7 +583,25 @@ impl Activity {
     }
 
     pub fn apply(&mut self, input: ActivityInput) -> ActivityUpdate {
+        debug_assert!(!self.paged, "it hears by place (`hear`)");
         self.sequence = self.sequence.wrapping_add(1);
+        self.take(input)
+    }
+
+    /// Take `input`, which `sequence` orders among all others.
+    fn take(&mut self, input: ActivityInput) -> ActivityUpdate {
+        let mut update = self.take_in(input);
+        for subject in update.changed.clone() {
+            if let Some(state) = self.state_mut(&subject) {
+                let stopped = std::mem::take(&mut state.stopped).into_iter();
+                let stopped = stopped.map(|(call, ran)| (subject.clone(), call, ran));
+                update.stopped.extend(stopped);
+            }
+        }
+        update
+    }
+
+    fn take_in(&mut self, input: ActivityInput) -> ActivityUpdate {
         let mut update = match input {
             ActivityInput::Main { input, at } => self.main_input(input, at, true),
             ActivityInput::Observe {
@@ -1442,15 +619,16 @@ impl Activity {
             }
             ActivityInput::Replay(input) => self.replay(input),
             ActivityInput::ReplayEvent(event) => self.replay_event(event),
-            ActivityInput::Connect { generation } => {
+            ActivityInput::Connect { generation, at } => {
                 self.generation = generation;
                 self.connected = true;
-                self.invalidate()
+                self.session_over(Input::Retired, at, true)
             }
-            ActivityInput::Disconnect => {
+            ActivityInput::Disconnect { at } => {
                 self.connected = false;
-                self.invalidate()
+                self.session_over(Input::Retired, at, true)
             }
+            ActivityInput::Pending { subject, decision } => self.pending(subject, decision),
             ActivityInput::Prompted(subject) => {
                 if let Some(state) = self.state_mut(&subject) {
                     state.transcript.mark_prompted();
@@ -1516,8 +694,8 @@ impl Activity {
                 }
                 let mut blocks = transcript::Update::default();
                 for (call, elapsed) in calls {
-                    if let Some(block) = state.transcript.resume_tool(&call) {
-                        blocks.dirty.push(block);
+                    if let Some(resumed) = state.transcript.resume_tool(&call) {
+                        blocks.dirty.extend(resumed.dirty);
                         state.timings.insert(call, ToolTiming::Running(since(elapsed)));
                     }
                 }
@@ -1597,10 +775,8 @@ impl Activity {
         }
         let agent = self.agents.get_mut(&key).expect("retained child exists");
         agent.state.retained = true;
-        agent.state.rehydrated = true;
         agent.state.truncated = false;
-        agent.state.seen.clear();
-        agent.state.seen_order.clear();
+        agent.state.seen = Ids::default();
         agent.state.coverage = TranscriptCoverage::Partial;
         update.changed.push(Subject::Subagent(key));
         update
@@ -1621,8 +797,7 @@ impl Activity {
         };
         agent.state.records.clear();
         agent.state.bytes = 0;
-        agent.state.seen.clear();
-        agent.state.seen_order.clear();
+        agent.state.seen = Ids::default();
         agent.state.retained = false;
         // Keep only clocks that began before eviction and are still running.
         // Release the completed entries and their table allocation with history.
@@ -1649,21 +824,22 @@ impl Activity {
         live || !self.connected
     }
 
-    fn invalidate(&mut self) -> ActivityUpdate {
+    /// Nothing of the last Session runs any more, as `over` says.
+    fn session_over(&mut self, over: Input, at: Instant, live: bool) -> ActivityUpdate {
         let mut changed = vec![Subject::Main];
-        let at = crate::clock::instant();
         self.main.fresh = false;
         self.main.busy = false;
         self.main.stop_timings(at, Timings::All);
-        let mut blocks = vec![(Subject::Main, self.main.retire(self.sequence))];
+        let main = self.main.retire(over.clone(), self.sequence);
+        let mut ended = main.ended || !self.main.stopped.is_empty();
+        let mut blocks = vec![(Subject::Main, main.update)];
         for (key, agent) in &mut self.agents {
             agent.state.fresh = false;
             agent.state.busy = false;
             agent.state.stop_timings(at, Timings::All);
-            blocks.push((
-                Subject::Subagent(key.clone()),
-                agent.state.retire(self.sequence),
-            ));
+            let retired = agent.state.retire(Input::Retired, self.sequence);
+            ended |= retired.ended || !agent.state.stopped.is_empty();
+            blocks.push((Subject::Subagent(key.clone()), retired.update));
             changed.push(Subject::Subagent(key.clone()));
         }
         let attention_changed = !self.pending.is_empty();
@@ -1672,6 +848,7 @@ impl Activity {
             changed,
             blocks,
             attention_changed,
+            over: (live && ended).then_some(over),
             ..ActivityUpdate::default()
         }
     }
@@ -1679,6 +856,9 @@ impl Activity {
     fn main_input(&mut self, input: Input, at: Instant, live: bool) -> ActivityUpdate {
         if let Input::Event(SessionEvent::ConversationReset { session_id }) = input {
             return self.conversation_reset(session_id, at, live);
+        }
+        if matches!(input, Input::Retired | Input::Revived) {
+            return self.session_over(input, at, live);
         }
         if let Input::Rewind { prompt, dropped } = input {
             let blocks = self.main.rewind(prompt, dropped, self.sequence);
@@ -1700,6 +880,24 @@ impl Activity {
         }
         if let Input::Event(SessionEvent::Activity(event)) = input {
             return self.event(event, at, live);
+        }
+        if let Input::Event(SessionEvent::ControlRefused {
+            control: crate::SessionControl::SetPermissionMode { .. },
+            message,
+        }) = input
+        {
+            let mut update = ActivityUpdate::default();
+            if live {
+                let notice = ExecutionEvent::Notice { text: message };
+                self.say(&Subject::Main, notice, at, &mut update);
+            }
+            return update;
+        }
+        // Its line says it as content, and it is heard as its line is. One read
+        // from a log is of a line that says no content: a switch.
+        if let (Input::Notice(text), true) = (&input, live) {
+            let notice = ExecutionEvent::Notice { text: text.clone() };
+            return self.execution(Subject::Main, None, notice, at, live, false);
         }
         // A wake starts a Main turn as the operator's prompt does.
         let prompt = matches!(input, Input::Prompt(_) | Input::Wake(_));
@@ -1730,12 +928,13 @@ impl Activity {
         update.blocks.push((Subject::Main, blocks));
         // After the append: the transcript must see the close while its turn
         // is still running, so a mid-turn close ends that turn as failed.
+        // A replay hears the close too, and nothing runs on after it either.
         if closed && self.is_now(live) {
-            let invalid = self.invalidate();
+            let invalid = self.session_over(Input::Retired, at, false);
             update.changed.extend(invalid.changed);
             update.blocks.extend(invalid.blocks);
             update.attention_changed |= invalid.attention_changed;
-            self.connected = false;
+            self.connected &= !live;
         }
         update
     }
@@ -1758,7 +957,7 @@ impl Activity {
             changed.push(Subject::Subagent(key.clone()));
         }
         let model = self.main.transcript.model().unwrap_or_default().to_owned();
-        self.main = SubjectState::new(self.limits);
+        self.main = SubjectState::new(self.limits, self.main.placed);
         let blocks = self.main.append(
             Input::Event(SessionEvent::Init { session_id, model }),
             None,
@@ -1832,25 +1031,22 @@ impl Activity {
                 }
                 let subject = Subject::Subagent(key.clone());
                 let agent = self.agents.get_mut(&key).expect("ensured child");
-                let settled = agent.state.status == *state && !agent.state.went_on;
-                agent.state.status = *state;
-                agent.state.went_on = false;
+                let settled = agent.state.last_status == Some(*state);
+                agent.state.tell(*state);
                 agent.state.fresh = live && *state != AgentStatus::NotLoaded;
                 agent.state.busy =
                     live && matches!(state, AgentStatus::Working | AgentStatus::Pending);
-                if live
-                    && matches!(state, AgentStatus::Working | AgentStatus::Pending)
+                if matches!(state, AgentStatus::Working | AgentStatus::Pending)
                     && agent.state.transcript.progress().phase.is_none()
                 {
-                    agent
-                        .state
-                        .transcript
-                        .apply(Input::Event(SessionEvent::Progress {
-                            event: crate::progress::ProgressEvent::Phase {
-                                phase: crate::progress::Phase::Working,
-                                detail: String::new(),
-                            },
-                        }));
+                    let works = Input::Event(SessionEvent::Progress {
+                        event: crate::progress::ProgressEvent::Phase {
+                            phase: crate::progress::Phase::Working,
+                            detail: String::new(),
+                        },
+                    });
+                    let blocks = agent.state.apply_at(works, at);
+                    update.blocks.push((subject.clone(), blocks));
                 }
                 if !settled {
                     if let Some(outcome) = state.turn_outcome() {
@@ -1867,7 +1063,7 @@ impl Activity {
                             self.limits,
                         );
                         // Keep provider distinctions after the Transcript consumes the outcome.
-                        agent.state.status = *state;
+                        agent.state.tell(*state);
                         update.blocks.push((subject.clone(), blocks));
                     }
                 }
@@ -1876,7 +1072,7 @@ impl Activity {
                     AgentStatus::Working | AgentStatus::Pending | AgentStatus::Waiting
                 ) {
                     agent.state.stop_timings(at, Timings::All);
-                    let blocks = agent.state.retire(self.sequence);
+                    let blocks = agent.state.retire(Input::Retired, self.sequence).update;
                     if !blocks.dirty.is_empty() {
                         update.blocks.push((subject.clone(), blocks));
                     }
@@ -1929,7 +1125,8 @@ impl Activity {
                     agent.state.fresh = false;
                     agent.state.busy = false;
                     agent.state.coverage = TranscriptCoverage::Unavailable;
-                    let blocks = agent.state.retire(self.sequence);
+                    agent.state.stop_timings(at, Timings::All);
+                    let blocks = agent.state.retire(Input::Retired, self.sequence).update;
                     update.blocks.push((Subject::Subagent(key.clone()), blocks));
                     update.changed.push(Subject::Subagent(key));
                 }
@@ -1953,11 +1150,7 @@ impl Activity {
                 update = self.execution(Subject::Main, id.clone(), event.clone(), at, live, true);
             }
             ActivityEvent::BackgroundTurnEnded { outcome, cost_usd } => {
-                let preserve_foreground = self.main.transcript.prompted()
-                    || self
-                        .pending
-                        .iter()
-                        .any(|pending| pending.subject.as_ref() == Some(&Subject::Main));
+                let preserve_foreground = self.main.transcript.prompted();
                 let runtime = preserve_foreground.then(|| RuntimeState::capture(&self.main));
                 let pending = self.pending.clone();
                 self.main.past = preserve_foreground;
@@ -1975,7 +1168,16 @@ impl Activity {
                 self.main.past = false;
                 self.pending = pending;
                 if let Some(runtime) = runtime {
+                    let stopped = std::mem::take(&mut self.main.stopped);
                     runtime.restore(&mut self.main);
+                    // A call it ended all the same runs no longer.
+                    for (call, ran) in stopped {
+                        let tool = self.main.transcript.tool(&call);
+                        if !tool.is_some_and(|tool| tool.state == transcript::ToolState::Running) {
+                            self.main.timings.insert(call.clone(), ToolTiming::Done(ran));
+                            self.main.stopped.push((call, ran));
+                        }
+                    }
                     update.main_settled = false;
                 }
                 update.attention_changed = false;
@@ -2045,12 +1247,6 @@ impl Activity {
                             self.ensure_agent(key.clone());
                         }
                         self.refresh_waiting(&owner);
-                        if let Subject::Subagent(key) = &owner {
-                            self.agents
-                                .get_mut(key)
-                                .expect("decision owner exists")
-                                .last_heard = self.sequence;
-                        }
                         if let Some(state) = self.state_mut(&owner) {
                             state.fresh = true;
                         }
@@ -2058,39 +1254,13 @@ impl Activity {
                     }
                     return update;
                 }
-                self.next_decision = self.next_decision.wrapping_add(1);
-                self.pending.push(PendingDecision {
-                    handle: DecisionHandle {
-                        generation: self.generation,
-                        serial: self.next_decision,
-                        request_id: decision.id.clone(),
-                    },
-                    subject: subject.clone(),
-                    decision: decision.clone(),
-                    submitting: false,
-                    reply_error: None,
-                });
+                self.wait_on(subject.clone(), decision.clone());
                 if let Some(subject) = subject {
-                    if let Subject::Subagent(key) = &subject {
-                        self.ensure_agent(key.clone());
+                    if !decision.blocks_execution() {
+                        let text = decision.description.clone();
+                        self.say(&subject, ExecutionEvent::Notice { text }, at, &mut update);
                     }
-                    let sequence = self.sequence;
-                    let limits = self.limits;
-                    if let Some(state) = self.state_mut(&subject) {
-                        let blocks = state.append(
-                            Input::Event(SessionEvent::DecisionRequested {
-                                decision: decision.clone(),
-                            }),
-                            None,
-                            None,
-                            sequence,
-                            at,
-                            true,
-                            limits,
-                        );
-                        update.blocks.push((subject.clone(), blocks));
-                    }
-                    update.changed.push(subject);
+                    self.ask(subject, decision.clone(), at, &mut update);
                 }
                 update.attention_changed = true;
             }
@@ -2114,22 +1284,17 @@ impl Activity {
                         .pending
                         .iter()
                         .filter(|pending| &pending.decision.id == id)
-                        .filter_map(|pending| pending.subject.clone())
+                        .filter_map(|pending| {
+                            let waited = pending.decision.blocks_execution();
+                            Some((pending.subject.clone()?, waited))
+                        })
                         .collect();
                     let before = self.pending.len();
                     self.pending.retain(|pending| &pending.decision.id != id);
                     update.attention_changed = before != self.pending.len();
-                    for subject in owners {
-                        if !self.pending.iter().any(|pending| {
-                            pending.subject.as_ref() == Some(&subject)
-                                && pending.decision.blocks_execution()
-                        }) {
-                            if let Some(state) = self.state_mut(&subject) {
-                                if state.status == AgentStatus::Waiting {
-                                    state.status = AgentStatus::Unknown;
-                                }
-                                state.transcript.set_attention(false, state.busy);
-                            }
+                    for (subject, waited) in owners {
+                        if waited && !self.asks(&subject) {
+                            self.withdrawn(&subject, at, &mut update);
                         }
                         update.changed.push(subject);
                     }
@@ -2137,13 +1302,11 @@ impl Activity {
             }
             ActivityEvent::Alias { from, to } => update = self.alias(from, to),
         }
+        // Which of two names was heard last decides how they join: a replay
+        // must know it as the live Thread did.
         if !update.rejected && self.is_now(live) {
             let key = match &event {
                 ActivityEvent::Content { key, .. } | ActivityEvent::Status { key, .. } => Some(key),
-                ActivityEvent::Decision {
-                    subject: Some(Subject::Subagent(key)),
-                    ..
-                } => Some(key),
                 _ => None,
             };
             if let Some(key) = key {
@@ -2192,7 +1355,7 @@ impl Activity {
             };
         }
         if let Some(delivery) = delivery_id(&event, id.as_deref()) {
-            if !state.remember(delivery, limits.dedup_ids_per_subject) {
+            if !state.seen.insert(&delivery, limits.dedup_ids_per_subject) {
                 return ActivityUpdate {
                     rejected: true,
                     ..ActivityUpdate::default()
@@ -2277,7 +1440,7 @@ impl Activity {
             } => key,
             _ => return false,
         };
-        !self.agents.contains_key(&self.resolve(key)) && key.is_claudes()
+        !self.alone && !self.agents.contains_key(&self.resolve(key)) && key.is_claudes()
     }
 
     fn ensure_agent(&mut self, key: AgentKey) -> bool {
@@ -2290,8 +1453,9 @@ impl Activity {
             .filter(|agent| agent.state.retained)
             .count()
             < self.limits.max_children;
-        let mut state = SubjectState::new(self.limits);
+        let mut state = SubjectState::new(self.limits, self.main.placed);
         state.retained = retained;
+        state.hidden = self.paged;
         if !retained {
             state.truncated = true;
             state.coverage = TranscriptCoverage::Partial;
@@ -2312,75 +1476,6 @@ impl Activity {
         true
     }
 
-    fn remove_subject_decisions(&mut self, subject: &Subject, update: &mut ActivityUpdate) {
-        let before = self.pending.len();
-        self.pending.retain(|pending| {
-            pending.subject.as_ref() != Some(subject) || !pending.decision.blocks_execution()
-        });
-        update.attention_changed |= before != self.pending.len();
-    }
-
-    fn answered(&mut self, handle: DecisionHandle, allowed: bool, at: Instant) -> ActivityUpdate {
-        if !self.connected || handle.generation != self.generation {
-            return ActivityUpdate {
-                rejected: true,
-                ..ActivityUpdate::default()
-            };
-        }
-        let Some(index) = self
-            .pending
-            .iter()
-            .position(|pending| pending.handle == handle)
-        else {
-            return ActivityUpdate {
-                rejected: true,
-                ..ActivityUpdate::default()
-            };
-        };
-        let pending = self.pending.remove(index);
-        let mut update = ActivityUpdate {
-            attention_changed: true,
-            ..ActivityUpdate::default()
-        };
-        let blocking = pending.decision.blocks_execution();
-        if let Some(subject) = pending.subject {
-            let sequence = self.sequence;
-            let limits = self.limits;
-            if let Some(state) = self.state_mut(&subject) {
-                let blocks = state.append(
-                    if blocking {
-                        Input::Answered {
-                            allowed,
-                            tool_name: pending.decision.tool_name,
-                        }
-                    } else {
-                        Input::Notice("Answer delivered".into())
-                    },
-                    None,
-                    None,
-                    sequence,
-                    at,
-                    true,
-                    limits,
-                );
-                update.blocks.push((subject.clone(), blocks));
-            }
-            self.refresh_waiting(&subject);
-            update.changed.push(subject);
-        }
-        update
-    }
-
-    fn refresh_waiting(&mut self, subject: &Subject) {
-        if self.pending.iter().any(|pending| {
-            pending.subject.as_ref() == Some(subject) && pending.decision.blocks_execution()
-        }) {
-            if let Some(state) = self.state_mut(subject) {
-                state.status = AgentStatus::Waiting;
-                state.transcript.set_attention(true, state.busy);
-            }
-        }
-    }
 
     fn state_mut(&mut self, subject: &Subject) -> Option<&mut SubjectState> {
         match subject {
@@ -2392,214 +1487,6 @@ impl Activity {
         }
     }
 
-    fn resolve(&self, key: &AgentKey) -> AgentKey {
-        #[cfg(test)]
-        KEY_READS.set(KEY_READS.get() + 1);
-        let mut key = key.clone();
-        for _ in 0..=self.aliases.len() {
-            let Some(next) = self.aliases.get(&key) else {
-                break;
-            };
-            key = next.clone();
-        }
-        key
-    }
-    fn resolve_subject(&self, subject: &Subject) -> Subject {
-        match subject {
-            Subject::Main => Subject::Main,
-            Subject::Subagent(key) => Subject::Subagent(self.resolve(key)),
-        }
-    }
-
-    fn would_cycle(&self, key: &AgentKey, parent: Option<&Subject>) -> bool {
-        let mut parent = parent.cloned();
-        let mut visited = BTreeSet::new();
-        while let Some(Subject::Subagent(candidate)) = parent {
-            let candidate = self.resolve(&candidate);
-            if &candidate == key || !visited.insert(candidate.clone()) {
-                return true;
-            }
-            parent = self
-                .agents
-                .get(&candidate)
-                .and_then(|agent| agent.info.parent.clone());
-        }
-        false
-    }
-
-    fn belongs(&self, key: &AgentKey) -> bool {
-        let mut parent = self
-            .agents
-            .get(key)
-            .and_then(|agent| agent.info.parent.clone());
-        for _ in 0..=self.agents.len() {
-            match parent {
-                Some(Subject::Main) => return true,
-                Some(Subject::Subagent(ref candidate)) => {
-                    parent = self
-                        .agents
-                        .get(&self.resolve(candidate))
-                        .and_then(|agent| agent.info.parent.clone());
-                }
-                None => return false,
-            }
-        }
-        false
-    }
-
-    /// Re-sort Main's subagents if what the order depends on moved since it
-    /// was last settled — the tree, or an agent's working flag — and report
-    /// whether the order changed. Most inputs move neither, so they cost a
-    /// scan of the agents' working flags rather than a sort.
-    fn settle_order(&mut self) -> bool {
-        let stale = std::mem::take(&mut self.tree_changed)
-            || self
-                .agents
-                .values()
-                .any(|agent| agent.sorted_working != agent.working());
-        if !stale {
-            debug_assert_eq!(self.order, self.sorted_order(), "order missed a change");
-            return false;
-        }
-        for agent in self.agents.values_mut() {
-            agent.sorted_working = agent.working();
-        }
-        let order = self.sorted_order();
-        let changed = order != self.order;
-        self.order = order;
-        changed
-    }
-
-    fn sorted_order(&self) -> Vec<AgentKey> {
-        let mut keys: Vec<_> = self
-            .agents
-            .keys()
-            .filter(|key| self.belongs(key))
-            .cloned()
-            .collect();
-        keys.sort_by_key(|key| {
-            let agent = &self.agents[key];
-            (!agent.working(), agent.discovered)
-        });
-        keys
-    }
-
-    fn alias(&mut self, from: &AgentKey, to: &AgentKey) -> ActivityUpdate {
-        let from = self.resolve(from);
-        let to = self.resolve(to);
-        if from == to {
-            return ActivityUpdate::default();
-        }
-        // An identity join cannot equate an ancestor with its own descendant.
-        // Retain the last coherent tree when provider evidence is contradictory.
-        if self.would_cycle(&from, Some(&Subject::Subagent(to.clone())))
-            || self.would_cycle(&to, Some(&Subject::Subagent(from.clone())))
-        {
-            return ActivityUpdate {
-                rejected: true,
-                ..ActivityUpdate::default()
-            };
-        }
-        self.tree_changed = true;
-        let mut update = ActivityUpdate::default();
-        if let Some(mut source) = self.agents.remove(&from) {
-            if let Some(target) = self.agents.get_mut(&to) {
-                target.discovered = target.discovered.min(source.discovered);
-                let source_is_newer = source.last_heard > target.last_heard;
-                let (newer, older) = if source_is_newer {
-                    (&source.state, &target.state)
-                } else {
-                    (&target.state, &source.state)
-                };
-                let mut runtime = RuntimeState::capture(newer);
-                runtime.transcript.join(older.transcript.runtime());
-                let stood = Some(runtime.transcript.stands());
-                let calls = target.state.transcript.calls();
-                for record in &mut source.state.records {
-                    record.spare(&calls, self.sequence);
-                }
-                let calls = source.state.transcript.calls();
-                for record in &mut target.state.records {
-                    record.spare(&calls, self.sequence);
-                }
-                target.ran = if source_is_newer {
-                    source.ran.or(target.ran)
-                } else {
-                    target.ran.or(source.ran)
-                };
-                target.last_heard = target.last_heard.max(source.last_heard);
-                target.state.retained |= source.state.retained;
-                target.state.rehydrated |= source.state.rehydrated;
-                target.state.truncated |= source.state.truncated;
-                if target.state.coverage == TranscriptCoverage::Unavailable {
-                    target.state.coverage = source.state.coverage;
-                }
-                for delivery in source.state.seen_order.drain(..) {
-                    target
-                        .state
-                        .remember(delivery, self.limits.dedup_ids_per_subject);
-                }
-                if target.info.name.is_none() {
-                    target.info.name = source.info.name;
-                }
-                if target.info.description.is_none() {
-                    target.info.description = source.info.description;
-                }
-                if target.info.kind.is_none() {
-                    target.info.kind = source.info.kind;
-                }
-                if target.info.parent.is_none() {
-                    target.info.parent = source.info.parent;
-                }
-                target.state.records.append(&mut source.state.records);
-                let mut records: Vec<_> = target.state.records.drain(..).collect();
-                records.sort_by_key(|record| record.sequence);
-                target.state.records = records.into();
-                target.state.bytes = target.state.records.iter().map(|record| record.bytes).sum();
-                let join = self.sequence;
-                let joined = Input::Joined { stood, join };
-                target.state.record(joined, self.sequence, None);
-                target.state.trim(self.limits);
-                let blocks = target.state.rebuild(self.limits);
-                for (id, timing) in source.state.timings {
-                    if source_is_newer || !target.state.timings.contains_key(&id) {
-                        target.state.timings.insert(id, timing);
-                    }
-                }
-                // Keep timings from both provisional observations while choosing
-                // the latest provider runtime state, independent of key ordering.
-                let timings = std::mem::take(&mut target.state.timings);
-                runtime.restore(&mut target.state);
-                target.state.timings = timings;
-                update.blocks.push((Subject::Subagent(to.clone()), blocks));
-            } else {
-                source.info.key = to.clone();
-                self.agents.insert(to.clone(), source);
-            }
-        }
-        self.aliases.insert(from.clone(), to.clone());
-        let mut joined = self.aliased_by.remove(&from).unwrap_or_default();
-        joined.push(from.clone());
-        self.aliased_by
-            .entry(to.clone())
-            .or_default()
-            .append(&mut joined);
-        for agent in self.agents.values_mut() {
-            if agent.info.parent.as_ref() == Some(&Subject::Subagent(from.clone())) {
-                agent.info.parent = Some(Subject::Subagent(to.clone()));
-            }
-        }
-        for pending in &mut self.pending {
-            if pending.subject.as_ref() == Some(&Subject::Subagent(from.clone())) {
-                pending.subject = Some(Subject::Subagent(to.clone()));
-            }
-        }
-        self.refresh_waiting(&Subject::Subagent(to.clone()));
-        update.changed.push(Subject::Subagent(to.clone()));
-        update.redirects.push((from, to));
-        update.attention_changed = true;
-        update
-    }
 
     fn drain_highlights(&mut self) -> ActivityUpdate {
         fn drain(state: &mut SubjectState) -> transcript::Update {
@@ -2625,782 +1512,6 @@ impl Activity {
         }
         update
     }
-}
-
-#[derive(Clone, Copy)]
-pub struct ActivityView<'a> {
-    activity: &'a Activity,
-}
-impl<'a> ActivityView<'a> {
-    /// Resolve durable provider aliases without exposing their representation.
-    pub fn canonical_subject(self, subject: &Subject) -> Subject {
-        self.activity.resolve_subject(subject)
-    }
-    /// Whether a prompt went out under `id` (its `prompt_id`), as far back
-    /// as the Activity still holds.
-    pub fn sent_prompt(self, id: &str) -> bool {
-        self.activity.main.records.iter().rev().any(|record| {
-            matches!(&record.input, Input::PromptObservation { prompt_id: Some(sent), .. } if sent == id)
-        })
-    }
-    pub fn main(self) -> SubjectView<'a> {
-        SubjectView {
-            state: &self.activity.main,
-        }
-    }
-    pub fn subject(self, subject: &Subject) -> Option<SubjectView<'a>> {
-        match subject {
-            Subject::Main => Some(self.main()),
-            Subject::Subagent(key) => {
-                self.activity
-                    .agents
-                    .get(&self.activity.resolve(key))
-                    .map(|agent| SubjectView {
-                        state: &agent.state,
-                    })
-            }
-        }
-    }
-    pub fn children(self) -> Vec<AgentView<'a>> {
-        self.activity
-            .order
-            .iter()
-            .map(|key| AgentView {
-                agent: &self.activity.agents[key],
-            })
-            .collect()
-    }
-    /// Each subagent by the provider id its key was made from, aliases
-    /// included: a Claude agent is keyed by the `Agent` call that started it
-    /// (aliased to it once resumed), so this is how a call finds its agent.
-    /// A Codex agent is keyed by its own thread, which no call names.
-    pub fn invocations(self) -> impl Iterator<Item = (String, AgentView<'a>)> {
-        let activity = self.activity;
-        activity.agents.iter().flat_map(move |(key, agent)| {
-            std::iter::once(key)
-                .chain(activity.aliased_by.get(key).into_iter().flatten())
-                .filter_map(move |name| Some((name.native()?, AgentView { agent })))
-        })
-    }
-    /// Each subagent still running (`AgentView::running`), with every
-    /// provider id that names it: its key's and its aliases' (a Claude
-    /// agent's `Agent` call, its task, its agent id).
-    pub fn running_agents(self) -> impl Iterator<Item = (Vec<String>, AgentView<'a>)> {
-        let activity = self.activity;
-        activity
-            .agents
-            .iter()
-            .map(|(key, agent)| (key, AgentView { agent }))
-            .filter(|(_, agent)| agent.running())
-            .map(move |(key, agent)| {
-                let names = std::iter::once(key)
-                    .chain(activity.aliased_by.get(key).into_iter().flatten())
-                    .filter_map(AgentKey::native)
-                    .collect();
-                (names, agent)
-            })
-    }
-    pub fn pending_decisions(self) -> &'a [PendingDecision] {
-        &self.activity.pending
-    }
-    pub fn decisions(self) -> &'a [PendingDecision] {
-        self.pending_decisions()
-    }
-    pub fn generation(self) -> u64 {
-        self.activity.generation
-    }
-    pub fn limited(self) -> bool {
-        self.activity.limited
-    }
-    /// What the Server's PR watching holds of the Thread (ADR 0046).
-    pub fn watching(self) -> &'a crate::pull_request::Watching {
-        &self.activity.watching
-    }
-    /// What the Server holds of the Thread's Delegates (ADR 0047).
-    pub fn delegating(self) -> &'a crate::delegate::Delegating {
-        &self.activity.delegating
-    }
-    pub fn working_descendants(self) -> usize {
-        self.activity
-            .order
-            .iter()
-            .filter(|key| self.activity.agents[*key].working())
-            .count()
-    }
-    /// Whether work goes on behind Main: what runs behind it
-    /// ([`Self::running_behind`]), a PR watch that holds the Thread (T3's
-    /// awaited watch task, ADR 0046), or Delegates it waits on (ADR 0047).
-    /// The Notice waits for it, and the nav counts it as working.
-    pub fn background_work(self) -> bool {
-        self.running_behind() || self.activity.watching.holds() || self.activity.delegating.holds
-    }
-    /// Whether something runs behind Main: a Subagent, or a background task
-    /// (a shell, a monitor) of Main's transcript. Unlike a watch, this cuts
-    /// off if its Session goes.
-    pub fn running_behind(self) -> bool {
-        self.working_descendants() > 0
-            || self.main().transcript().progress().working_background() > 0
-    }
-    /// What runs right now, as the inputs that say so: Main's turn, its
-    /// background tasks (shells, monitors), each live Subagent's status,
-    /// whose turn has its prompt, and how long each one's turn and open
-    /// calls have run.
-    /// A replay never reads anything as running and a `Connect` retires
-    /// what it did read, so a watcher fed the log is told these after.
-    pub fn now(self, at: Instant) -> Vec<ActivityInput> {
-        use transcript::Status;
-        let transcript = self.main().transcript();
-        let run = match transcript.status() {
-            Status::Streaming => Some(crate::RunState::Running),
-            Status::Blocked => Some(crate::RunState::RequiresAction),
-            Status::Idle | Status::Closed => None,
-        };
-        let tasks = transcript.progress().background();
-        let main = run
-            .map(|state| SessionEvent::RunState { state })
-            .into_iter()
-            .chain((!tasks.is_empty()).then(|| SessionEvent::Progress {
-                event: crate::progress::ProgressEvent::BackgroundSnapshot {
-                    tasks: tasks.to_vec(),
-                },
-            }))
-            .map(|event| ActivityInput::Main {
-                input: Input::Event(event),
-                at,
-            });
-        let agents = self
-            .activity
-            .agents
-            .iter()
-            .filter(|(_, agent)| agent.state.fresh)
-            .map(|(key, agent)| ActivityInput::Observe {
-                generation: self.activity.generation,
-                event: ActivityEvent::Status {
-                    key: key.clone(),
-                    state: agent.state.status,
-                },
-                at,
-            });
-        let subagents = self.activity.agents.iter();
-        let prompted = subagents
-            .map(|(key, agent)| (Subject::Subagent(key.clone()), &agent.state))
-            .chain([(Subject::Main, &self.activity.main)])
-            .filter(|(_, state)| state.transcript.prompted())
-            .map(|(subject, _)| ActivityInput::Prompted(subject));
-        let open = std::iter::once((Subject::Main, &self.activity.main))
-            .chain(
-                self.activity
-                    .agents
-                    .iter()
-                    .filter(|(_, agent)| agent.state.fresh)
-                    .map(|(key, agent)| (Subject::Subagent(key.clone()), &agent.state)),
-            )
-            .filter_map(|(subject, state)| {
-                let turn = state
-                    .transcript
-                    .turn_started()
-                    .map(|started| at.saturating_duration_since(started));
-                let calls = state.running_calls(at);
-                (turn.is_some() || !calls.is_empty())
-                    .then_some(ActivityInput::Running { subject, turn, calls, at })
-            });
-        // These last: a status starts a turn's clock, or retires calls.
-        main.chain(agents).chain(prompted).chain(open).collect()
-    }
-    /// Is an operator prompt out and unanswered — from the live prompt
-    /// until the root turn end that answers it? True before the provider
-    /// has streamed a byte, which `SubjectView::busy` is not.
-    pub fn main_operator_turn(self) -> bool {
-        self.activity.main.transcript.prompted()
-    }
-    /// Is a live Session feeding this Activity?
-    pub fn connected(self) -> bool {
-        self.activity.connected
-    }
-}
-
-#[derive(Clone, Copy)]
-pub struct SubjectView<'a> {
-    state: &'a SubjectState,
-}
-impl<'a> SubjectView<'a> {
-    pub fn transcript(self) -> &'a Transcript {
-        &self.state.transcript
-    }
-    pub fn timings(self) -> &'a HashMap<String, ToolTiming> {
-        &self.state.timings
-    }
-    pub fn tool_timings(self) -> &'a HashMap<String, ToolTiming> {
-        self.timings()
-    }
-    pub fn status(self) -> AgentStatus {
-        self.state.status
-    }
-    pub fn fresh(self) -> bool {
-        self.state.fresh
-    }
-    pub fn busy(self) -> bool {
-        self.state.busy
-    }
-    pub fn coverage(self) -> TranscriptCoverage {
-        self.state.coverage()
-    }
-    pub fn last_outcome(self) -> Option<&'a TurnOutcome> {
-        self.state.last_outcome.as_ref()
-    }
-    pub fn revision(self) -> u64 {
-        self.state.revision
-    }
-    /// Presentation revisions for the transcript body and restored tool timings.
-    /// This excludes `revision()`, which only tracks history rebuilds.
-    pub fn presentation_revision(self) -> (u64, u64) {
-        (
-            self.state.transcript.revision(),
-            self.state.timings_revision,
-        )
-    }
-    pub fn alias_needs_history(self) -> bool {
-        !self.state.retained || self.state.rehydrated
-    }
-    pub fn retained(self) -> bool {
-        self.state.retained
-    }
-}
-
-#[derive(Clone, Copy)]
-pub struct AgentView<'a> {
-    agent: &'a AgentState,
-}
-impl<'a> AgentView<'a> {
-    pub fn info(self) -> &'a AgentInfo {
-        &self.agent.info
-    }
-    pub fn key(self) -> &'a AgentKey {
-        &self.agent.info.key
-    }
-    pub fn subject(self) -> Subject {
-        Subject::Subagent(self.agent.info.key.clone())
-    }
-    pub fn transcript(self) -> &'a Transcript {
-        &self.agent.state.transcript
-    }
-    pub fn timings(self) -> &'a HashMap<String, ToolTiming> {
-        &self.agent.state.timings
-    }
-    pub fn tool_timings(self) -> &'a HashMap<String, ToolTiming> {
-        self.timings()
-    }
-    pub fn status(self) -> AgentStatus {
-        self.agent.state.status
-    }
-    /// Its last finished run, when one was observed.
-    pub fn ran(self) -> Option<AgentRan> {
-        self.agent.ran
-    }
-    /// When the agent was first seen, on the activity's own sequence: its
-    /// start order among its siblings (larger is newer).
-    pub fn discovered(self) -> u64 {
-        self.agent.discovered
-    }
-    pub fn fresh(self) -> bool {
-        self.agent.state.fresh
-    }
-    /// Working now: what `ActivityView::working_descendants` counts.
-    pub fn working(self) -> bool {
-        self.agent.working()
-    }
-    /// Live and not settled: working, or held on a Decision, or not yet
-    /// heard from.
-    pub fn running(self) -> bool {
-        self.fresh()
-            && matches!(
-                self.status(),
-                AgentStatus::Working
-                    | AgentStatus::Pending
-                    | AgentStatus::Waiting
-                    | AgentStatus::Unknown
-            )
-    }
-    pub fn coverage(self) -> TranscriptCoverage {
-        self.agent.state.coverage()
-    }
-    pub fn retained(self) -> bool {
-        self.agent.state.retained
-    }
-    pub fn last_outcome(self) -> Option<&'a TurnOutcome> {
-        self.agent.state.last_outcome.as_ref()
-    }
-}
-
-impl ExecutionEvent {
-    pub fn from_session(event: &SessionEvent) -> Option<Self> {
-        Some(match event {
-            SessionEvent::Progress { event } => Self::Progress {
-                event: event.clone(),
-            },
-            SessionEvent::ContentBoundary => Self::ContentBoundary,
-            SessionEvent::ReasoningSummaryPart {
-                item_id,
-                summary_index,
-                text,
-                snapshot,
-            } => Self::ReasoningSummaryPart {
-                item_id: item_id.clone(),
-                summary_index: *summary_index,
-                text: text.clone(),
-                snapshot: *snapshot,
-            },
-            SessionEvent::ToolOutputDelta { id, text } => Self::ToolOutputDelta {
-                id: id.clone(),
-                text: text.clone(),
-            },
-            SessionEvent::FileChanges { id, edits } => Self::FileChanges {
-                id: id.clone(),
-                edits: edits.clone(),
-            },
-            SessionEvent::TurnDiff { turn_id, diff } => Self::TurnDiff {
-                turn_id: turn_id.clone(),
-                diff: diff.clone(),
-            },
-            SessionEvent::TextDelta { text } => Self::TextDelta { text: text.clone() },
-            SessionEvent::ThinkingDelta { text } => Self::ThinkingDelta { text: text.clone() },
-            SessionEvent::ReasoningSummaryDelta {
-                text,
-                summary_index,
-            } => Self::ReasoningSummaryDelta {
-                text: text.clone(),
-                summary_index: *summary_index,
-            },
-            SessionEvent::ToolStarted { id, name, input } => Self::ToolStarted {
-                id: id.clone(),
-                name: name.clone(),
-                input: input.clone(),
-            },
-            SessionEvent::ToolCompleted {
-                id,
-                output,
-                is_error,
-                result,
-            } => Self::ToolCompleted {
-                id: id.clone(),
-                output: output.clone(),
-                is_error: *is_error,
-                result: result.clone(),
-            },
-            SessionEvent::TurnEnded { outcome, cost_usd } => Self::TurnEnded {
-                outcome: outcome.clone(),
-                cost_usd: *cost_usd,
-            },
-            SessionEvent::TokenUsage {
-                total_tokens,
-                input_tokens,
-                cached_input_tokens,
-                output_tokens,
-                reasoning_output_tokens,
-                context_window,
-            } => Self::TokenUsage {
-                total_tokens: *total_tokens,
-                input_tokens: *input_tokens,
-                cached_input_tokens: *cached_input_tokens,
-                output_tokens: *output_tokens,
-                reasoning_output_tokens: *reasoning_output_tokens,
-                context_window: *context_window,
-            },
-            SessionEvent::ContextUsage {
-                total_tokens,
-                context_window,
-            } => Self::ContextUsage {
-                total_tokens: *total_tokens,
-                context_window: *context_window,
-            },
-            SessionEvent::UsageDetails { details } => Self::UsageDetails {
-                details: details.clone(),
-            },
-            _ => return None,
-        })
-    }
-
-    pub fn into_input(self) -> Input {
-        Input::Event(match self {
-            Self::Progress { event } => SessionEvent::Progress { event },
-            Self::ContentBoundary => SessionEvent::ContentBoundary,
-            Self::ReasoningSummaryPart {
-                item_id,
-                summary_index,
-                text,
-                snapshot,
-            } => SessionEvent::ReasoningSummaryPart {
-                item_id,
-                summary_index,
-                text,
-                snapshot,
-            },
-            Self::ToolOutputDelta { id, text } => SessionEvent::ToolOutputDelta { id, text },
-            Self::FileChanges { id, edits } => SessionEvent::FileChanges { id, edits },
-            Self::TurnDiff { turn_id, diff } => SessionEvent::TurnDiff { turn_id, diff },
-            Self::TextDelta { text } | Self::TextSnapshot { text } => {
-                SessionEvent::TextDelta { text }
-            }
-            Self::Text { text } => SessionEvent::TextDelta {
-                text: format!("{text}\n\n"),
-            },
-            Self::ThinkingDelta { text }
-            | Self::Thinking { text }
-            | Self::ThinkingSnapshot { text } => SessionEvent::ThinkingDelta { text },
-            Self::Retract { .. } => unreachable!("retractions are folded before transcript input"),
-            Self::ReasoningSummaryDelta {
-                text,
-                summary_index,
-            } => SessionEvent::ReasoningSummaryDelta {
-                text,
-                summary_index,
-            },
-            Self::Prompt { text } => return Input::Prompt(text),
-            Self::Notice { text } => return Input::Notice(text),
-            Self::ToolStarted { id, name, input } => SessionEvent::ToolStarted { id, name, input },
-            Self::ToolCompleted {
-                id,
-                output,
-                is_error,
-                result,
-            } => SessionEvent::ToolCompleted {
-                id,
-                output,
-                is_error,
-                result,
-            },
-            Self::TurnEnded { outcome, cost_usd } => SessionEvent::TurnEnded { outcome, cost_usd },
-            Self::TokenUsage {
-                total_tokens,
-                input_tokens,
-                cached_input_tokens,
-                output_tokens,
-                reasoning_output_tokens,
-                context_window,
-            } => SessionEvent::TokenUsage {
-                total_tokens,
-                input_tokens,
-                cached_input_tokens,
-                output_tokens,
-                reasoning_output_tokens,
-                context_window,
-            },
-            Self::ContextUsage {
-                total_tokens,
-                context_window,
-            } => SessionEvent::ContextUsage {
-                total_tokens,
-                context_window,
-            },
-            Self::UsageDetails { details } => SessionEvent::UsageDetails { details },
-        })
-    }
-}
-
-fn delivery_id(event: &ExecutionEvent, id: Option<&str>) -> Option<String> {
-    let kind = match event {
-        ExecutionEvent::Text { .. } => "text",
-        ExecutionEvent::Thinking { .. } => "thinking",
-        ExecutionEvent::Prompt { .. } => "prompt",
-        ExecutionEvent::Notice { .. } => "notice",
-        ExecutionEvent::ToolStarted { .. } => "tool-start",
-        ExecutionEvent::ToolCompleted { .. } => "tool-end",
-        ExecutionEvent::TurnEnded { .. } => "turn-end",
-        _ => return None,
-    };
-    id.map(|id| format!("{kind}:{id}"))
-}
-
-/// Note what one record's input wrote, for trimming it later: name it the
-/// author of every Block it gave content, and answer the newest Block it
-/// wrote at all. `newest` is the newest Block before the input applied.
-fn attribute(
-    authors: &mut BTreeMap<BlockId, u64>,
-    transcript: &Transcript,
-    serial: u64,
-    input: &Input,
-    update: &transcript::Update,
-    newest: Option<BlockId>,
-) -> Option<BlockId> {
-    let extends = extends(input);
-    for id in &update.dirty {
-        if extends || newest.is_none_or(|newest| *id > newest) {
-            authors.insert(*id, serial);
-        }
-    }
-    // A repeated start, or a summary part's unchanged snapshot, changes
-    // nothing here; a replay without the Block it found would begin one.
-    let consulted = match input {
-        _ if !update.dirty.is_empty() => None,
-        Input::Event(SessionEvent::ToolStarted { id, .. }) => transcript
-            .blocks()
-            .iter()
-            .rev()
-            .find(|block| matches!(&block.body, transcript::Body::Tool(tool) if &tool.call == id))
-            .map(|block| block.id),
-        Input::Event(SessionEvent::ReasoningSummaryPart {
-            item_id,
-            summary_index,
-            ..
-        }) => transcript.reasoning_part(item_id, *summary_index),
-        _ => None,
-    };
-    if let Some(id) = consulted {
-        authors.insert(id, serial);
-    }
-    update.dirty.iter().copied().max().max(consulted)
-}
-
-/// A result that came before its call's row wrote nothing; the start that
-/// settles it writes the row for both. The result reaches that row too, so
-/// trimming it rebuilds instead of leaving the row settled by a record no
-/// longer retained. The transcript holds such a result for the turn only.
-fn adopt_orphans(records: &mut VecDeque<Record>, at: usize) {
-    let Record {
-        input: Input::Event(SessionEvent::ToolStarted { id: call, .. }),
-        reach: Some(reach),
-        ..
-    } = &records[at]
-    else {
-        return;
-    };
-    let (call, reach) = (call.clone(), *reach);
-    for record in records.range_mut(..at).rev() {
-        match &record.input {
-            Input::Event(SessionEvent::TurnEnded { .. } | SessionEvent::Closed { .. }) => break,
-            Input::Event(SessionEvent::ToolCompleted { id, .. })
-                if *id == call && record.reach.is_none() =>
-            {
-                record.reach = Some(reach);
-            }
-            _ => {}
-        }
-    }
-}
-
-/// How many reports a streamed delta may fold past into its item's record.
-const REPORTS_BETWEEN_DELTAS: usize = 8;
-
-/// Whether `input` only reports on the run (its phase, its token usage)
-/// and so can never write a Block when it carries none.
-fn reports(input: &Input) -> bool {
-    matches!(
-        input,
-        Input::Event(
-            SessionEvent::Progress { .. }
-                | SessionEvent::TokenUsage { .. }
-                | SessionEvent::UsageDetails { .. }
-                | SessionEvent::ContextUsage { .. }
-                | SessionEvent::ContextDetails { .. }
-                | SessionEvent::RateLimits(_)
-                | SessionEvent::ThinkingTokens { .. }
-                | SessionEvent::AccountLabel(_)
-                | SessionEvent::Handshake { .. }
-                | SessionEvent::HookRan { .. }
-                | SessionEvent::ControlRefused { .. }
-        )
-    )
-}
-
-/// Whether `input` can grow a Block an earlier record began (streamed
-/// prose, a thought, a summary, a turn's completion stamp) rather than
-/// only settle it. Replayed without that Block, it would begin its own.
-fn extends(input: &Input) -> bool {
-    matches!(
-        input,
-        Input::CompletionObservation { .. }
-            | Input::Event(
-                SessionEvent::TextDelta { .. }
-                    | SessionEvent::ThinkingDelta { .. }
-                    | SessionEvent::ReasoningSummaryDelta { .. }
-                    | SessionEvent::ReasoningSummaryPart { .. }
-            )
-    )
-}
-
-fn append_delta(previous: &mut Input, next: &Input) -> bool {
-    match (previous, next) {
-        (
-            Input::Event(SessionEvent::ToolOutputDelta { id, text }),
-            Input::Event(SessionEvent::ToolOutputDelta {
-                id: next,
-                text: more,
-            }),
-        ) if id == next => {
-            text.push_str(more);
-            true
-        }
-        (
-            Input::Event(SessionEvent::ReasoningSummaryPart {
-                item_id,
-                summary_index,
-                text,
-                snapshot: false,
-            }),
-            Input::Event(SessionEvent::ReasoningSummaryPart {
-                item_id: next,
-                summary_index: part,
-                text: more,
-                snapshot: false,
-            }),
-        ) if item_id == next && summary_index == part => {
-            text.push_str(more);
-            true
-        }
-        (
-            Input::Event(SessionEvent::ReasoningSummaryDelta {
-                text,
-                summary_index,
-            }),
-            Input::Event(SessionEvent::ReasoningSummaryDelta {
-                text: more,
-                summary_index: part,
-            }),
-        ) if summary_index == part => {
-            text.push_str(more);
-            true
-        }
-        (
-            Input::Event(SessionEvent::TextDelta { text: a }),
-            Input::Event(SessionEvent::TextDelta { text: b }),
-        )
-        | (
-            Input::Event(SessionEvent::ThinkingDelta { text: a }),
-            Input::Event(SessionEvent::ThinkingDelta { text: b }),
-        ) => {
-            a.push_str(b);
-            true
-        }
-        _ => false,
-    }
-}
-
-pub fn input_bytes(input: &Input) -> usize {
-    match input {
-        Input::Prompt(text) | Input::Notice(text) => text.len(),
-        Input::Wake(wake) => wake.text.len() + wake.summary.len(),
-        Input::Event(event) => match event {
-            SessionEvent::ReasoningSummaryPart { item_id, text, .. } => item_id.len() + text.len(),
-            SessionEvent::ToolOutputDelta { id, text } => id.len() + text.len(),
-            SessionEvent::Progress { event } => event.retained_bytes(),
-            SessionEvent::TextDelta { text }
-            | SessionEvent::ThinkingDelta { text }
-            | SessionEvent::ReasoningSummaryDelta { text, .. } => text.len(),
-            SessionEvent::ToolStarted { id, name, input } => {
-                id.len() + name.len() + input.to_string().len()
-            }
-            SessionEvent::ToolCompleted {
-                id, output, result, ..
-            } => {
-                id.len()
-                    + output.len()
-                    + match result {
-                        ToolResult::Command { stdout, stderr, .. } => stdout.len() + stderr.len(),
-                        ToolResult::Structured { value, .. } => value.to_string().len(),
-                        ToolResult::Preview {
-                            preview,
-                            result_line,
-                            ..
-                        } => {
-                            preview.as_ref().map_or(0, |preview| preview.text.len())
-                                + result_line.as_ref().map_or(0, String::len)
-                        }
-                        ToolResult::FileEdit { path, hunks } => {
-                            path.len()
-                                + hunks
-                                    .iter()
-                                    .flat_map(|hunk| &hunk.lines)
-                                    .map(String::len)
-                                    .sum::<usize>()
-                        }
-                        ToolResult::FileEdits { edits } => edits
-                            .iter()
-                            .map(|edit| {
-                                edit.path.len()
-                                    + edit
-                                        .hunks
-                                        .iter()
-                                        .flat_map(|hunk| &hunk.lines)
-                                        .map(String::len)
-                                        .sum::<usize>()
-                            })
-                            .sum(),
-                        ToolResult::Background { task } => task.len(),
-                        ToolResult::Opaque | ToolResult::Image => 0,
-                    }
-            }
-            _ => 64,
-        },
-        _ => 64,
-    }
-}
-
-/// What a record keeps of an input the row has taken: a settled call's
-/// provider payload only as the row holds it (`ToolResult::Preview`), so a
-/// rebuild reads the same row without the payload (ADR 0032).
-fn held_input(input: Input, transcript: &Transcript) -> Input {
-    let Input::Event(SessionEvent::ToolCompleted {
-        id,
-        output,
-        is_error,
-        result: ToolResult::Structured { value, duration_ms },
-    }) = input
-    else {
-        return input;
-    };
-    let result = match transcript.tool(&id) {
-        Some(row) => ToolResult::Preview {
-            preview: row.structured_preview.clone(),
-            result_line: row.result_line.clone(),
-            duration_ms,
-        },
-        None => ToolResult::Structured { value, duration_ms },
-    };
-    Input::Event(SessionEvent::ToolCompleted {
-        id,
-        output,
-        is_error,
-        result,
-    })
-}
-
-fn bounded_input(input: &Input, capacity: usize) -> Input {
-    fn tail(text: &str, capacity: usize) -> String {
-        let mut start = text.len().saturating_sub(capacity);
-        while start < text.len() && !text.is_char_boundary(start) {
-            start += 1;
-        }
-        text[start..].to_string()
-    }
-    match input {
-        Input::Event(SessionEvent::TextDelta { text }) => Input::Event(SessionEvent::TextDelta {
-            text: tail(text, capacity),
-        }),
-        Input::Event(SessionEvent::ThinkingDelta { text }) => {
-            Input::Event(SessionEvent::ThinkingDelta {
-                text: tail(text, capacity),
-            })
-        }
-        Input::Prompt(text) => Input::Prompt(tail(text, capacity)),
-        Input::Wake(wake) => Input::Wake(crate::wake::Wake {
-            text: tail(&wake.text, capacity),
-            ..wake.clone()
-        }),
-        Input::Notice(text) => Input::Notice(tail(text, capacity)),
-        _ => Input::Notice(
-            "Earlier output omitted from the live view"
-                .chars()
-                .take(capacity)
-                .collect(),
-        ),
-    }
-}
-
-fn merge_updates(mut first: transcript::Update, second: transcript::Update) -> transcript::Update {
-    first.dirty.extend(second.dirty);
-    first.evicted.extend(second.evicted);
-    first.boundary = second.boundary.or(first.boundary);
-    first
 }
 
 #[cfg(test)]

@@ -2052,7 +2052,7 @@ pub(crate) mod tests {
     fn a_reader_stays_put_when_the_answer_they_read_is_trimmed_and_made_anew(cx: &mut gpui::TestAppContext) {
         use ferrite_core::activity::{Activity, ActivityEvent, ActivityInput, ActivityLimits, ExecutionEvent};
         let mut activity = Activity::new(ActivityLimits { content_bytes_per_subject: 12_000, ..Default::default() });
-        activity.apply(ActivityInput::Connect { generation: 1 });
+        activity.apply(ActivityInput::connect(1));
         let at = std::time::Instant::now();
         activity.apply(ActivityInput::Main { input: Input::Prompt("Tides?".into()), at });
         let observe = |id: &str, event| ActivityInput::Observe {

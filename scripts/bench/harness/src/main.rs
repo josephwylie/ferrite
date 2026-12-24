@@ -3,6 +3,7 @@ mod pump_disk;
 mod lines;
 mod pages;
 mod scenarios;
+mod threads;
 mod window;
 
 use std::collections::BTreeMap;

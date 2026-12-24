@@ -22,8 +22,8 @@ use ferrite_core::doorbell::Sender;
 use ferrite_core::git_read;
 
 use ferrite_core::activity::{
-    Activity, ActivityEvent, ActivityInput, ActivityLimits, ActivityUpdate, ActivityView, AgentKey,
-    DecisionHandle, PendingDecision, Subject, ToolTiming,
+    Activity, ActivityEvent, ActivityInput, ActivityUpdate, ActivityView, AgentKey, DecisionHandle,
+    PendingDecision, Reader, Subject, ToolTiming,
 };
 use ferrite_core::digest::{title_from_prompt, Digest};
 use ferrite_core::header::LoadError;
@@ -42,6 +42,7 @@ use crate::session::SessionLifecycle;
 use crate::store::{wait_all, Receipt, Saved, Settles, Store, ThreadWriter};
 use ferrite_core::thread_log::{Facts, Handed, PersistedBinding};
 use crate::suggest::Suggestion;
+use ferrite_core::thread_log::heard::Heard;
 use ferrite_core::transcript::{Input, Transcript, Update};
 use crate::workspace;
 use crate::workspace::registry::{self, Registry};
@@ -62,7 +63,11 @@ mod handoff;
 mod disk_tests;
 #[cfg(test)]
 mod handoff_tests;
+#[cfg(test)]
+mod paged_tests;
 mod history;
+mod history_desk;
+mod journaled;
 #[cfg(any(test, feature = "test-support"))]
 mod probe;
 mod launch_args;
@@ -70,28 +75,35 @@ mod parked;
 mod placement;
 #[cfg(test)]
 mod prompt_tests;
+mod publish;
 mod queue;
 mod read_back;
 mod reopen;
 mod rewind;
 mod root;
+mod start;
 mod stop;
 mod subagents;
 mod threads;
 mod titles;
 mod usage;
+mod watched;
 mod windows;
 
 use following::Following;
+use history_desk::Desk;
+use journaled::Journaled;
 use placement::{placement, Reserved};
+use publish::{Published, PublishedShared};
+use start::Start;
 use threads::Threads;
 
 pub use handoff::{
     BootIdentity, EngineHandoff, Frozen, Given, ThawFailure, ThreadHandoff, Unfreezable,
 };
-pub use read_back::{ReadBack, ReadThread};
 pub use reopen::{Reopen, Reopened};
 pub use subagents::{ManagedStatus, ManagedSubagentInfo, ManagedSubagentSpec};
+pub use watched::History;
 pub use windows::WindowId;
 
 /// How a Thread's first Session starts, beyond its provider and checkout
@@ -488,75 +500,10 @@ struct PendingBootstrap {
     draft: Option<DraftId>,
 }
 
-/// A Thread's Activity, and every input applied to it since the Engine
-/// last published: what its clients' mirrors apply, in the same order.
-/// Each input's instant is put on the millisecond grid of the Engine's boot,
-/// the precision the wire carries, so a mirror applies exactly it.
-struct Journaled {
-    activity: Activity,
-    /// What each Activity it makes retains: the Store's.
-    limits: ActivityLimits,
-    boot: Instant,
-    applied: Vec<ActivityInput>,
-    /// The Activity was replaced since the last publish: mirrors start over.
-    reset: bool,
-}
-
-impl Journaled {
-    /// A new Activity: its mirrors start from nothing.
-    fn new(boot: Instant, limits: ActivityLimits) -> Self {
-        Self {
-            activity: Activity::new(limits),
-            limits,
-            boot,
-            applied: Vec::new(),
-            reset: true,
-        }
-    }
-
-    fn apply(&mut self, mut input: ActivityInput) -> ActivityUpdate {
-        if let ActivityInput::Main { at, .. }
-        | ActivityInput::Observe { at, .. }
-        | ActivityInput::Answered { at, .. } = &mut input
-        {
-            *at = ferrite_core::protocol::instant_at(ferrite_core::protocol::ms_since(*at, self.boot), self.boot);
-        }
-        let update = self.activity.apply(input.clone());
-        // The highlighter is each side's own: a mirror drains its own.
-        if !matches!(input, ActivityInput::DrainHighlights) {
-            self.applied.push(input);
-        }
-        update
-    }
-
-    fn view(&self) -> ActivityView<'_> {
-        self.activity.view()
-    }
-
-    /// Forget the Activity without telling the mirrors: a Thread let go to
-    /// its digest (`Engine::let_go_unused`).
-    fn forget(&mut self) {
-        self.activity = Activity::new(self.limits);
-        self.applied.clear();
-        self.reset = false;
-    }
-
-    /// What was applied since the last publish is not news: an Activity
-    /// read back as every window was already told it (`Engine::hold`).
-    fn settle(&mut self) {
-        self.applied.clear();
-    }
-
-    /// A fresh Activity, for a Session that starts the conversation over.
-    fn replace(&mut self) {
-        self.activity = Activity::new(self.limits);
-        self.applied.clear();
-        self.reset = true;
-    }
-}
-
 struct Thread {
     activity: Journaled,
+    /// What reads its log.
+    desk: Desk,
     generation: u64,
     store_error: Option<String>,
     /// Its provider answered a resume that it holds no conversation under
@@ -797,7 +744,6 @@ impl Thread {
     fn fresh(
         start: Start,
         session: Option<SessionLifecycle>,
-        writer: ThreadWriter,
         resume: Option<String>,
     ) -> Self {
         let Facts {
@@ -816,15 +762,18 @@ impl Thread {
             pr_watch,
             delegates,
             pin,
-        } = writer.facts();
+        } = start.writer.facts();
         let Start {
             generation,
             activity,
+            writer,
+            desk,
             native_queue,
             announced,
         } = start;
         Self {
             activity,
+            desk,
             generation,
             store_error: None,
             resume_lost: false,
@@ -882,128 +831,11 @@ impl Thread {
     }
 }
 
-/// What a Thread starts from, before anything runs in it: a fresh Activity
-/// at a new generation, and the queue and announcements its directory
-/// keeps. Unlike a Thread it holds no Session, so a reopening makes it on
-/// any thread (`Reopen::read`).
-struct Start {
-    generation: u64,
-    activity: Journaled,
-    native_queue: queue::Queue,
-    announced: announced::Announced,
-}
-
-impl Start {
-    /// A new Thread's, whose directory keeps nothing yet.
-    fn new(boot: Instant, store: &Store, thread: ThreadId) -> Self {
-        Self::with(
-            Journaled::new(boot, store.activity_limits()),
-            queue::Queue::default(),
-            announced::Announced::new(store, thread),
-        )
-    }
-
-    /// What the directory of `thread` keeps, read from the disk, its log
-    /// read already.
-    fn read(boot: Instant, store: &Store, read: &crate::store::ThreadSnapshot) -> Self {
-        let mut start = Self::with(
-            Journaled::new(boot, store.activity_limits()),
-            queue::Queue::read(read.held_prompts(), read.prompt_ids()),
-            announced::Announced::open(store, read.id),
-        );
-        if let Some(kept) = store.unread_queue(read.id) {
-            start.say(format!(
-                "the prompts queued before Ferrite was updated could not be read; they are kept in {}",
-                kept.display()
-            ));
-        }
-        start
-    }
-
-    fn with(activity: Journaled, native_queue: queue::Queue, announced: announced::Announced) -> Self {
-        let generation = next_generation();
-        let mut start = Self { generation, activity, native_queue, announced };
-        start.activity.apply(ActivityInput::Connect { generation });
-        start
-    }
-
-    /// Say `notice` in Main's transcript, as `Thread::apply` would.
-    fn say(&mut self, notice: String) {
-        self.activity.apply(ActivityInput::Main {
-            input: Input::Notice(notice),
-            at: ferrite_core::clock::instant(),
-        });
-    }
-}
-
 // A park/revive creates a new Activity; generation must still distinguish old UI handles.
 static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
 fn next_generation() -> u64 {
     NEXT_GENERATION.fetch_add(1, Ordering::Relaxed)
 }
-
-/// What every window shares, as the Engine last told its clients.
-#[derive(Default)]
-struct PublishedShared {
-    registry: Option<serde_json::Value>,
-    notices: Option<Vec<protocol::WireNotice>>,
-    providers: Option<Vec<protocol::ProviderState>>,
-    parked: Option<Vec<protocol::ParkedThread>>,
-}
-
-/// `now`, when it is not what was last published: it is from here on.
-fn changed<T: Clone + PartialEq>(published: &mut Option<T>, now: T) -> Option<T> {
-    if published.as_ref() == Some(&now) {
-        return None;
-    }
-    *published = Some(now.clone());
-    Some(now)
-}
-
-/// What a Thread's clients were last told. A restart carries it: the
-/// Server that follows tells them only what is new to them.
-#[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
-struct Published {
-    /// The Thread's last input this boot, counted across every reset and
-    /// reopen, so a `seq` names one moment of one Activity.
-    seq: u64,
-    state: Option<protocol::ThreadState>,
-    digest: Option<Digest>,
-    /// When the digest last refolded: a stream refolds it once per
-    /// `DIGEST_REFOLD`.
-    #[serde(skip)]
-    digest_at: Option<Instant>,
-    /// Inputs applied since the digest last refolded.
-    digest_owed: bool,
-}
-
-/// How long a Thread read back from its log is held before it may be let
-/// go again, so a Thread read often reads its log at most once a minute. A
-/// revive counts as a read back: the window that revived a Thread watches
-/// it next, and finds it still held.
-const HOLD_AT_LEAST: Duration = Duration::from_secs(60);
-
-/// What a read back applies to a Thread's Activity: its log's `inputs`,
-/// then what the last Session announced still stands (ADR 0032).
-fn read_back_inputs(
-    inputs: Vec<ActivityInput>,
-    servers: Vec<ferrite_core::McpServer>,
-    at: Instant,
-) -> impl Iterator<Item = ActivityInput> {
-    let main = move |input| ActivityInput::Main { input, at };
-    let announced = (!servers.is_empty())
-        .then(|| main(Input::Event(SessionEvent::McpServers { servers })));
-    std::iter::once(ActivityInput::Disconnect)
-        .chain(inputs)
-        .chain(std::iter::once(main(Input::Revived)))
-        .chain(announced)
-}
-
-/// How often a streaming Thread's digest may refold: four times a second.
-/// The fold walks every Block the Thread holds (and its Subagents', for the
-/// changed files) while the pump drains a stream up to 125 times a second;
-/// a Wall card a quarter second behind is still ahead of the eye.
-const DIGEST_REFOLD: Duration = Duration::from_millis(250);
 
 impl Thread {
     /// What a window reads of this Thread beyond its Activity. Whether a
@@ -1073,11 +905,39 @@ impl Thread {
         }
     }
 
+    /// Hear `input`, the one way anything new reaches a Thread: its Activity
+    /// takes it, its log says so, and its clients are told it by the place of
+    /// the line that does (`Heard`).
+    fn take(&mut self, input: ActivityInput) -> ActivityUpdate {
+        let applied = self.activity.hear(input, &mut self.writer);
+        self.buffer_history(&applied);
+        applied
+    }
+
+    /// `take`, for what Main says.
     fn apply(&mut self, input: Input) -> Update {
-        let applied = self.activity.apply(ActivityInput::Main {
-            input,
-            at: ferrite_core::clock::instant(),
-        });
+        Self::of_main(self.take(main_now(input)))
+    }
+
+    /// Hear that its agent has the prompt `held`, as `heard` has it: it is
+    /// history, and held no longer.
+    fn sent(&mut self, held: queue::Held, heard: impl FnOnce(Input) -> ActivityInput) -> ActivityUpdate {
+        let queue::Held { id, text } = held;
+        self.prompt_history.append(text.clone());
+        self.activity.hear_sent(&id, heard(Input::Prompt(text)), &mut self.writer)
+    }
+
+    /// `sent`, for one that goes to its agent now.
+    fn sent_now(&mut self, held: queue::Held) -> Update {
+        Self::of_main(self.sent(held, main_now))
+    }
+
+    /// Say `notice` in Main's transcript, and in the log.
+    fn say(&mut self, notice: String) -> Update {
+        self.apply(Input::Notice(notice))
+    }
+
+    fn of_main(applied: ActivityUpdate) -> Update {
         let mut update = Update::default();
         for (subject, changed) in applied.blocks {
             if subject == Subject::Main {
@@ -1260,7 +1120,7 @@ impl Thread {
     /// the operator can send it again; nothing retries it unasked.
     fn undelivered(&mut self, held: queue::Held, error: io::Error) -> Update {
         self.native_queue.give_back_held(held, false);
-        self.apply(Input::Notice(format!("send failed: {error}")))
+        self.say(format!("send failed: {error}"))
     }
 
     /// Whether a prompt sent now would wait behind a turn: one runs, or
@@ -1274,8 +1134,7 @@ impl Thread {
     /// knows nothing of them. Answers whether that moved.
     fn sync_server_holds(&mut self) -> bool {
         let (watching, delegating) = self.server_holds();
-        let activity = &mut self.activity.activity;
-        activity.set_watching(watching) | activity.set_delegating(delegating)
+        self.activity.set_server_holds(watching, delegating)
     }
 
     /// What the Server holds of it, as its digest says it.
@@ -1337,15 +1196,10 @@ impl Thread {
     /// Main asks alone beside a turn of Main's; with no turn, Main reads as
     /// busy only because its Session waits on it.
     fn main_stopped(&self) -> bool {
-        use ferrite_core::transcript::{tools::awaits_subagent, Body, ToolState};
+        use ferrite_core::transcript::tools::awaits_subagent;
         let view = self.activity.view();
         let transcript = view.main().transcript();
-        let calls = || {
-            transcript.blocks().iter().filter_map(|block| match &block.body {
-                Body::Tool(tool) if tool.state == ToolState::Running && !tool.in_background() => Some(tool),
-                _ => None,
-            })
-        };
+        let calls = || transcript.running_tools().filter(|tool| !tool.in_background());
         let awaits_subagent_now = || calls().any(|tool| awaits_subagent(&tool.name));
         // Claude keeps a call back behind one that asks, and it reads as
         // running all the same: only its progress says it runs. An MCP
@@ -1381,9 +1235,7 @@ impl Thread {
     pub(super) fn ensure_activity_connected(&mut self) {
         if self.generation == 0 {
             self.generation = 1;
-            self.activity.apply(ActivityInput::Connect {
-                generation: self.generation,
-            });
+            self.take(ActivityInput::connect(self.generation));
         }
     }
 
@@ -1472,18 +1324,16 @@ impl Thread {
     fn replace_generation(&mut self) {
         self.queue_gone();
         if let Some(tuning) = self.tuning.take() {
-            self.apply(Input::Notice(format!(
+            self.say(format!(
                 "{} unchanged: the session restarted before accepting it",
                 tuning.change.noun()
-            )));
+            ));
         }
         self.invalidate_suggestion();
         self.history.clear();
         self.history_errors.clear();
         self.generation = next_generation();
-        self.activity.apply(ActivityInput::Connect {
-            generation: self.generation,
-        });
+        self.take(ActivityInput::connect(self.generation));
     }
 
     /// Whether what its Session says waits, in the bounded channel its
@@ -1506,7 +1356,7 @@ impl Thread {
             return false;
         }
         if let Some(message) = &failure {
-            self.apply(Input::Notice(format!("history could not be saved: {message}")));
+            self.say(format!("history could not be saved: {message}"));
         }
         self.store_error = failure;
         true
@@ -1737,6 +1587,14 @@ impl Engine {
         over
     }
 
+    /// Whether a Thread lacks rows, or a rewind its prompt's words, that a log
+    /// is being read for.
+    pub fn reads_a_log(&self) -> bool {
+        self.threads.values().any(|state| {
+            state.activity.is_lacking() || state.rewinding.as_ref().is_some_and(rewind::Rewinding::reads_its_prompt)
+        })
+    }
+
     /// Whether a prompt, a provider switch or a rewind waits for its log
     /// alone, or a park for where its agent went (`following`).
     pub fn saves_a_change(&self) -> bool {
@@ -1898,9 +1756,7 @@ impl Engine {
             state.announced.forget();
             state.end_session();
         }
-        state.apply(Input::Notice(format!(
-            "a change could not be saved, and is undone: {why}"
-        )));
+        state.say(format!("a change could not be saved, and is undone: {why}"));
         if retuned {
             self.tell_tuning(thread);
         }
@@ -2039,7 +1895,7 @@ impl Engine {
             };
             ferrite_core::log!("thread {id}: session {note}");
             if let Some(thread) = self.threads.get_mut(&id) {
-                thread.apply(Input::Notice(note));
+                thread.say(note);
             }
             restarts.push(Restart { thread: id, rss });
         }
@@ -2433,7 +2289,7 @@ impl Engine {
             match saved {
                 Ok(saved) => saves.push(saved),
                 Err(error) => {
-                    self.undo_new(id, reserved);
+                    self.undo_new(id, reserved, None);
                     return Err(error);
                 }
             }
@@ -2477,7 +2333,7 @@ impl Engine {
             // already stays (real, registered, adoptable); one never made
             // is forgotten.
             Err(e) => {
-                self.undo_new(id, reserved);
+                self.undo_new(id, reserved, None);
                 return Err(e);
             }
         };
@@ -2490,9 +2346,8 @@ impl Engine {
         self.threads.insert(
             id,
             Thread::fresh(
-                Start::new(self.boot, &self.store, id),
+                Start::new(self.boot, &self.store, id, writer),
                 Some(session),
-                writer,
                 resume,
             ),
         );
@@ -2506,17 +2361,18 @@ impl Engine {
     }
 
     /// A new Thread that cannot start leaves nothing.
-    fn undo_new(&mut self, id: ThreadId, reserved: Option<Reserved>) {
-        if let Err(error) = self.delete_log(id) {
+    fn undo_new(&mut self, id: ThreadId, reserved: Option<Reserved>, desk: Option<Desk>) {
+        if let Err(error) = self.delete_log(id, desk) {
             ferrite_core::log!("thread {id}: it could not be deleted: {error}");
         }
         self.forget_unmade(reserved);
     }
 
-    /// Delete a Thread's files. Whatever answers the act that asked waits
-    /// for them to be gone.
-    fn delete_log(&mut self, id: ThreadId) -> io::Result<()> {
-        let gone = self.store.begin_delete(id)?;
+    /// Delete a Thread's files, once `desk` reads its log no more. Whatever
+    /// answers the act that asked waits for them to be gone.
+    fn delete_log(&mut self, id: ThreadId, desk: Option<Desk>) -> io::Result<()> {
+        let closed = desk.map(Desk::close);
+        let gone = self.store.begin_delete(id, closed.into_iter().collect())?;
         // Its creation is refused with it, and is no reason to delete it again.
         self.creates.retain(|(made, _)| *made != id);
         self.partings.remove(&id);
@@ -2532,9 +2388,10 @@ impl Engine {
         if self.bootstraps.contains_key(&id) {
             return;
         }
-        let reserved = self.threads.remove(&id).and_then(|state| state.reserved_worktree);
+        let state = self.threads.remove(&id).map(|state| (state.reserved_worktree, state.desk));
+        let (reserved, desk) = state.unzip();
         self.open.retain(|open| *open != id);
-        self.undo_new(id, reserved);
+        self.undo_new(id, reserved.flatten(), desk);
     }
 
     /// A worktree a new Thread registered whose tree never came to stand is
@@ -2600,11 +2457,11 @@ impl Engine {
             return;
         }
         if let Some(binding) = &state.workspace {
-            state.apply(Input::Notice(format!(
+            state.say(format!(
                 "{}{}",
                 ferrite_core::transcript::OPENED_IN,
                 binding.cwd().display()
-            )));
+            ));
         }
         if let Err(error) = state.hold(prompt, None, queue::Until::SessionTakes) {
             self.settle_bootstrap(id, Err(error));
@@ -2648,9 +2505,9 @@ impl Engine {
     }
 
     fn rollback_bootstrap(&mut self, id: ThreadId) -> io::Result<()> {
-        self.threads.remove(&id);
+        let desk = self.threads.remove(&id).map(|state| state.desk);
         self.open.retain(|open| *open != id);
-        self.delete_log(id)
+        self.delete_log(id, desk)
     }
 
     // Legacy #24 fixtures exercise persisted `session_project_root` loading.
@@ -2949,10 +2806,11 @@ impl Engine {
                     ));
                 }
             };
-            let (handover, saved) = state
+            let (handover, heard, saved) = state
                 .writer
                 .commit_handover(replacement.provider, replacement.model.clone(), exchanges)
                 .map_err(|error| ProvisionError::Store(error.into()))?;
+            state.activity.hear_committed(heard, saved.clone());
             replacement.stage = Replacing::Saving(Some(saved), Some(handover));
         }
         if let Replacing::Saving(Some(saved), _) = &replacement.stage {
@@ -2989,7 +2847,7 @@ impl Engine {
         let state = self.threads.get_mut(&thread).expect("checked");
         match kind {
             ReplacementKind::Fresh => {
-                state.activity.replace();
+                state.activity.replace(Reader::starting(state.writer.end()));
                 state.resume = None;
                 state.resume_lost = false;
                 state.carry = None;
@@ -2999,10 +2857,6 @@ impl Engine {
                 state.carry = Some(carry_digest(handover.from, &handover.exchanges));
                 state.resume = None;
                 state.resume_lost = false;
-                state.apply(Input::Notice(ferrite_core::thread_log::handover_notice(
-                    provider,
-                    model.as_deref(),
-                )));
             }
             ReplacementKind::Retune => {
                 if state.model != model {
@@ -3010,10 +2864,10 @@ impl Engine {
                         model.as_deref().unwrap_or("default"),
                         state.announced.models(),
                     );
-                    state.apply(Input::Notice(format!("model changed to {label}")));
+                    state.say(format!("model changed to {label}"));
                 }
                 if state.effort != effort {
-                    state.apply(Input::Notice(ferrite_core::models::effort_notice(effort.as_deref())));
+                    state.say(ferrite_core::models::effort_notice(effort.as_deref()));
                 }
             }
         }
@@ -3063,13 +2917,14 @@ impl Engine {
         if self.bootstraps.contains_key(&thread) {
             return self.park(thread);
         }
-        if self.threads.remove(&thread).is_some_and(|state| state.session.is_some()) {
+        let (session, desk) = self.threads.remove(&thread).map(|state| (state.session, state.desk)).unzip();
+        if session.flatten().is_some() {
             ferrite_core::log!("thread {thread}: session ended: deleted");
         }
         self.visible_subjects.remove(&thread);
         self.open.retain(|open| *open != thread);
         self.notifications.forget(thread);
-        self.delete_log(thread)
+        self.delete_log(thread, desk)
     }
 
     /// The worktree `thread` was made with before Projects kept them, which
@@ -3216,7 +3071,7 @@ impl Engine {
         if self.bootstraps.contains_key(&thread) {
             let refusal = "the Thread is still starting; nothing was sent".to_string();
             if let Some(state) = self.threads.get_mut(&thread) {
-                state.apply(Input::Notice(refusal.clone()));
+                state.say(refusal.clone());
             }
             return Admission::Refused(refusal);
         }
@@ -3235,7 +3090,7 @@ impl Engine {
         // Before anything spawns: a refused send must not leave a fresh
         // provider process behind.
         if let Some(refusal) = vanished {
-            state.apply(Input::Notice(refusal.clone()));
+            state.say(refusal.clone());
             return Admission::Refused(refusal);
         }
         if let Err(refusal) = self.start_session_or_say(thread, "send failed") {
@@ -3249,7 +3104,7 @@ impl Engine {
             }
             Err(error) => {
                 let refusal = format!("send failed: {error}");
-                state.apply(Input::Notice(refusal.clone()));
+                state.say(refusal.clone());
                 Admission::Refused(refusal)
             }
         }
@@ -3291,7 +3146,7 @@ impl Engine {
         // A Thread whose resume is lost already has its offer on screen:
         // the refusal of a send says nothing the offer has not.
         if let Some(state) = self.threads.get_mut(&thread).filter(|state| !state.resume_lost) {
-            state.apply(Input::Notice(words.clone()));
+            state.say(words.clone());
         }
         Err(words)
     }
@@ -3391,7 +3246,7 @@ impl Engine {
             // runs its surviving queue itself, and what Codex keeps or drops
             // is sent again (`Queue::turn_ended`).
             if let Err(e) = session.interrupt() {
-                state.apply(Input::Notice(format!("interrupt failed: {e}")));
+                state.say(format!("interrupt failed: {e}"));
             }
         }
     }
@@ -3457,16 +3312,16 @@ impl Engine {
             }
         };
         if let Err(error) = delivery {
-            state.apply(Input::Notice(format!("answer failed: {error}")));
+            state.say(format!("answer failed: {error}"));
             return Err(error);
         }
         if !pending.decision.blocks_execution() {
-            state.activity.apply(ActivityInput::AnswerSubmitted {
+            state.take(ActivityInput::AnswerSubmitted {
                 handle: handle.clone(),
             });
             return Ok(true);
         }
-        state.activity.apply(ActivityInput::Answered {
+        state.take(ActivityInput::Answered {
             handle: handle.clone(),
             allowed,
             at: ferrite_core::clock::instant(),
@@ -3573,7 +3428,7 @@ impl Engine {
             }
         }
         for error in failed {
-            state.apply(Input::Notice(format!("control failed: {error}")));
+            state.say(format!("control failed: {error}"));
         }
     }
 
@@ -3594,7 +3449,7 @@ impl Engine {
             return;
         };
         if let Err(e) = session.stop_subagent(key) {
-            state.apply(Input::Notice(format!("stop failed: {e}")));
+            state.say(format!("stop failed: {e}"));
         }
     }
 
@@ -4039,7 +3894,7 @@ impl Engine {
             Ok(_) => WakeTaken::Taken,
             Err(error) => {
                 let refusal = format!("wake failed: {error}");
-                state.apply(Input::Notice(refusal.clone()));
+                state.say(refusal.clone());
                 WakeTaken::Refused(refusal)
             }
         }
@@ -4116,7 +3971,7 @@ impl Engine {
                         self.threads
                             .get_mut(&id)
                             .expect("exists")
-                            .apply(Input::Notice(format!("Session change failed: {error}")));
+                            .say(format!("Session change failed: {error}"));
                     }
                 }
                 if self.composing(id) {
@@ -4183,7 +4038,7 @@ impl Engine {
                             }
                             None => format!("could not start: {error}"),
                         };
-                        state.apply(Input::Notice(notice));
+                        state.say(notice);
                         state.settle_unasked();
                         state.give_up_awaiting();
                     }
@@ -4259,8 +4114,9 @@ impl Engine {
             thread.state_changed |= thread.wait_moved();
             // Fold answers from the previous frame before asking the Lexer
             // for new work; highlighted Blocks remain an explicit next-frame wake.
-            let highlighted = thread.activity.apply(ActivityInput::DrainHighlights);
-            update.absorb(highlighted, false);
+            let coloured = thread.activity.colour();
+            update.absorb(coloured, false);
+            thread.activity.read_on(&thread.desk, thread.writer.end());
             update.activity_changed |= thread.heed_store();
             for applied in thread.hear_what_was_read() {
                 update.absorb(applied, true);
@@ -4279,6 +4135,7 @@ impl Engine {
                 allowance_warnings: &mut self.allowance_warnings,
                 model_cache: &mut self.model_cache,
                 models_changed: &mut self.models_changed,
+                most_children: self.store.activity_limits().max_children,
                 history_reloads: &mut history_reloads,
             };
             for _ in 0..256 {
@@ -4466,7 +4323,7 @@ impl Engine {
         };
         state.prompt_history.reset();
         if let Some(refusal) = vanished {
-            state.apply(Input::Notice(refusal));
+            state.say(refusal);
             return false;
         }
         if !self.start_or_say(thread, "queue failed") {
@@ -4485,7 +4342,7 @@ impl Engine {
                 true
             }
             Err(error) => {
-                state.apply(Input::Notice(format!("the message could not be queued: {error}")));
+                state.say(format!("the message could not be queued: {error}"));
                 false
             }
         }
@@ -4596,7 +4453,7 @@ impl Engine {
                     // Whoever sent it has it still, and hears why.
                     Some(asked) => {
                         let refusal = format!("send failed: {error}");
-                        state.apply(Input::Notice(refusal.clone()));
+                        state.say(refusal.clone());
                         asked.taken.settle(Err(refusal));
                     }
                     None => {
@@ -4709,9 +4566,9 @@ impl Engine {
             .and_then(|session| session.cancel_queued(&id));
         if let Err(error) = result {
             state.native_queue.cancel_failed();
-            state.apply(Input::Notice(format!(
+            state.say(format!(
                 "native cancellation failed: {error}"
-            )));
+            ));
         }
     }
 
@@ -4719,7 +4576,7 @@ impl Engine {
         let state = self.threads.get_mut(&thread)?;
         let (text, prepend, notice) = state.native_queue.take_recovered()?;
         if let Some(notice) = notice {
-            state.apply(Input::Notice(notice));
+            state.say(notice);
         }
         Some((text, prepend))
     }
@@ -4754,7 +4611,7 @@ impl Engine {
         else {
             return false;
         };
-        state.activity.apply(ActivityInput::Observe {
+        state.take(ActivityInput::Observe {
             generation: state.generation,
             event: ActivityEvent::DecisionCancelled {
                 id: handle.request_id,
@@ -4808,7 +4665,7 @@ impl Engine {
         if !self.suggestions_enabled || thread.native_queue.pending() {
             return;
         }
-        let Some(context) = crate::suggest::context(thread.transcript()) else {
+        let Some(context) = crate::suggest::context(thread.transcript(), thread.prompt_history.latest()) else {
             return;
         };
         let request = crate::suggest::Request {
@@ -5136,7 +4993,7 @@ impl Engine {
             ),
             Tune::Effort(_) => ferrite_core::models::effort_notice(effort.as_deref()),
         };
-        state.apply(Input::Notice(notice));
+        state.say(notice);
         state.model = model;
         state.effort = effort;
         Ok(())
@@ -5174,7 +5031,7 @@ impl Engine {
                 .and_then(|()| self.commit_tuning(id, change));
             let state = self.threads.get_mut(&id).expect("listed above");
             if let Err(error) = result {
-                state.apply(Input::Notice(format!("{noun} unchanged: {error}")));
+                state.say(format!("{noun} unchanged: {error}"));
             }
             let mut update = PaneUpdate::new(id);
             update.activity_changed = true;
@@ -5351,6 +5208,21 @@ impl Engine {
         self.hold(thread);
     }
 
+    /// Fixtures only: a turn of `thread` ended at `stamp`, as its log alone
+    /// says.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn fixture_did_something(&mut self, thread: ThreadId, stamp: &str) {
+        let writer = &mut self.threads.get_mut(&thread).expect("an open Thread").writer;
+        writer.record_input(&Input::CompletionObservation {
+            elapsed_ms: 1,
+            completed_at: stamp.into(),
+            input_tokens: None,
+            output_tokens: None,
+            account: None,
+        });
+        writer.write_now().expect("a disk that takes it");
+    }
+
     /// Fixtures only (the mockups): `thread`'s log was last written at
     /// `at`, as its digest says from the next pump (`Digest::written_ms`).
     #[cfg(any(test, feature = "test-support"))]
@@ -5438,163 +5310,6 @@ impl Engine {
         })
     }
 
-    /// Everything a window draws before any transcript (ADR 0025).
-    pub fn snapshot(&mut self) -> protocol::Snapshot {
-        self.publish();
-        protocol::Snapshot {
-            boot_id: self.boot_id.clone(),
-            revision: self.revision,
-            threads: self
-                .threads
-                .iter()
-                .map(|(&id, _)| self.thread_state(id))
-                .collect(),
-            roster: SharedRoster {
-                open: self.open.clone(),
-                parked: self.parked().unwrap_or_default(),
-            },
-            decisions: self.pending_decisions(),
-            groups: None,
-            registry: self.published_shared.registry.clone(),
-            notices: self.published_shared.notices.clone(),
-            providers: self.published_shared.providers.clone(),
-            parked: self.published_shared.parked.clone(),
-            digests: Some(
-                self.threads
-                    .keys()
-                    .filter_map(|&thread| {
-                        let digest = self.published.get(&thread)?.digest.clone()?;
-                        Some(protocol::ThreadDigest { thread, digest })
-                    })
-                    .collect(),
-            ),
-            factory: None,
-        }
-    }
-
-    /// Every open Thread's pending Decisions.
-    pub fn pending_decisions(&self) -> Vec<protocol::PendingEntry> {
-        self.decisions_where(|_| true)
-    }
-
-    /// The pending Decisions still waiting for an answer: one whose answer
-    /// is being submitted (an async question's) is answered already.
-    pub fn unanswered_decisions(&self) -> Vec<protocol::PendingEntry> {
-        self.decisions_where(|pending| !pending.submitting)
-    }
-
-    fn decisions_where(
-        &self,
-        wanted: impl Fn(&PendingDecision) -> bool + Copy,
-    ) -> Vec<protocol::PendingEntry> {
-        self.threads
-            .iter()
-            .flat_map(|(&thread, state)| {
-                state
-                    .activity
-                    .view()
-                    .decisions()
-                    .iter()
-                    .filter(move |pending| wanted(pending))
-                    .map(move |pending| protocol::PendingEntry {
-                        thread,
-                        subject: pending.subject.as_ref().map(Into::into),
-                        handle: (&pending.handle).into(),
-                        decision: (&pending.decision).into(),
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .collect()
-    }
-
-    /// A Thread's state as last published, whole, for a window that has
-    /// just started watching it.
-    pub fn published_thread(&self, id: ThreadId) -> Option<ServerMessage> {
-        Some(ServerMessage::Thread {
-            revision: self.revision,
-            state: self.published.get(&id)?.state.clone()?,
-        })
-    }
-
-    fn thread_state(&self, id: ThreadId) -> protocol::ThreadState {
-        let mut state = self.threads[&id].wire_state(id);
-        state.for_draft = self.starting_for_draft(id);
-        state
-    }
-
-    /// What a window shows of each provider.
-    fn provider_states(&self) -> Vec<protocol::ProviderState> {
-        Provider::ALL.into_iter()
-            .map(|provider| protocol::ProviderState {
-                provider,
-                live_sessions: self.live_sessions(provider),
-                models: self.listed_models(provider),
-                limits: Some(self.account_limits(provider, &Account::Cli)),
-                accounts: self.account_states(provider),
-            })
-            .collect()
-    }
-
-    /// A Thread's history for a watcher that has none of it: its log as a
-    /// reopen would replay it, read later off the pump thread up to a
-    /// checkpoint taken now, then the live state the log never holds —
-    /// the Session's connection, pending Decisions, MCP state, limits.
-    /// Everything published so far is in it; inputs continue after `seq`.
-    pub fn history(&mut self, thread: ThreadId) -> Option<History> {
-        use protocol::{Live, WireInput};
-        // Its watcher holds it from here, before the Server next says so.
-        if let Some(watched) = &mut self.watched {
-            watched.insert(thread);
-        }
-        self.hold(thread);
-        self.publish();
-        let state = self.threads.get_mut(&thread)?;
-        let log = self.store.log_at(thread, &mut state.writer);
-        let state = &self.threads[&thread];
-        let view = state.activity.view();
-        let transcript = view.main().transcript();
-        let mut live = vec![WireInput::Live(Live::Connect {
-            generation: state.generation,
-        })];
-        live.extend(view.decisions().iter().map(|pending| {
-            WireInput::Live(match &pending.subject {
-                Some(Subject::Main) => Live::DecisionRequested {
-                    decision: (&pending.decision).into(),
-                },
-                subject => Live::Decision {
-                    subject: subject.as_ref().map(Into::into),
-                    decision: (&pending.decision).into(),
-                },
-            })
-        }));
-        live.push(WireInput::Live(Live::McpServers {
-            servers: transcript.mcp_servers().iter().map(Into::into).collect(),
-        }));
-        live.push(WireInput::Live(Live::RateLimits {
-            limits: transcript.rate_limits().clone(),
-        }));
-        if let Some(name) = transcript.plan() {
-            live.push(WireInput::Live(Live::AccountPlan { name: name.into() }));
-        }
-        // What runs now: the log never says, and the `Connect` above
-        // retires what it read.
-        live.extend(view.now(ferrite_core::clock::instant()).iter().filter_map(|input| {
-            match protocol::outgoing(input, None) {
-                protocol::Outgoing::Input(input) => Some(input),
-                _ => None,
-            }
-        }));
-        Some(History {
-            thread,
-            log,
-            live,
-            seq: self
-                .published
-                .get(&thread)
-                .map_or(0, |published| published.seq),
-        })
-    }
-
     /// When this Engine started: the zero of the `at_ms` it publishes.
     pub fn boot(&self) -> Instant {
         self.boot
@@ -5624,225 +5339,6 @@ impl Engine {
     /// The open Threads, in the order they opened.
     pub fn open_threads(&self) -> &[ThreadId] {
         &self.open
-    }
-
-    /// Everything the Engine has to tell its clients since it was last
-    /// asked, in order (ADR 0025): each open Thread's applied inputs, its
-    /// state when that changed, and the open Threads when they changed.
-    pub fn take_messages(&mut self) -> Vec<ServerMessage> {
-        self.publish();
-        let asked = self.asked_focus.drain(..);
-        self.outbox
-            .extend(asked.map(|(thread, fork_of)| ServerMessage::Focus { thread, fork_of }));
-        std::mem::take(&mut self.outbox)
-    }
-
-    /// Ask every window to show `thread`, once they have heard of it.
-    pub fn ask_focus(&mut self, thread: ThreadId, fork_of: Option<ThreadId>) {
-        self.asked_focus.push((thread, fork_of));
-    }
-
-    fn publish(&mut self) {
-        self.count_attention();
-        self.forget_closed_composing();
-        let now = protocol::ms_since(ferrite_core::clock::instant(), self.boot);
-        for (&id, thread) in self.threads.walk_mut() {
-            let published = self.published.entry(id).or_default();
-            // What its Activity applied may change what it is doing.
-            thread.state_changed |= thread.activity.reset || !thread.activity.applied.is_empty();
-            if std::mem::take(&mut thread.activity.reset) {
-                // The reset takes a `seq` of its own, so a client that saw
-                // it is told apart from one that did not.
-                published.seq += 1;
-                self.outbox.push(ServerMessage::History {
-                    thread: id,
-                    after: 0,
-                    inputs: Vec::new(),
-                });
-                self.outbox.push(ServerMessage::HistoryEnd {
-                    thread: id,
-                    seq: published.seq,
-                    live: Vec::new(),
-                });
-            }
-            let applied = std::mem::take(&mut thread.activity.applied);
-            published.digest_owed |= !applied.is_empty();
-            // Taken, not drained: a revive's replay grows the journal to its
-            // whole history, and a drained Vec keeps that capacity for good.
-            for input in applied {
-                let at_ms = match &input {
-                    ActivityInput::Main { at, .. }
-                    | ActivityInput::Observe { at, .. }
-                    | ActivityInput::Answered { at, .. } => protocol::ms_since(*at, self.boot),
-                    _ => now,
-                };
-                match protocol::outgoing(&input, None) {
-                    Outgoing::Input(input) => {
-                        published.seq += 1;
-                        self.outbox.push(ServerMessage::Input {
-                            thread: id,
-                            seq: published.seq,
-                            at_ms,
-                            input,
-                        });
-                    }
-                    Outgoing::ToolDraft {
-                        id: tool,
-                        name,
-                        input,
-                    } => self.outbox.push(ServerMessage::ToolDraft {
-                        thread: id,
-                        id: tool,
-                        name,
-                        input,
-                    }),
-                    Outgoing::Local => {}
-                }
-            }
-        }
-        self.title_first_prompts();
-        self.wake_snoozed();
-        self.publish_digests();
-        self.let_go_unused();
-        #[cfg(debug_assertions)]
-        self.check_told();
-        let states: Vec<_> = self
-            .threads
-            .take_changed()
-            .into_iter()
-            .map(|id| self.thread_state(id))
-            .collect();
-        #[cfg(any(test, feature = "test-support"))]
-        {
-            self.states_built += states.len();
-        }
-        for state in states {
-            let published = self.published.entry(state.thread).or_default();
-            if published.state.as_ref() != Some(&state) {
-                self.revision += 1;
-                published.state = Some(state.clone());
-                self.outbox.push(ServerMessage::Thread {
-                    revision: self.revision,
-                    state,
-                });
-            }
-        }
-        if self.open != self.published_open {
-            // A Thread that closed keeps counting where it left off, so no
-            // `seq` of its earlier life names one of a later life.
-            for (id, published) in &mut self.published {
-                if !self.threads.contains_key(id) {
-                    published.state = None;
-                    published.digest = None;
-                    published.digest_at = None;
-                }
-            }
-            self.published_open = self.open.clone();
-            self.parked_listing.moved();
-            self.revision += 1;
-            self.outbox.push(ServerMessage::Roster {
-                revision: self.revision,
-                roster: SharedRoster {
-                    open: self.open.clone(),
-                    parked: self.parked().unwrap_or_default(),
-                },
-            });
-        }
-        let shared = &mut self.published_shared;
-        if let Some(registry) = changed(&mut shared.registry, self.registry.to_wire()) {
-            self.revision += 1;
-            self.outbox.push(ServerMessage::Registry {
-                revision: self.revision,
-                registry,
-            });
-        }
-        if let Some(notices) = changed(&mut shared.notices, self.notifications.to_wire()) {
-            self.revision += 1;
-            self.outbox.push(ServerMessage::Notices {
-                revision: self.revision,
-                notices,
-            });
-        }
-        for warning in self.allowance_warnings.drain(..) {
-            let (window, other) = protocol::WireLimitWindow::of(&warning.window);
-            self.outbox.push(ServerMessage::AllowanceWarning {
-                provider: warning.provider,
-                account: (&warning.account).into(),
-                name: warning.name,
-                window,
-                other,
-                threshold: warning.threshold,
-                used_fraction: warning.used_fraction,
-            });
-        }
-        let providers = self.provider_states();
-        if let Some(providers) = changed(&mut self.published_shared.providers, providers) {
-            self.revision += 1;
-            self.outbox.push(ServerMessage::Providers {
-                revision: self.revision,
-                providers,
-            });
-        }
-        self.publish_parked();
-    }
-
-    /// Every Thread not marked changed is as its windows were last told:
-    /// a change made without saying so (`Threads`) would never reach them.
-    #[cfg(debug_assertions)]
-    fn check_told(&self) {
-        for (&id, thread) in self.threads.iter() {
-            if thread.state_changed {
-                continue;
-            }
-            let told = self.published.get(&id).and_then(|told| told.state.as_ref());
-            debug_assert_eq!(
-                told,
-                Some(&self.thread_state(id)),
-                "thread {id} changed without saying so"
-            );
-        }
-    }
-
-    /// Let go of the Activity of each Thread with no Session that no window
-    /// watches, once at rest and its digest says so: that is all anyone
-    /// reads of it until it is used (`hold`). Only while a Server says what
-    /// its windows watch (`set_watched`).
-    fn let_go_unused(&mut self) {
-        let Some(watched) = &self.watched else {
-            return;
-        };
-        let now = ferrite_core::clock::instant();
-        for (id, thread) in self.threads.walk_mut() {
-            let current = self
-                .published
-                .get(id)
-                .is_some_and(|published| published.digest.is_some() && !published.digest_owed);
-            if thread.held
-                && current
-                && !watched.contains(id)
-                && thread.session.is_none()
-                && thread.replacement.is_none()
-                && thread.unread.is_none()
-                && thread.at_rest()
-                && thread
-                    .read_back_at
-                    .is_none_or(|at| now.saturating_duration_since(at) >= HOLD_AT_LEAST)
-            {
-                thread.activity.forget();
-                thread.history.clear();
-                thread.held = false;
-                thread.state_changed = true;
-            }
-        }
-    }
-
-    /// What a Server's windows watch now. A Thread newly watched is held
-    /// again; one nobody watches may be let go (`let_go_unused`).
-    pub fn set_watched(&mut self, watched: BTreeSet<ThreadId>) {
-        for &thread in &watched {
-            self.hold(thread);
-        }
-        self.watched = Some(watched);
     }
 
     /// Where each open Thread works: what a Server reads for its branch.
@@ -5882,99 +5378,10 @@ impl Engine {
         }
     }
 
-    /// Refold each digest its Thread's inputs left owing: at once when Main
-    /// started or ended a turn, a Decision came or went, or the windows
-    /// show another Subject; else once its `DIGEST_REFOLD` is up, the last
-    /// thing streamed included. A branch or model that moved goes at once;
-    /// a let-go Thread's branch on the digest its windows hold: it has no
-    /// Activity to fold.
-    fn publish_digests(&mut self) {
-        let now = ferrite_core::clock::instant();
-        for (&id, thread) in self.threads.iter() {
-            let published = self.published.entry(id).or_default();
-            if !thread.held {
-                if let Some(digest) = published
-                    .digest
-                    .as_mut()
-                    .filter(|digest| digest.branch != thread.branch)
-                {
-                    digest.branch = thread.branch.clone();
-                    let digest = digest.clone();
-                    self.outbox
-                        .push(ServerMessage::Digest { thread: id, digest });
-                }
-                continue;
-            }
-            let shown = self.visible_subjects.get(&id);
-            let at_work = thread.at_work();
-            let model = thread.running_model();
-            let current = published.digest.as_ref().is_some_and(|digest| {
-                digest.shows(shown)
-                    && digest.at_work == at_work
-                    && digest.branch == thread.branch
-                    && digest.model.as_deref() == model
-            });
-            if !published.digest_owed && current {
-                continue;
-            }
-            let activity = thread.activity.view();
-            let due = published.digest.as_ref().is_none_or(|digest| {
-                digest.outdated_by(activity, shown)
-                    || digest.at_work != at_work
-                    || digest.branch != thread.branch
-                    || digest.model.as_deref() != model
-            }) || published
-                .digest_at
-                .is_none_or(|at| now.saturating_duration_since(at) >= DIGEST_REFOLD);
-            if !due {
-                continue;
-            }
-            published.digest_owed = false;
-            // A Thread's first digest starts no throttle: what streams next
-            // lands at once.
-            published.digest_at = published.digest.is_some().then_some(now);
-            let digest = Digest {
-                at_work,
-                delegated_from: thread.delegated_from.clone(),
-                branch: thread.branch.clone(),
-                model: model.map(str::to_string),
-                written_ms: thread
-                    .writer
-                    .written()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .ok()
-                    .map(|since| since.as_millis() as i64),
-                ..Digest::of(id, activity, shown, self.boot)
-            };
-            if published.digest.as_ref() != Some(&digest) {
-                published.digest = Some(digest.clone());
-                self.outbox
-                    .push(ServerMessage::Digest { thread: id, digest });
-            }
-        }
-    }
-
     /// Read the parked Threads' rows on the caller's thread: an Engine its
     /// window pumps, which must list a park at once.
     pub fn read_parked_in_place(&mut self) {
         self.parked_listing.read_in_place();
-    }
-
-    /// Publish the parked Threads' rows once they are all read: only the
-    /// rows of Threads that changed are read again.
-    fn publish_parked(&mut self) {
-        let (store, threads, openings) = (&self.store, &self.threads, &self.openings);
-        let parked = || parked_ids(store, threads, openings).unwrap_or_default();
-        let Some(rows) = self.parked_listing.poll(store, parked) else {
-            return;
-        };
-        if let Some(threads) = changed(&mut self.published_shared.parked, rows) {
-            self.revision += 1;
-            self.outbox.push(ServerMessage::Parked {
-                revision: self.revision,
-                threads,
-            });
-        }
     }
 
     fn note_open(&mut self, thread: ThreadId) {
@@ -6069,76 +5476,6 @@ impl Engine {
 
     pub fn take_bootstrap_results(&mut self) -> Vec<BootstrapResult> {
         std::mem::take(&mut self.bootstrap_results)
-    }
-}
-
-/// How much of a history one `history` message carries, encoded: a log of
-/// any size crosses the link in pieces no reader refuses.
-const HISTORY_CHUNK: usize = 1 << 20;
-
-/// A watched Thread rebuilt from its log (`history` … `history_end`),
-/// read and sent off the pump thread (`Engine::history`).
-pub struct History {
-    thread: ThreadId,
-    log: crate::store::LogAt,
-    live: Vec<protocol::WireInput>,
-    seq: u64,
-}
-
-impl History {
-    /// The last `seq` this history covers: the Thread's inputs continue after it.
-    pub fn seq(&self) -> u64 {
-        self.seq
-    }
-
-    /// Read the log and hand `send` its `history` pieces, then
-    /// `history_end`. A log that cannot be read leaves the history empty:
-    /// the watcher still gets the live state and what follows.
-    pub fn send(self, send: &mut dyn FnMut(ServerMessage) -> io::Result<()>) -> io::Result<()> {
-        let thread = self.thread;
-        let replay = match self.log.load() {
-            Ok(replay) => replay.activity_inputs(),
-            Err(error) => {
-                ferrite_core::log!("thread {thread}: its history could not be read: {error:?}");
-                Vec::new()
-            }
-        };
-        let inputs = std::iter::once(ActivityInput::Disconnect)
-            .chain(replay)
-            .filter_map(|input| match protocol::outgoing(&input, None) {
-                Outgoing::Input(input) => Some(input),
-                _ => None,
-            });
-        let mut chunk = Vec::new();
-        let mut bytes = 0;
-        let mut after = 0;
-        for input in inputs {
-            bytes += protocol::encode(&input).len();
-            chunk.push(input);
-            if bytes >= HISTORY_CHUNK {
-                let inputs = std::mem::take(&mut chunk);
-                let sent = inputs.len() as u64;
-                send(ServerMessage::History {
-                    thread,
-                    after,
-                    inputs,
-                })?;
-                after += sent;
-                bytes = 0;
-            }
-        }
-        if after == 0 || !chunk.is_empty() {
-            send(ServerMessage::History {
-                thread,
-                after,
-                inputs: chunk,
-            })?;
-        }
-        send(ServerMessage::HistoryEnd {
-            thread,
-            seq: self.seq,
-            live: self.live,
-        })
     }
 }
 
@@ -6418,6 +5755,11 @@ enum Said {
     Server(ferrite_core::wake::Wake),
 }
 
+/// What Main hears of now.
+fn main_now(input: Input) -> ActivityInput {
+    ActivityInput::Main { input, at: ferrite_core::clock::instant() }
+}
+
 /// One operator prompt onto the wire, into the log, onto the Pane. The
 /// Session's first prompt is prefaced — on the wire only — with the hidden
 /// session-context block when a root is set: the transcript and the log
@@ -6477,21 +5819,15 @@ fn deliver(state: &mut Thread, said: Said, suggestions_enabled: bool) -> io::Res
         state.titling = titles::Titling::Owed(text.clone());
     }
     state.first_prompt_sent = true;
-    let wake = match said {
-        Said::Operator(_) => None,
-        Said::Server(wake) => Some(wake),
-    };
-    if let Some(wake) = wake {
+    let held = match said {
+        Said::Operator(held) => held,
         // The Server's, not the operator's: no prompt record, no history,
         // and no id, since nothing rewinds to it.
-        state.writer.record_wake(&wake);
-        return Ok(state.apply(Input::Wake(wake)));
-    }
+        Said::Server(wake) => return Ok(state.apply(Input::Wake(wake))),
+    };
     // When it went out, kept beside it so replay draws the same `7:31 pm`.
     let sent_at = ferrite_core::clock::now_stamp();
-    state.record_prompt(&prompt_id, &text);
-    state.writer.record_prompt_observation(&sent_at, Some(&prompt_id));
-    let mut update = state.apply(Input::Prompt(text));
+    let mut update = state.sent_now(held);
     update.dirty.extend(
         state
             .apply(Input::PromptObservation {

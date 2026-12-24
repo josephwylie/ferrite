@@ -4193,6 +4193,7 @@ fn samples() -> Vec<(&'static str, Sample)> {
             live(
                 12,
                 Live::Decision {
+                    pending: false,
                     subject: Some(WireSubject::Subagent {
                         key: "[\"codex\",\"root\",\"t2\"]".into(),
                     }),
@@ -4955,8 +4956,8 @@ fn applied_inputs_survive_the_wire() {
             key: AgentKey::from_stored("[\"claude\",\"r\",\"a\"]".into()),
             state: crate::activity::AgentStatus::Idle,
         }),
-        ActivityInput::Connect { generation: 3 },
-        ActivityInput::Disconnect,
+        ActivityInput::Connect { generation: 3, at },
+        ActivityInput::Disconnect { at },
         ActivityInput::Prompted(subject.clone()),
         ActivityInput::AnswerSubmitted {
             handle: (&handle()).into(),

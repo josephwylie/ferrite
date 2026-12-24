@@ -150,7 +150,7 @@ pub(crate) fn observed(store: &Store, id: ThreadId) -> String {
     writeln!(out, "recall {:?}", snapshot.prompt_texts()).unwrap();
     writeln!(out, "inputs {:?}", snapshot.inputs()).unwrap();
     let mut activity = Activity::default();
-    activity.apply(ActivityInput::Disconnect);
+    activity.apply(ActivityInput::disconnect());
     for input in snapshot.activity_inputs() {
         activity.apply(input);
     }
@@ -444,7 +444,7 @@ fn a_log_of_ferrites_plan_tool_loads_whole_with_no_raw_rows() {
     let snapshot = store.load(ThreadId::new(5)).unwrap();
     assert_eq!(snapshot.records.len(), V19_PLAN_TOOL.lines().count() - 1);
     let mut activity = Activity::default();
-    activity.apply(ActivityInput::Disconnect);
+    activity.apply(ActivityInput::disconnect());
     for input in snapshot.activity_inputs() {
         activity.apply(input);
     }
@@ -480,7 +480,7 @@ fn a_log_of_ferrites_plan_tool_loads_whole_with_no_raw_rows() {
 /// `mark`) are allowed between them; nothing else is.
 #[test]
 fn invariant_every_logged_event_is_still_logged_in_order() {
-    use ferrite_core::activity::{ActivityEvent, AgentKey, ExecutionEvent, Subject};
+    use ferrite_core::activity::{ActivityEvent, AgentKey, ExecutionEvent};
     let dir = scratch("invariant-logged");
     let store = Store::open(&dir).unwrap();
     let (id, mut writer) = store.create(Provider::Claude, None, main()).unwrap();
@@ -532,18 +532,15 @@ fn invariant_every_logged_event_is_still_logged_in_order() {
                 .then(|| std::time::Duration::from_millis(1500));
             writer.record_event(&event, duration);
         }
-        writer.record_completion(
-            &Subject::Main,
-            &CompletionFacts {
+        writer.record_input(&Input::CompletionObservation {
                 elapsed_ms: 900,
                 completed_at: "7:32 pm".into(),
                 input_tokens: Some(10),
                 output_tokens: Some(5),
-                account: ferrite_core::account::Account::Held(
+                account: Some(ferrite_core::account::Account::Held(
                     ferrite_core::account::AccountId::new("work"),
-                ),
-            },
-        );
+                )),
+        });
     };
     events(&mut writer, 1);
     drop(writer);
@@ -563,11 +560,13 @@ fn invariant_every_logged_event_is_still_logged_in_order() {
             format!(r#"{{"type":"prompt","text":"prompt {n}"}}"#),
             r#"{"type":"prompt_observation","sent_at":"7:31 pm"}"#.to_string(),
             format!(r#"{{"type":"init","session_id":"sess-{n}","model":"claude-opus-5"}}"#),
-            r#"{"type":"text","text":"partial"}"#.to_string(),
+            r#"{"type":"text","text":"par"}"#.to_string(),
+            r#"{"type":"text","text":"tial"}"#.to_string(),
             format!(
                 r#"{{"type":"tool_started","id":"toolu_{n}","name":"Bash","input":{{"command":"ls"}}}}"#
             ),
-            format!(r#"{{"type":"tool_output","id":"toolu_{n}","text":"a\nb\n"}}"#),
+            format!(r#"{{"type":"tool_output","id":"toolu_{n}","text":"a\n"}}"#),
+            format!(r#"{{"type":"tool_output","id":"toolu_{n}","text":"b\n"}}"#),
             format!(
                 r#"{{"type":"tool_completed","id":"toolu_{n}","output":"a\nb\n","is_error":false,"result":{{"kind":"opaque"}},"duration_ms":1500}}"#
             ),

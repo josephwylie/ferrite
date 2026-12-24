@@ -22,7 +22,7 @@ impl Engine {
             return;
         };
         if let Err(error) = stopped {
-            state.apply(Input::Notice(format!("stop failed: {error}")));
+            state.say(format!("stop failed: {error}"));
         }
         let turn = state.busy();
         state.hold_queue();
@@ -33,7 +33,7 @@ impl Engine {
                 .filter_map(|id| run_control(session, ferrite_core::SessionControl::StopTask { id }).err())
                 .collect();
             for error in refused {
-                state.apply(Input::Notice(format!("stop failed: {error}")));
+                state.say(format!("stop failed: {error}"));
             }
         }
         for agent in agents {

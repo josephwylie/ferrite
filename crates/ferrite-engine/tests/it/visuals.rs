@@ -130,7 +130,7 @@ fn drain(events: &Receiver<SessionEvent>) -> Vec<SessionEvent> {
 
 fn fold(events: &[SessionEvent]) -> Activity {
     let mut activity = Activity::default();
-    activity.apply(ActivityInput::Connect { generation: 1 });
+    activity.apply(ActivityInput::connect(1));
     for event in events.iter().cloned() {
         live(&mut activity, event);
     }
@@ -690,7 +690,7 @@ fn a_visual_is_persisted_and_reloads_as_it_was_shown() {
     let store_dir = dir().join("store");
     let _ = fs::remove_dir_all(&store_dir);
     let mut operator_saw = Activity::default();
-    operator_saw.apply(ActivityInput::Connect { generation: 1 });
+    operator_saw.apply(ActivityInput::connect(1));
     let thread = {
         let store = Store::open(&store_dir).unwrap();
         let (id, mut writer) = store

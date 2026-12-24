@@ -8,12 +8,20 @@
 //! Frozen (`Engine::freeze`), each open Thread's Sessions stop where they
 //! stand, their providers running on; what they had sent is taken as the
 //! pump takes it (`events`), so its log holds every record; and the Thread
-//! is carried as that log and what it holds beside it: its Activity's
-//! runtime and its live state (`ThreadLive`). The Engine that continues it
-//! replays the log with nothing invalidated in between, takes the runtime
-//! and the live state up over it, and thaws the Sessions. It publishes
-//! nothing of that: what it publishes next follows the last `seq` its
-//! windows saw.
+//! is carried as that log and what it holds beside it: what of its Activity
+//! the log does not say (`ActivityRuntime`) and its live state
+//! (`ThreadLive`). The Engine that continues it opens the log, which ends
+//! where it froze, takes the live state up, and thaws the Sessions. It
+//! publishes nothing of that: what it publishes next follows the last `seq`
+//! its windows saw.
+//!
+//! The two Engines may be of two builds, so what is written down is data
+//! from outside to the one that reads it. It is read whole
+//! (`EngineHandoff::check`) before any process it hands over is touched. A
+//! field a build adds is one an older build's hand-off lacks: it is optional,
+//! and what it says is read off the log where it is absent. Nothing in it says
+//! where in the log something stands, for a build that rewrites an older log
+//! moves that.
 //!
 //! A Thread that cannot be frozen now (`Unfreezable`) is left out of the
 //! hand-off and ended within the freeze, its Sessions as ones whose
@@ -25,8 +33,12 @@ use serde::{Deserialize, Serialize};
 
 use super::*;
 use crate::providers::handoff::{Held, ProcessHandoff, SessionHandoff, Transferred};
-use ferrite_core::activity::ActivityRuntime;
+use crate::store::{Reopening, ResumePoint};
+use ferrite_core::activity::{ActivityRuntime, Live};
 use ferrite_core::endpoint::GivenBack;
+use ferrite_core::thread_log::Went;
+use std::collections::VecDeque;
+use std::thread::JoinHandle;
 
 /// What a restart that is pending refuses with (`hold_for_restart`).
 pub(super) const RESTARTING: &str = "Ferrite is restarting; try again in a moment";
@@ -163,6 +175,10 @@ struct ThreadLive {
     /// An earlier Server does not say.
     #[serde(default)]
     resume_said: bool,
+    /// Its log says it too, but only one read whole. Absent from a Server
+    /// that kept its Threads whole.
+    #[serde(default)]
+    recalled: Option<Recalled>,
     branch: Option<String>,
     follow: Following,
     preface_pending: bool,
@@ -184,6 +200,16 @@ struct ThreadLive {
     /// before accounts: the CLI's own sign-in.
     #[serde(default)]
     account: ferrite_core::account::Account,
+}
+
+/// What a Thread goes on from that its log says from its first line on.
+#[derive(Serialize, Deserialize)]
+struct Recalled {
+    /// The operator's prompts.
+    prompts: Vec<String>,
+    resume_at: Option<ResumePoint>,
+    /// Which prompts the log holds, and where it says each is.
+    held: Vec<(String, Went)>,
 }
 
 /// Why an open Thread cannot be frozen now. Each passes (`passes`) but a
@@ -294,6 +320,70 @@ impl Refused {
             io::ErrorKind::WouldBlock | io::ErrorKind::Unsupported
         )
     }
+}
+
+/// A hand-off whose log is being opened (`ThreadHandoff::open_log`).
+struct OpenedHandoff {
+    thread: ThreadId,
+    /// `ThreadHandoff::resend`.
+    resend: bool,
+    taken: Taken,
+    read: Result<(Carried, JoinHandle<Result<OpenedLog, LoadError>>), LoadError>,
+}
+
+/// A Thread's log, its one writer, and the Thread as it was where the log
+/// ended when it froze.
+struct OpenedLog {
+    writer: ThreadWriter,
+    desk: Desk,
+    reader: Reader,
+    recalled: Recalled,
+}
+
+impl ThreadHandoff {
+    fn open_log(self, store: &Store) -> OpenedHandoff {
+        let Self { thread, carried, resend, session, subagents } = self;
+        let taken = Taken { main: session, subagents };
+        let store = store.clone();
+        let read = serde_json::from_value(carried).map_err(unread).map(|mut carried: Carried| {
+            let (runtime, recalled) = (carried.runtime.take(), carried.live.recalled.take());
+            let log = std::thread::spawn(move || OpenedLog::read(&store, thread, runtime, recalled));
+            (carried, log)
+        });
+        OpenedHandoff { thread, resend, taken, read }
+    }
+}
+
+impl OpenedLog {
+    fn read(
+        store: &Store,
+        thread: ThreadId,
+        runtime: Option<ActivityRuntime>,
+        recalled: Option<Recalled>,
+    ) -> Result<Self, LoadError> {
+        let writer = store.take(thread)?;
+        store.open_taken(thread, &writer)?;
+        let mut pages = store.log_pages(thread, &writer);
+        let recalled = match recalled {
+            Some(recalled) => recalled,
+            None => {
+                let Reopening { prompts, resume_at, held, .. } = pages.reopening()?;
+                let held = held.into_iter().map(|held| (held.id, held.went)).collect();
+                Recalled { prompts, resume_at, held }
+            }
+        };
+        let end = writer.end();
+        let reader = match runtime {
+            Some(runtime) => Reader::open(pages.opening(Some(Live::new(runtime, end)))?),
+            None => Reader::starting(end),
+        };
+        Ok(Self { writer, desk: Desk::new(pages), reader, recalled })
+    }
+}
+
+/// A part of a hand-off that does not read here.
+fn unread(error: serde_json::Error) -> LoadError {
+    LoadError::Io(io::Error::other(error))
 }
 
 impl Engine {
@@ -468,8 +558,8 @@ impl Engine {
         self.published.entry(id).or_default().digest_owed = true;
         let thread = self.threads.get_mut(&id).expect("an open Thread");
         if thread.session.is_some() {
-            thread.session_closed(&mut PaneUpdate::new(id));
             thread.apply(Input::Revived);
+            thread.session_closed(&mut PaneUpdate::new(id));
             self.visible_subjects.remove(&id);
         }
     }
@@ -543,6 +633,7 @@ impl Engine {
             allowance_warnings: &mut self.allowance_warnings,
             model_cache: &mut self.model_cache,
             models_changed: &mut self.models_changed,
+            most_children: self.store.activity_limits().max_children,
             history_reloads: &mut reloads,
         };
         while let Some(event) = thread
@@ -639,7 +730,7 @@ impl Engine {
             serde_json::to_value(Carried {
                 generation: thread.generation,
                 published: self.published.get(&id).cloned().unwrap_or_default(),
-                runtime: thread.held.then(|| thread.activity.activity.runtime()),
+                runtime: thread.held.then(|| thread.activity.runtime()),
                 live: self.thread_live(id, managed_subagents),
             })
         });
@@ -672,6 +763,11 @@ impl Engine {
             native_queue: queue::Carried::Now(thread.native_queue.clone()),
             resume: thread.resume.clone(),
             resume_said: thread.resume_said,
+            recalled: Some(Recalled {
+                prompts: thread.prompt_history.entries().to_vec(),
+                resume_at: thread.resume_at.clone(),
+                held: thread.native_queue.held_in_the_log(),
+            }),
             branch: thread.branch.clone(),
             follow: thread.follow.clone(),
             preface_pending: thread.preface_pending,
@@ -750,7 +846,17 @@ impl Engine {
         engine.attention_count = attention;
         NEXT_GENERATION.fetch_max(boot.next_generation, Ordering::Relaxed);
         let mut failures = Vec::new();
-        for handoff in threads {
+        // Each log is read on a thread of its own, as many at once as there
+        // are cores: the windows wait.
+        let at_once = std::thread::available_parallelism().map_or(1, usize::from);
+        let store = engine.store.clone();
+        let mut threads = threads.into_iter().map(|handoff| handoff.open_log(&store));
+        let mut opening = VecDeque::new();
+        loop {
+            opening.extend(threads.by_ref().take(at_once - opening.len()));
+            let Some(handoff) = opening.pop_front() else {
+                break;
+            };
             let id = handoff.thread;
             match engine.take_over(handoff) {
                 Ok(taken) => failures.extend(engine.take_back(id, taken)),
@@ -771,72 +877,46 @@ impl Engine {
         Ok((engine, failures))
     }
 
-    /// Open the Thread `handoff` carries as it was: its Activity replayed
-    /// from its log with nothing invalidated, its runtime taken up over the
-    /// replay, then what it held beside them. Answers its Sessions, to thaw;
-    /// refused, their processes are ended.
-    fn take_over(&mut self, handoff: ThreadHandoff) -> Result<Taken, LoadError> {
-        let ThreadHandoff {
-            thread: id,
-            carried,
-            resend,
-            session,
-            subagents,
-        } = handoff;
-        let taken = Taken { main: session, subagents };
-        let Carried {
-            generation,
-            published,
-            runtime,
-            live,
-        } = match serde_json::from_value(carried) {
-            Ok(carried) => carried,
-            Err(error) => {
-                taken.end(&mut *self.given);
-                return Err(LoadError::Io(io::Error::other(error)));
-            }
-        };
-        self.published.insert(id, published);
-        let read = serde_json::from_value(live.managed_subagents)
-            .map_err(|error| LoadError::Io(io::Error::other(error)))
-            .and_then(|managed| Ok((managed, self.store.revive(id)?)));
-        let (managed_subagents, mut revival) = match read {
+    /// Open the Thread `handoff` carries as it was: its log as that was read,
+    /// then what it held beside it. Answers its Sessions, to thaw; refused,
+    /// their processes are ended.
+    fn take_over(&mut self, handoff: OpenedHandoff) -> Result<Taken, LoadError> {
+        let OpenedHandoff { thread: id, resend, taken, read } = handoff;
+        let read = read.and_then(|(Carried { generation, published, mut live, .. }, log)| {
+            self.published.insert(id, published);
+            let managed = std::mem::take(&mut live.managed_subagents);
+            let managed = serde_json::from_value(managed).map_err(unread)?;
+            let stopped = |_| Err(io::Error::other("its read stopped").into());
+            Ok((generation, live, managed, log.join().unwrap_or_else(stopped)?))
+        });
+        let (generation, live, managed_subagents, log) = match read {
             Ok(read) => read,
             Err(error) => {
                 taken.end(&mut *self.given);
                 return Err(error);
             }
         };
-        let limits = self.store.activity_limits();
-        let mut activity = Journaled {
-            activity: Activity::new(limits),
-            limits,
-            boot: self.boot,
-            applied: Vec::new(),
-            reset: false,
-        };
-        if let Some(runtime) = runtime {
-            for input in revival.activity_inputs() {
-                activity.activity.apply(input);
-            }
-            activity.activity.restore_runtime(runtime);
-        }
-        let to = Handed { provider: revival.snapshot().provider(), session: live.resume.clone() };
-        let mut native_queue = live.native_queue.open(live.awaiting, to, revival.snapshot().held_prompts());
+        let OpenedLog { writer, desk, reader, recalled } = log;
+        let mut activity = Journaled::new(reader, self.boot);
+        activity.reset = false;
+        // The windows go on from what they have, which nothing here says.
+        activity.told_from = writer.end();
+        let to = Handed { provider: writer.facts().provider, session: live.resume.clone() };
+        let mut native_queue = live.native_queue.open(live.awaiting, to, recalled.held);
         if resend {
             native_queue.turn_ended(true);
         }
         let start = Start {
             generation,
             activity,
+            writer,
+            desk,
             native_queue,
             announced: announced::Announced::open(&self.store, id),
         };
-        let writer = revival.take_writer();
-        let snapshot = revival.snapshot();
-        let mut state = Thread::fresh(start, None, writer, live.resume);
-        state.prompt_history = PromptHistory::new(snapshot.prompt_texts());
-        state.resume_at = snapshot.resume_at();
+        let mut state = Thread::fresh(start, None, live.resume);
+        state.prompt_history = PromptHistory::new(recalled.prompts);
+        state.resume_at = recalled.resume_at;
         // What it held beside them.
         state.resume_lost = live.resume_lost;
         state.history_errors = live.history_errors;
@@ -871,6 +951,11 @@ impl Engine {
         // What the Server before was still finding out.
         if state.native_queue.unsettled() {
             state.ask_what_was_read();
+        }
+        if state.at_rest() {
+            // Its log was read to open it. One that works is soon asked for
+            // more, and goes on from there.
+            state.desk.let_go_unused(Duration::ZERO);
         }
         self.threads.insert(id, state);
         self.note_open(id);
@@ -1005,6 +1090,7 @@ impl Engine {
                     allowance_warnings: &mut self.allowance_warnings,
                     model_cache: &mut self.model_cache,
                     models_changed: &mut self.models_changed,
+                    most_children: self.store.activity_limits().max_children,
                     history_reloads: &mut reloads,
                 };
                 let mut heard = events::Heard::default();

@@ -98,7 +98,7 @@ mod tests {
     }
     fn fold(events: Vec<SessionEvent>) -> Projection {
         let mut t = Projection(ferrite_core::activity::Activity::default());
-        t.0.apply(ferrite_core::activity::ActivityInput::Connect { generation: 1 });
+        t.0.apply(ferrite_core::activity::ActivityInput::connect(1));
         t.apply(Input::Prompt("Investigate progress".into()));
         for e in events {
             t.apply(Input::Event(e));
@@ -691,7 +691,7 @@ mod tests {
     fn fold_activity(events: Vec<SessionEvent>) -> ferrite_core::activity::Activity {
         use ferrite_core::activity::{Activity, ActivityInput};
         let mut activity = Activity::default();
-        activity.apply(ActivityInput::Connect { generation: 1 });
+        activity.apply(ActivityInput::connect(1));
         for event in events {
             activity.apply(ActivityInput::Main {
                 input: Input::Event(event),

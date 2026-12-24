@@ -20,10 +20,12 @@
 //!   no such saves.
 
 mod closes;
+mod commands;
 mod read;
 mod wake;
 
 pub use closes::{closed_by, Closes};
+pub use commands::Commands;
 pub use read::{fingerprint, reading, Ask, Fingerprint, ReadError};
 pub use ferrite_core::wake::{Outcome, Wake};
 pub use wake::{combine, wake_text};

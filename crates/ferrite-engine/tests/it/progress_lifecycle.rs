@@ -149,7 +149,7 @@ fn scoped_native_progress_roundtrips_without_leaking_to_main_or_restarting_clock
         .unwrap();
     let key = AgentKey::new(Provider::Codex, "root", "child");
     let mut activity = Activity::default();
-    activity.apply(ActivityInput::Connect { generation: 1 });
+    activity.apply(ActivityInput::connect(1));
     let mut info = AgentInfo::new(key.clone());
     info.parent = Some(Subject::Main);
     let discovered = SessionEvent::Activity(ActivityEvent::Discovered(info));
@@ -303,7 +303,7 @@ fn a_completed_reasoning_snapshot_updates_history_without_restarting_work() {
 #[test]
 fn progress_before_prose_starts_the_shared_view_and_closed_tools_cannot_restart_it() {
     let mut activity = Activity::default();
-    activity.apply(ActivityInput::Connect { generation: 1 });
+    activity.apply(ActivityInput::connect(1));
     let key = AgentKey::new(Provider::Codex, "root", "child");
     observed(
         &mut activity,

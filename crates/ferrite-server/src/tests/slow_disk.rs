@@ -153,6 +153,51 @@ fn a_keystroke_is_answered_while_an_agent_asks_and_the_disk_takes_5_s() {
     assert!(waited.worst < ANSWERED, "{waited:?}");
 }
 
+/// A Thread opens from a log that takes long to read, and a window is given
+/// its history: another window types on in another Thread.
+#[test]
+fn a_keystroke_is_answered_while_a_slow_log_opens() {
+    let waited = measure("disk-typing-opens", Duration::ZERO, |mut stage| {
+        let thread = stage.thread;
+        let said = |window: &Window| window.said(thread).iter().any(|said| said.contains("working"));
+        stage.window.until(said);
+        stage.ask(Op::Park { thread });
+        stage.go();
+        slow::reading(ANSWERED * 3 / 2);
+        let asked = Instant::now();
+        stage.ask(Op::Revive { thread });
+        assert!(asked.elapsed() > ANSWERED, "the log was slow: {:?}", asked.elapsed());
+        let histories = stage.window.histories;
+        stage.watch();
+        stage.window.until(|window| window.histories > histories && said(window));
+        slow::reading(Duration::ZERO);
+    });
+    assert!(waited.worst < ANSWERED, "{waited:?}");
+}
+
+/// A window was given a Thread's history, and the log it was read from takes
+/// long to close, as behind a sync on Windows: another window types on, and
+/// what is asked of the log meanwhile is answered.
+#[test]
+fn a_keystroke_is_answered_while_a_log_that_was_read_closes() {
+    let waited = measure("disk-typing-closes", Duration::ZERO, |mut stage| {
+        stage.end_turn();
+        stage.go();
+        let store = stage.harness.dir.join("threads");
+        slow::closing(ANSWERED * 3 / 2);
+        for _ in 0..2 {
+            let histories = stage.window.histories;
+            stage.watch();
+            stage.window.until(|window| window.histories > histories);
+            let open = slow::open_files(&store).unwrap();
+            assert!(open.iter().any(|file| file.ends_with("log.jsonl")), "it still closes: {open:?}");
+        }
+        stage.rest();
+        slow::closing(Duration::ZERO);
+    });
+    assert!(waited.worst < ANSWERED, "{waited:?}");
+}
+
 /// A window opens the Thread while its words wait to be written: it reads
 /// each of them once, and those that follow.
 #[test]

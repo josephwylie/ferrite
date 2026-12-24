@@ -184,7 +184,7 @@ pub struct BackgroundTask {
 const MAX_ENTRIES: usize = 128;
 const MAX_TEXT: usize = 512;
 
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Progress {
     pub phase: Option<Phase>,
     pub detail: String,

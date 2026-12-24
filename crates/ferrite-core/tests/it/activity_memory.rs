@@ -13,7 +13,7 @@ fn activity() -> Activity {
         blocks_per_subject: 4,
         ..ActivityLimits::default()
     });
-    activity.apply(ActivityInput::Connect { generation: 1 });
+    activity.apply(ActivityInput::connect(1));
     activity
 }
 
@@ -213,7 +213,7 @@ fn evicted_inflight_timings_are_released_when_a_turn_or_session_ends() {
         ));
 
         if disconnect {
-            activity.apply(ActivityInput::Disconnect);
+            activity.apply(ActivityInput::disconnect());
         } else {
             content(
                 &mut activity,
@@ -308,7 +308,7 @@ fn streaming_at_the_retention_cap_evicts_history_without_rebuilding_it() {
         content_bytes_per_subject: CAP,
         ..ActivityLimits::default()
     });
-    activity.apply(ActivityInput::Connect { generation: 1 });
+    activity.apply(ActivityInput::connect(1));
     let mut turn = 0;
     let mut streamed = 0;
     // Fill past the cap, then measure a whole MiB streamed beyond it.
@@ -396,7 +396,7 @@ fn a_thought_streamed_between_progress_reports_trims_without_rebuilding() {
         content_bytes_per_subject: CAP,
         ..ActivityLimits::default()
     });
-    activity.apply(ActivityInput::Connect { generation: 1 });
+    activity.apply(ActivityInput::connect(1));
     let mut turn = 0;
     let mut streamed = 0;
     while streamed < 2 * CAP {
@@ -438,7 +438,7 @@ fn an_answer_streamed_past_a_minute_ends_without_rebuilding() {
         Input::Event(SessionEvent::McpServers { servers: Vec::new() }),
     ] {
         let mut activity = Activity::new(ActivityLimits::default());
-        activity.apply(ActivityInput::Connect { generation: 1 });
+        activity.apply(ActivityInput::Connect { generation: 1, at: Instant::now() });
         let say = |event| ActivityInput::Observe {
             generation: 1,
             event: ActivityEvent::MainContent { id: Some("answer".into()), event },

@@ -231,7 +231,7 @@ fn descendants_read_history_on_parent_connection_and_answer_the_exact_child_requ
         "only Main transport checkpoints, never child token usage"
     );
     let mut activity = Activity::default();
-    activity.apply(ActivityInput::Connect { generation: 1 });
+    activity.apply(ActivityInput::connect(1));
     for event in events {
         if let SessionEvent::Activity(event) = event {
             activity.apply(ActivityInput::Observe {

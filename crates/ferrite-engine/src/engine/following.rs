@@ -264,9 +264,7 @@ fn place_of(binding: &WorkspaceBinding, root: Option<&Path>, registry: &Registry
 fn rebind(state: &mut Thread, next: WorkspaceBinding) {
     let bound = PersistedBinding::from_live(&next);
     if let Err(error) = state.writer.amend(|facts| facts.workspace = Some(bound)) {
-        state.apply(Input::Notice(format!(
-            "that its agent moved could not be saved: {error}"
-        )));
+        state.say(format!("that its agent moved could not be saved: {error}"));
         return;
     }
     state.workspace = Some(next);

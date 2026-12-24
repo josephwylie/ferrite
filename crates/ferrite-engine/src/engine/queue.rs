@@ -188,7 +188,7 @@ pub(super) struct Queue {
     /// By native id, what Ferrite let go of itself. What comes of that is
     /// not the operator's news.
     dropping: IndexMap<String, Dropping>,
-    /// A restart reads it back from the log.
+    /// A restart carries what of it the log has (`held_in_the_log`).
     #[serde(skip)]
     lines: lines::Lines,
 }

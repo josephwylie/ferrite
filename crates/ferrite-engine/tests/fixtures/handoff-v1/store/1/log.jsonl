@@ -1,0 +1,27 @@
+{"schema":20,"provider":"codex","workspace":{"kind":"main","checkout":"/work/ferrite"},"session_project_root":null,"model":null,"project_id":null,"title":null,"effort":null}
+{"type":"prompt","text":"first prompt"}
+{"type":"tool_started","id":"earlier-0","name":"shell","input":{"command":"ls"}}
+{"type":"tool_completed","id":"earlier-0","output":"src","is_error":false,"result":{"kind":"opaque"},"duration_ms":3000}
+{"type":"text","text":"answered: first prompt"}
+{"type":"turn_ended","outcome":"completed","cost_usd":null}
+{"type":"prompt","text":"second prompt"}
+{"type":"tool_started","id":"earlier-1","name":"shell","input":{"command":"ls"}}
+{"type":"tool_completed","id":"earlier-1","output":"src","is_error":false,"result":{"kind":"opaque"},"duration_ms":3000}
+{"type":"text","text":"answered: second prompt"}
+{"type":"turn_ended","outcome":"completed","cost_usd":null}
+{"type":"prompt","text":"build it"}
+{"type":"prompt_observation","sent_at":"2026-12-24T11:30:00+10:30","prompt_id":"0000da7c-0001-4000-8003-f944f40148cc"}
+{"type":"clock","at":"2026-12-24T11:30:00+10:30"}
+{"type":"init","session_id":"conversation-1","model":"gpt-test"}
+{"type":"text","text":"Building "}
+{"type":"tool_started","id":"call-1","name":"shell","input":{"command":"cargo build"}}
+{"type":"progress","event":{"kind":"background","id":"task-1","label":"dev server","status":"working","detail":""}}
+{"type":"activity","observation":{"kind":"discovered","key":"[\"codex\",\"conversation-1\",\"explorer\"]","parent":{"kind":"main"},"name":"explorer","description":null,"agent_kind":null,"coverage":"live"}}
+{"type":"activity","observation":{"kind":"status","key":"[\"codex\",\"conversation-1\",\"explorer\"]","state":"working"}}
+{"type":"activity","observation":{"kind":"content","key":"[\"codex\",\"conversation-1\",\"explorer\"]","id":null,"event":{"kind":"text_delta","text":"Reading the crate"}}}
+{"type":"activity","observation":{"kind":"discovered","key":"[\"codex\",\"conversation-1\",\"sub-1\"]","parent":{"kind":"main"},"name":"checker","description":"check the build","agent_kind":"Codex","coverage":"live"}}
+{"type":"activity","observation":{"kind":"status","key":"[\"codex\",\"conversation-1\",\"sub-1\"]","state":"working"}}
+{"type":"activity","observation":{"kind":"content","key":"[\"codex\",\"conversation-1\",\"sub-1\"]","id":"sub-1:prompt","event":{"kind":"prompt","text":"check the build"}}}
+{"type":"activity","observation":{"kind":"content","key":"[\"codex\",\"conversation-1\",\"sub-1\"]","id":null,"event":{"kind":"text_delta","text":"Checking"}}}
+{"type":"activity","observation":{"kind":"content","key":"[\"codex\",\"conversation-1\",\"sub-1\"]","id":null,"event":{"kind":"text_delta","text":" the build"}}}
+{"type":"text","text":"the crate"}

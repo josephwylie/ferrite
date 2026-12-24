@@ -4,7 +4,7 @@ use ferrite_core::activity::{
     TranscriptCoverage,
 };
 use ferrite_core::{Decision, ToolResult, TurnOutcome};
-use super::log::flush_records;
+use super::log::write_on;
 use std::time::Duration;
 
 fn store() -> (Store, ThreadId, ThreadWriter) {
@@ -355,7 +355,7 @@ fn child_completion_flushes_after_main_idle_without_cross_actor_coalescing() {
     );
     let snapshot = store.load(thread).unwrap();
     assert_eq!(&replay_events(&snapshot)[..3], &facts);
-    assert!(writer.disk(|disk| disk.buffer.is_empty()));
+    assert_eq!(writer.end().offset(), fs::metadata(store.log_path(thread)).unwrap().len());
 }
 
 #[test]
@@ -517,46 +517,27 @@ impl Write for FaultySink {
 }
 
 #[test]
-fn partial_write_retry_preserves_buffer_and_never_duplicates_the_written_prefix() {
+fn a_write_that_failed_halfway_goes_on_from_there() {
     let mut sink = FaultySink {
         fail_after: Some(7),
         ..Default::default()
     };
-    let mut buffer = vec![Record::Text {
-        text: "first".into(),
-    }];
-    let first = line(&buffer[0]).unwrap();
-    let mut pending = None;
-    assert!(flush_records(
-        &mut sink,
-        &mut buffer,
-        &mut pending,
-        &mut |_, _| {}
-    )
-    .is_err());
-    assert_eq!(buffer.len(), 1);
-    assert_eq!(pending.as_ref().unwrap().written, 7);
-    buffer.push(Record::Text {
-        text: "later".into(),
-    });
-    let second = line(&buffer[1]).unwrap();
+    let mut landed = 0;
+    assert!(write_on(&mut sink, b"the first line\n", &mut landed).is_err());
+    assert_eq!(landed, 7);
     sink.fail_after = None;
-    flush_records(
-        &mut sink,
-        &mut buffer,
-        &mut pending,
-        &mut |_, _| {},
-    )
-    .unwrap();
-    assert_eq!(String::from_utf8(sink.bytes).unwrap(), first + &second);
-    assert!(buffer.is_empty());
-    assert!(pending.is_none());
+    write_on(&mut sink, b"the first line\na later one\n", &mut landed).unwrap();
+    assert_eq!(
+        String::from_utf8(sink.bytes).unwrap(),
+        "the first line\na later one\n"
+    );
+    assert_eq!(landed, 0);
 }
 
 #[test]
-fn failed_writer_keeps_encoded_records_immutable_when_new_text_arrives() {
+fn a_line_that_could_not_be_written_stays_and_lands_where_it_was_said_to() {
     let (store, thread, mut writer) = store();
-    writer.record_event(
+    let first = writer.record_event(
         &SessionEvent::TextDelta {
             text: "first".into(),
         },
@@ -565,23 +546,14 @@ fn failed_writer_keeps_encoded_records_immutable_when_new_text_arrives() {
     writer.break_writes();
     assert!(writer.write_now().is_err());
     assert!(writer.failure().is_some());
-    writer.record_event(
+    let second = writer.record_event(
         &SessionEvent::TextDelta {
             text: "second".into(),
         },
         None,
     );
     assert!(writer.write_now().is_err());
-    assert_eq!(
-        writer.disk(|disk| disk.buffer.len()),
-        2,
-        "frozen prefix must not coalesce with new text"
-    );
-    let log = OpenOptions::new()
-        .append(true)
-        .open(store.log_path(thread))
-        .unwrap();
-    writer.disk(|disk| disk.file = log);
+    writer.stick(false);
     writer.write_now().unwrap();
     assert_eq!(
         store.load(thread).unwrap().inputs(),
@@ -594,6 +566,11 @@ fn failed_writer_keeps_encoded_records_immutable_when_new_text_arrives() {
             }),
         ]
     );
+    let log = fs::read_to_string(store.log_path(thread)).unwrap();
+    for (place, text) in [(first, "first"), (second, "second")] {
+        let line = &log[place.unwrap().offset() as usize..];
+        assert!(line.lines().next().unwrap().contains(text), "{text} in {line}");
+    }
 }
 
 fn history_content(inputs: Vec<ActivityInput>) -> Vec<(AgentKey, Option<String>, ExecutionEvent)> {
@@ -948,7 +925,7 @@ fn cache_restores_historical_failure_rows_without_replacing_matching_live_status
         max_children: 0,
         ..Default::default()
     });
-    activity.apply(ActivityInput::Connect { generation: 7 });
+    activity.apply(ActivityInput::connect(7));
     for state in [AgentStatus::Working, AgentStatus::Failed] {
         activity.apply(ActivityInput::Observe {
             generation: 7,

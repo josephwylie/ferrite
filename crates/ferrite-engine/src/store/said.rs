@@ -12,6 +12,7 @@ use ferrite_core::clock;
 use ferrite_core::prompt_files;
 use ferrite_core::protocol::WireRecord;
 use ferrite_core::search::{self, Found, Hit, Passage, Query, Reply, Request, Who};
+use ferrite_core::thread_log::activity::Execution as PersistedExecution;
 use ferrite_core::thread_log::LogRecord;
 use ferrite_core::transcript::plain_answer;
 
@@ -454,9 +455,11 @@ impl Conversation {
             }
             Record::ConversationReset { .. } => *self = Self { now_ms: self.now_ms, ..Self::default() },
             Record::Text { text } => self.answer(at, None, &text),
-            Record::Activity { observation: PersistedActivity::MainContent { id, event, .. } } => {
+            Record::Activity { observation: PersistedActivity::MainContent { id, event, .. }, .. } => {
                 self.main(at, id, event)
             }
+            // It stands between two parts of an answer that are one.
+            record if !record.replays() => {}
             _ => self.open = None,
         }
     }

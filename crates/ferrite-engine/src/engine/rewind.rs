@@ -8,7 +8,9 @@ use super::*;
 use crate::providers::{
     Cut, FilesRestored, ForkAck, ForkRequest, Forked, RewindAck, RewindRequest, Rewound,
 };
-use crate::store::ResumePoint;
+use crate::store::{ResumePoint, Unread};
+use ferrite_core::activity::RewindTarget;
+use std::sync::mpsc::TryRecvError;
 
 /// How long an agent has to answer a rewind or a fork.
 const REWIND_TIMEOUT: Duration = Duration::from_secs(30);
@@ -16,13 +18,21 @@ const REWIND_TIMEOUT: Duration = Duration::from_secs(30);
 /// A rewind or fork waiting on its agent.
 pub(super) struct Rewinding {
     ask: Ask,
-    /// The prompt's words: an Edit's Composer text, and how a Notice
-    /// names it; `None` for a fork of the whole conversation.
-    text: Option<String>,
+    /// The prompt it goes back to; `None` for a fork of the whole
+    /// conversation.
+    prompt: Option<Prompt>,
     /// How many prompts the cut takes, it among them.
     dropped: u64,
     edit: bool,
     stage: Stage,
+}
+
+/// A prompt's words as sent: an Edit's Composer text, and how a Notice names
+/// it.
+enum Prompt {
+    /// Its row was let go of, and its log is being read for them.
+    Read(Receiver<Result<Option<(RewindTarget, String)>, Unread>>),
+    Known(String),
 }
 
 /// How far a rewind or a fork has come.
@@ -81,10 +91,10 @@ impl Engine {
         edit: bool,
     ) -> Result<(), String> {
         let state = self.cuttable(thread)?;
-        let (text, dropped, latest) = target(state.transcript(), prompt)?;
+        let (named, target) = state.target(prompt)?;
         let request = RewindRequest {
             prompt: prompt.into(),
-            latest,
+            latest: target.latest,
             files,
             session: state.resume.clone(),
         };
@@ -92,8 +102,8 @@ impl Engine {
             thread,
             Rewinding {
                 ask: Ask::Rewind(request),
-                text: Some(text),
-                dropped,
+                prompt: Some(named),
+                dropped: target.dropped,
                 edit,
                 stage: Stage::Waiting,
             },
@@ -117,10 +127,10 @@ impl Engine {
             Some(_) => self.cuttable(thread)?,
             None => self.forkable(thread)?,
         };
-        let (text, dropped) = match prompt {
+        let (named, dropped) = match prompt {
             Some(prompt) => {
-                let (text, dropped, _) = target(state.transcript(), prompt)?;
-                (Some(text), dropped)
+                let (named, target) = state.target(prompt)?;
+                (Some(named), target.dropped)
             }
             None => (None, 0),
         };
@@ -132,7 +142,7 @@ impl Engine {
             thread,
             Rewinding {
                 ask: Ask::Fork { request, draft },
-                text,
+                prompt: named,
                 dropped,
                 edit: false,
                 stage: Stage::Waiting,
@@ -197,14 +207,18 @@ impl Engine {
             let mut update = PaneUpdate::new(id);
             update.activity_changed = true;
             let result = match self.step_rewind(id, &mut update) {
-                Ok(false) => continue,
+                Ok(false) if update.dirty.is_empty() && update.evicted.is_empty() => continue,
+                Ok(false) => {
+                    settled.push(update);
+                    continue;
+                }
                 Ok(true) => Ok(()),
                 Err(error) => Err(error),
             };
             let state = self.threads.get_mut(&id).expect("listed above");
             let ended = state.rewinding.take();
             if let (Err(error), Some(ended)) = (result, ended) {
-                state.apply(Input::Notice(format!("{} failed: {error}", ended.noun())));
+                state.say(format!("{} failed: {error}", ended.noun()));
             }
             settled.push(update);
         }
@@ -220,6 +234,10 @@ impl Engine {
             Stage::Waiting => {
                 if state.session.is_none() && state.replacement.is_none() {
                     return Err(io::Error::other("its agent stopped"));
+                }
+                // Known before anything is cut: a rewind may give them back.
+                if !pending.knows_its_prompt()? {
+                    return Ok(false);
                 }
                 let ask = pending.ask.clone();
                 let Some(session) = state.started_session() else {
@@ -240,13 +258,13 @@ impl Engine {
                 };
                 match answered {
                     Ok(outcome) => match outcome? {
-                        Outcome::Rewound(rewound) => self.record_rewind(thread, rewound),
+                        Outcome::Rewound(rewound) => self.record_rewind(thread, rewound, update),
                         Outcome::Forked(forked) => {
                             self.write_fork(thread, forked)?;
                             Ok(false)
                         }
                     },
-                    Err(std::sync::mpsc::TryRecvError::Empty)
+                    Err(TryRecvError::Empty)
                         if ferrite_core::clock::instant().duration_since(asked) < REWIND_TIMEOUT =>
                     {
                         pending.stage = Stage::Asked(answer, asked);
@@ -267,7 +285,7 @@ impl Engine {
                     state.resume = Some(point.session.clone());
                     state.resume_at = Some(point);
                     state.end_session();
-                    self.record_cut(thread, files);
+                    self.record_cut(thread, files, update);
                     Ok(false)
                 }
             },
@@ -278,7 +296,7 @@ impl Engine {
                 }
                 Some(cut) => {
                     cut.map_err(io::Error::other)?;
-                    self.finish_rewind(thread, files, update);
+                    self.finish_rewind(thread, files);
                     Ok(true)
                 }
             },
@@ -298,7 +316,12 @@ impl Engine {
 
     /// The agent cut, or will on its next start, or refused: the log hears
     /// of a cut before anything shows it. Answers whether the rewind is over.
-    fn record_rewind(&mut self, thread: ThreadId, rewound: Rewound) -> io::Result<bool> {
+    fn record_rewind(
+        &mut self,
+        thread: ThreadId,
+        rewound: Rewound,
+        update: &mut PaneUpdate,
+    ) -> io::Result<bool> {
         let state = self.threads.get_mut(&thread).expect("checked by caller");
         let pending = state.rewinding.as_mut().expect("checked by caller");
         match rewound.cut {
@@ -307,11 +330,11 @@ impl Engine {
                     .files
                     .map(|files| format!("; {} stay restored", files_restored(&files)))
                     .unwrap_or_default();
-                state.apply(Input::Notice(format!("rewind refused: {reason}{kept}")));
+                state.say(format!("rewind refused: {reason}{kept}"));
                 Ok(true)
             }
             Cut::InPlace => {
-                self.record_cut(thread, rewound.files);
+                self.record_cut(thread, rewound.files, update);
                 Ok(false)
             }
             Cut::ResumeAt { session, at } => {
@@ -331,45 +354,45 @@ impl Engine {
         }
     }
 
-    fn record_cut(&mut self, thread: ThreadId, files: Option<FilesRestored>) {
-        let state = self.threads.get_mut(&thread).expect("checked by caller");
-        let pending = state.rewinding.as_mut().expect("checked by caller");
-        let saved = state
-            .writer
-            .record_rewind(&pending.request().prompt, pending.dropped);
-        pending.stage = Stage::Cut { saved, files };
-    }
-
-    /// The log holds the cut: the transcript follows it, recall and the
-    /// suggestion forget what it took, and an Edit's prompt goes back to the
-    /// Composer.
-    fn finish_rewind(
+    /// The agent cut: the log and the transcript follow it as one, so what is
+    /// said next comes after the cut in both. Recall and the suggestion
+    /// forget what it took.
+    fn record_cut(
         &mut self,
         thread: ThreadId,
         files: Option<FilesRestored>,
         update: &mut PaneUpdate,
     ) {
         let state = self.threads.get_mut(&thread).expect("checked by caller");
-        let pending = state.rewinding.take().expect("checked by caller");
-        let cut = state.apply(Input::Rewind {
-            prompt: pending.request().prompt.clone(),
-            dropped: pending.dropped,
-        });
+        let pending = state.rewinding.as_ref().expect("checked by caller");
+        let (prompt, dropped) = (pending.request().prompt.clone(), pending.dropped);
+        let cut = state.apply(Input::Rewind { prompt, dropped });
         update.dirty.extend(cut.dirty);
         update.evicted.extend(cut.evicted);
-        state.prompt_history.forget_latest(pending.dropped as usize);
+        state.prompt_history.forget_latest(dropped as usize);
         state.invalidate_suggestion();
-        let text = pending.text.unwrap_or_default();
+        let saved = state.writer.ended();
+        state.activity.tell_after(saved.clone());
+        let pending = state.rewinding.as_mut().expect("checked by caller");
+        pending.stage = Stage::Cut { saved, files };
+    }
+
+    /// The disk has the cut: it is said, and an Edit's prompt goes back to
+    /// the Composer.
+    fn finish_rewind(&mut self, thread: ThreadId, files: Option<FilesRestored>) {
+        let state = self.threads.get_mut(&thread).expect("checked by caller");
+        let pending = state.rewinding.take().expect("checked by caller");
+        let text = pending.text().unwrap_or_default();
         if pending.edit {
-            state.native_queue.give_back(text.clone());
+            state.native_queue.give_back(text.to_owned());
         }
         let restored = files
             .map(|files| format!(" · {} restored", files_restored(&files)))
             .unwrap_or_default();
-        state.apply(Input::Notice(format!(
+        state.say(format!(
             "rewound to before \u{201c}{}\u{201d}{restored}",
-            title_from_prompt(&text)
-        )));
+            title_from_prompt(text)
+        ));
     }
 
     /// The agent said where the fork's conversation comes from: the new
@@ -414,13 +437,13 @@ impl Engine {
     fn finish_fork(&mut self, thread: ThreadId, fork: ThreadId) {
         let state = self.threads.get_mut(&thread).expect("checked by caller");
         let pending = state.rewinding.take().expect("checked by caller");
-        state.apply(Input::Notice(match &pending.text {
+        state.say(match pending.text() {
             Some(text) => format!(
                 "forked into a new Thread before \u{201c}{}\u{201d}",
                 title_from_prompt(text)
             ),
             None => "forked into a new Thread".to_string(),
-        }));
+        });
         let Ask::Fork { draft, .. } = pending.ask else {
             unreachable!("a fork's answer");
         };
@@ -435,6 +458,35 @@ impl Engine {
 }
 
 impl Rewinding {
+    /// Whether the words of its prompt are here by now.
+    fn knows_its_prompt(&mut self) -> io::Result<bool> {
+        let Some(Prompt::Read(read)) = &self.prompt else {
+            return Ok(true);
+        };
+        let read = match read.try_recv() {
+            Err(TryRecvError::Empty) => return Ok(false),
+            Err(TryRecvError::Disconnected) => Err("its read stopped".into()),
+            Ok(read) => read.map_err(|error| error.to_string()),
+        };
+        let read = read.map_err(|error| io::Error::other(format!("its log could not be read: {error}")))?;
+        let (_, text) = read.ok_or_else(|| io::Error::other(GONE))?;
+        self.prompt = Some(Prompt::Known(text));
+        Ok(true)
+    }
+
+    /// Whether the words of its prompt are being read, as `knows_its_prompt`
+    /// last saw it.
+    pub(super) fn reads_its_prompt(&self) -> bool {
+        matches!(self.prompt, Some(Prompt::Read(_)))
+    }
+
+    fn text(&self) -> Option<&str> {
+        match self.prompt.as_ref()? {
+            Prompt::Known(text) => Some(text),
+            Prompt::Read(_) => None,
+        }
+    }
+
     /// Whether what is asked of the agent from here on waits until this is
     /// over: a prompt sent before the cut would go with it. A fork leaves
     /// this Thread whole.
@@ -489,30 +541,23 @@ fn refusal(state: &Thread) -> Option<&'static str> {
     None
 }
 
-/// The prompt `prompt` names in `transcript`: its words as sent, how many
-/// prompts a cut there takes, and the id of the latest prompt the operator
-/// saw. The first prompt under that id (`Transcript::truncate_from`): an
-/// older log's echo of it shares the id and has lost its skill's `/name`.
-fn target(
-    transcript: &ferrite_core::transcript::Transcript,
-    prompt: &str,
-) -> Result<(String, u64, Option<String>), String> {
-    let blocks = transcript.blocks();
-    let at = blocks
-        .iter()
-        .position(|block| block.prompt_id.as_deref() == Some(prompt))
-        .ok_or_else(|| "that prompt can no longer be rewound to".to_string())?;
-    let ferrite_core::transcript::Body::Prompt(text) = &blocks[at].body else {
-        return Err("that is not a prompt".into());
-    };
-    let prompts = || {
-        blocks
-            .iter()
-            .filter(|block| matches!(block.body, ferrite_core::transcript::Body::Prompt(_)))
-    };
-    let dropped = prompts().filter(|block| block.id >= blocks[at].id).count() as u64;
-    let latest = prompts().last().and_then(|block| block.prompt_id.clone());
-    Ok((text.clone(), dropped, latest))
+/// What a prompt that is not in the conversation any more is refused with.
+const GONE: &str = "that prompt can no longer be rewound to";
+
+impl Thread {
+    /// The prompt `prompt` names, and where a cut before it goes.
+    fn target(&self, prompt: &str) -> Result<(Prompt, RewindTarget), String> {
+        let main = self.activity.view().main();
+        let target = main.rewind_target(prompt).ok_or(GONE)?;
+        let named = match main.transcript().prompt(target.prompt) {
+            Some(text) => Prompt::Known(text.to_owned()),
+            None => {
+                let (id, end) = (prompt.to_owned(), self.writer.end());
+                Prompt::Read(self.desk.ask(move |pages| pages.rewind_target(&id, end)))
+            }
+        };
+        Ok((named, target))
+    }
 }
 
 /// A restore as a Notice says it: `2 files, +3 −7`.
@@ -536,27 +581,5 @@ mod tests {
             deletions: 7,
         };
         assert_eq!(files_restored(&files), "2 files, +3 \u{2212}7");
-    }
-
-    /// An older log's echo of a prompt shares its id and lost its skill's
-    /// `/name`: the rewind names the prompt as sent, and takes both.
-    #[test]
-    fn a_rewind_names_the_prompt_as_sent_over_its_old_echo() {
-        let mut transcript = ferrite_core::transcript::Transcript::default();
-        for (text, id) in [
-            ("earlier", "p0"),
-            ("/skill-x just a test", "p1"),
-            ("just a test", "p1"),
-        ] {
-            transcript.apply(Input::Prompt(text.into()));
-            transcript.apply(Input::PromptObservation {
-                sent_at: "12:48 pm".into(),
-                prompt_id: Some(id.into()),
-            });
-        }
-        let (text, dropped, latest) = target(&transcript, "p1").unwrap();
-        assert_eq!(text, "/skill-x just a test");
-        assert_eq!(dropped, 2);
-        assert_eq!(latest.as_deref(), Some("p1"));
     }
 }

@@ -53,11 +53,15 @@ other. A fixed pool of threads was rejected because enough stuck files fill
 it.
 
 **Syncs of a log have a thread of their own**, through a second handle on the
-file, so words go on being written while the drive works. On NTFS a write
-beside a sync did not wait for it through a second handle (0 of 32), and did
-through a clone of the first (32 of 32). ReFS gave both answers in two runs,
-so it is not settled. The `ferrite-store` thread says when a sync is due and
-tries again what failed.
+file, so words go on being written while the drive works. On Windows a write
+through a clone of the first handle waits for the whole sync (32 of 32 on
+NTFS). Through a second one it may still wait for a part of it (6 to 179 ms on
+NTFS under load), and only the log's lane waits. Both handles are open only
+from a write until a sync covers it, and again for the full sync that follows
+within 30 s: a process may hold only so many (macOS 256, unless it asks for
+more), so a Thread that says nothing holds none. Opening the log to write is
+tried for 250 ms while another program has it to itself. The `ferrite-store`
+thread says when a sync is due and tries again what failed.
 
 **One log for each Thread** (`store/log.rs`). Whoever opens or changes a
 Thread is given the same `Log`, parked or not, until all of it is on disk. So
@@ -66,6 +70,13 @@ being opened is not lost. A log has two halves. `Pending` is in memory, and is
 all the pump touches. `Disk` is the file. Whoever writes takes `Disk` first
 and the oldest entry of `Pending` second, so records land in the order they
 were accepted, whoever writes them.
+
+**A line's place is told as it is handed over** (ADR 0061), so no line moves
+after that. Two lines are never joined. A mark is appended only while no line
+waits. A change the disk refuses leaves a line of its own length that says
+nothing: the summary of no call, which every Ferrite reads and none draws. A
+line stays in `Pending` until it is in the file, so whoever reads the log has
+all of it and asks the disk to write nothing.
 
 ## Who waits
 
@@ -82,8 +93,9 @@ waiting for ever, and the lane goes on to what is behind it.
 | **What can be learned again**: limits, model catalogs, summaries | waits for nothing; a newer one replaces one not yet written; it is not synced | it is logged |
 
 A rewind is the exception in the first row. Its agent has already cut the
-conversation, so its record is kept and tried again. The Thread shows the cut
-once it is synced.
+conversation, so its record is kept and tried again. The Server takes the cut
+in at once, as any record, so what is said next comes after it in the log too.
+Its windows are told of it, and of what comes after, once it is synced.
 
 **An answer cannot go out before its save.** `Documents::owing` runs an act
 and collects the saves made in it. What the act gave comes back inside an
@@ -264,28 +276,22 @@ truth, and a switch could not land with its facts. Rewriting the header in
 place was rejected because a torn write would destroy the one line that has
 nothing before it to recover from.
 
-**Marks.** A mark restates the facts, counts the turns and Subagents a parked
-row shows, and names a **base**, where a replay may start. One is appended
+**Marks.** A mark restates the facts and counts the turns and Subagents a
+parked row shows. One is appended
 once 1 MiB, or 16 times the last mark's size if that is more, has been written
 since the last. One is also appended when a Thread is parked, Ferrite quits, a
 log is upgraded, or a rewind lands. A mark is appended only when everything
-before it is synced, so it never vouches for a line a power cut took.
+before it is synced, so it never vouches for a line a power cut took. Under a
+stream that never pauses on a slow disk it waits.
 
-A base is the start of a turn with at least twice the Main content that
-Activity keeps after it. Its `carry` lists the earlier records a replay from
-there needs: the newest of each kind where only the newest counts, the lists
-of tasks and plans, each Subagent's identity and status, and the prompts since
-the last reset (`store/base.rs`). A mark is never truth. A reader that finds
-no usable base replays the whole log and sees the same Thread. Saving
-Activity's own state in the mark was rejected, because every change of that
-state would change the schema.
+A mark is never truth. It once also named a base, where a replay might start.
+The index of a log (ADR 0061) finds that itself, and what an older mark says
+of one is passed over.
 
 **Reading.** A parked row reads the header and then back from the end to the
 newest mark. Counts for a log older than schema 13 are worked out off the pump
-and kept in `summaries.json`, which may be deleted. Opening a Thread reads the
-base's carry by offset and then the log from the base on. A Subagent from
-before the base comes back with its identity and status, and its words are
-read when it is shown (ADR 0002).
+and kept in `summaries.json`, which may be deleted. A Thread is opened from the
+index of its log, and nobody replays it (ADR 0061).
 
 **Repair.** After a crash only what follows the newest whole mark is in doubt.
 A last line that lacks only its newline is given it. Anything unreadable is
@@ -332,10 +338,10 @@ Four rules hold for the context a provider is given. Tests name them by
 number.
 
 1. Every logged event is logged once, in order.
-2. The ids a Session resumes by are always carried, whatever a base leaves
-   out.
-3. A provider switch hands over every exchange since the last reset, from a
-   read of the whole log. The bounded read is never used for it.
+2. The ids a Session resumes by are always known, however far back the log
+   says them.
+3. A provider switch hands over every exchange since the last reset, read from
+   the log itself and never from the rows that are held of it.
 4. Nothing the store does to a log loses a record. Marks and facts append, an
    upgrade copies bytes, and a repair keeps what it cuts.
 

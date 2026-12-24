@@ -256,7 +256,7 @@ impl Mirror {
             | ActivityInput::Running { .. } => true,
             _ => false,
         };
-        if let ActivityInput::Connect { generation } = input {
+        if let ActivityInput::Connect { generation, .. } = input {
             self.generation = generation;
         }
         update.absorb(self.activity.apply(input), content_changed);
@@ -805,7 +805,7 @@ impl<'a> ThreadView<'a> {
     pub fn prompt_title(&self) -> Option<String> {
         match self.stand_in {
             Some(held) => held.digest.prompt_title.clone(),
-            None => ferrite_core::digest::prompt_title(self.transcript()),
+            None => self.activity.main().prompt_title(),
         }
     }
 

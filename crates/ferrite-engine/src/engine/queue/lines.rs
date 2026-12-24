@@ -58,6 +58,18 @@ impl Lines {
         self.said.shift_remove(id);
     }
 
+    /// The disk refused `line` of prompt `id`: what stood before it stands.
+    fn refused(&mut self, id: &str, line: &Line) {
+        match line {
+            Line::Accepted => self.closed(id),
+            Line::Replaces(replaced) => {
+                self.closed(id);
+                self.said.extend(replaced.iter().cloned());
+            }
+            Line::Handed(before) => self.are(id, before.clone()),
+        }
+    }
+
     fn save(&mut self, id: String, receipt: Receipt, line: Line) {
         let since = ferrite_core::clock::instant();
         self.saving.insert(id, Saving { receipt, since, line });
@@ -177,17 +189,12 @@ impl Queue {
             settled.moved = true;
             match (saved, line) {
                 (Some(Ok(())), _) => {}
-                (Some(Err(why)), Line::Accepted) => {
-                    self.lines.closed(&id);
-                    if self.withdraw(&id) {
+                (Some(Err(why)), line) => {
+                    self.lines.refused(&id, &line);
+                    if matches!(line, Line::Accepted) && self.withdraw(&id) {
                         settled.refused.push((id, why));
                     }
                 }
-                (Some(Err(_)), Line::Replaces(replaced)) => {
-                    self.lines.closed(&id);
-                    self.lines.said.extend(replaced);
-                }
-                (Some(Err(_)), Line::Handed(before)) => self.lines.are(&id, before),
                 // Its line may be in the log all the same: `log` says there
                 // that it is let go.
                 (None, Line::Accepted) => {
@@ -203,6 +210,18 @@ impl Queue {
             }
         }
         settled
+    }
+
+    /// Which prompts the log holds, and where it says each is, all it was told
+    /// written there or refused: what a restart hands over with the queue.
+    pub fn held_in_the_log(&self) -> Vec<(String, Went)> {
+        let mut lines = self.lines.clone();
+        for (id, saving) in &self.lines.saving {
+            if let Some(Err(_)) = saving.receipt.poll() {
+                lines.refused(id, &saving.line);
+            }
+        }
+        lines.said.into_iter().collect()
     }
 
     /// Prompt `id` is whoever sent it's, not held here. False where it was

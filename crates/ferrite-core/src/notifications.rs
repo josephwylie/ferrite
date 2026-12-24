@@ -668,7 +668,7 @@ mod tests {
     impl Bench {
         fn new(grace: Duration) -> Self {
             let mut activity = Activity::default();
-            activity.apply(ActivityInput::Connect { generation: 7 });
+            activity.apply(ActivityInput::connect(7));
             Self {
                 activity,
                 notifications: Notifications::with_grace(grace),
@@ -1079,7 +1079,7 @@ mod tests {
         let child = b.child("worker");
         assert_eq!(b.turn_ended(done()), None);
         assert_eq!(b.child_done(&child), None);
-        let applied = b.activity.apply(ActivityInput::Disconnect);
+        let applied = b.activity.apply(ActivityInput::disconnect());
         assert_eq!(b.frame(applied), None);
         assert_eq!(b.wait(Duration::from_secs(60)), None, "the Session is gone");
     }

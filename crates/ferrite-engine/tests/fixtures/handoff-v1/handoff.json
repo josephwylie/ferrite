@@ -1,0 +1,630 @@
+{
+  "boot": {
+    "boot_id": "da7c-18f3f944f339fe70",
+    "boot": {
+      "secs_since_epoch": 1798074000,
+      "nanos_since_epoch": 0
+    },
+    "revision": 14,
+    "next_generation": 6
+  },
+  "notifications": {
+    "notices": [],
+    "decisions": [
+      {
+        "id": {
+          "thread": 1,
+          "handle": {
+            "generation": 1,
+            "serial": 1,
+            "request_id": "perm-1"
+          }
+        },
+        "subject": "Main",
+        "kind": "Permission",
+        "read": false,
+        "at": {
+          "secs_since_epoch": 1798074002,
+          "nanos_since_epoch": 0
+        },
+        "seq": 1,
+        "dismissed": false
+      }
+    ],
+    "phases": {
+      "1": "Working",
+      "2": "Quiet"
+    },
+    "next": 0,
+    "raised": 1,
+    "grace": {
+      "secs": 3,
+      "nanos": 0
+    }
+  },
+  "attention": {
+    "seq": 2,
+    "threads": {
+      "2": {
+        "attention": "idle",
+        "seq": 0,
+        "completed": null
+      },
+      "1": {
+        "attention": "blocked",
+        "seq": 2,
+        "completed": null
+      }
+    }
+  },
+  "threads": [
+    {
+      "thread": 1,
+      "carried": {
+        "generation": 1,
+        "published": {
+          "seq": 33,
+          "state": {
+            "thread": 1,
+            "generation": 1,
+            "provider": "codex",
+            "workspace": {
+              "kind": "main",
+              "checkout": "/work/ferrite"
+            },
+            "first_prompt_sent": true,
+            "has_prompt_history": true,
+            "starting": false,
+            "working": true,
+            "tuning": false,
+            "native_queue_pending": true,
+            "steers": false,
+            "queued": [
+              "and lint it"
+            ],
+            "queue": [
+              {
+                "id": "0000da7c-0001-4000-8005-f944f4d12678",
+                "text": "and lint it",
+                "delivery": "holding"
+              },
+              {
+                "id": "0000da7c-0001-4000-8004-f944f411fd5c",
+                "text": "then test it",
+                "delivery": "sending"
+              }
+            ],
+            "commands": [],
+            "models": [],
+            "permission_modes": [],
+            "controls": []
+          },
+          "digest": {
+            "status": "streaming",
+            "turn_started_ms": 0,
+            "working": true,
+            "operator_turn": true,
+            "working_descendants": 2,
+            "background_work": true,
+            "at_work": true,
+            "pending": [
+              {
+                "thread": 1,
+                "subject": {
+                  "kind": "main"
+                },
+                "handle": {
+                  "generation": 1,
+                  "serial": 1,
+                  "request_id": "perm-1"
+                },
+                "decision": {
+                  "id": "perm-1",
+                  "delivery": "blocking",
+                  "kind": {
+                    "kind": "approval"
+                  },
+                  "policy": {
+                    "allow": true,
+                    "deny": true,
+                    "prefer_deny": false,
+                    "interaction_required": false
+                  },
+                  "tool_use_id": "call-2",
+                  "tool_name": "shell",
+                  "description": "rm -rf target",
+                  "input": {
+                    "command": "rm -rf target"
+                  },
+                  "suggestions": []
+                }
+              }
+            ],
+            "wall": {
+              "tests_failing": false,
+              "failing_count": null,
+              "working": "Working",
+              "context": "shell · rm -rf target",
+              "done_after": null,
+              "lines": []
+            },
+            "prompt_title": "first prompt",
+            "active_ms": 1798074000000,
+            "written_ms": 1798054750810,
+            "turns": 3,
+            "subagents": 2,
+            "changed_files": [],
+            "finish": {},
+            "model": "gpt-test"
+          },
+          "digest_owed": false
+        },
+        "runtime": {
+          "generation": 1,
+          "connected": true,
+          "next_decision": 1,
+          "main": {
+            "transcript": {
+              "progress": {
+                "phase": "Answering",
+                "detail": "",
+                "plan": [],
+                "explanation": "",
+                "has_plan": false,
+                "before_settling": null,
+                "summary": "",
+                "tools": {},
+                "latest_tool": null,
+                "task_ids": [],
+                "tasks": [
+                  {
+                    "id": "task-1",
+                    "label": "dev server",
+                    "status": "Working",
+                    "detail": ""
+                  }
+                ]
+              },
+              "output_tails": {},
+              "running_calls": [
+                "call-1"
+              ],
+              "status": "Streaming",
+              "prompted": true,
+              "model": "gpt-test",
+              "session_id": "conversation-1",
+              "last_cost": null,
+              "turn_outcome": null,
+              "usage": null,
+              "turn_started": {
+                "secs_since_epoch": 1798074000,
+                "nanos_since_epoch": 0
+              },
+              "turn_output_tokens": 0,
+              "last_report": 0,
+              "live": {
+                "chars": 43,
+                "thinking_chars": 0,
+                "thought_before": 0,
+                "thinking": 0,
+                "snap": 0,
+                "snapped_at": 0
+              },
+              "turn_input_tokens": 0,
+              "last_input_report": 0,
+              "settled_at": {},
+              "test_counts": {},
+              "turn_diff": null,
+              "usage_details": null,
+              "context_details": null,
+              "mcp_servers": [],
+              "mcp_authorizations": {},
+              "rate_limits": {},
+              "plan": null
+            },
+            "status": "Working",
+            "fresh": true,
+            "busy": true,
+            "went_on": true,
+            "outcome": "Completed",
+            "timings": {
+              "earlier-0": {
+                "Done": {
+                  "secs": 3,
+                  "nanos": 0
+                }
+              },
+              "call-1": {
+                "Running": {
+                  "secs_since_epoch": 1798074002,
+                  "nanos_since_epoch": 0
+                }
+              },
+              "earlier-1": {
+                "Done": {
+                  "secs": 3,
+                  "nanos": 0
+                }
+              }
+            }
+          },
+          "agents": [
+            [
+              "[\"codex\",\"conversation-1\",\"explorer\"]",
+              {
+                "transcript": {
+                  "progress": {
+                    "phase": "Answering",
+                    "detail": "",
+                    "plan": [],
+                    "explanation": "",
+                    "has_plan": false,
+                    "before_settling": null,
+                    "summary": "",
+                    "tools": {},
+                    "latest_tool": null,
+                    "task_ids": [],
+                    "tasks": []
+                  },
+                  "output_tails": {},
+                  "running_calls": [],
+                  "status": "Streaming",
+                  "prompted": false,
+                  "model": null,
+                  "session_id": null,
+                  "last_cost": null,
+                  "turn_outcome": null,
+                  "usage": null,
+                  "turn_started": {
+                    "secs_since_epoch": 1798074002,
+                    "nanos_since_epoch": 0
+                  },
+                  "turn_output_tokens": 0,
+                  "last_report": 0,
+                  "live": {
+                    "chars": 17,
+                    "thinking_chars": 0,
+                    "thought_before": 0,
+                    "thinking": 0,
+                    "snap": 0,
+                    "snapped_at": 0
+                  },
+                  "turn_input_tokens": 0,
+                  "last_input_report": 0,
+                  "settled_at": {},
+                  "test_counts": {},
+                  "turn_diff": null,
+                  "usage_details": null,
+                  "context_details": null,
+                  "mcp_servers": [],
+                  "mcp_authorizations": {},
+                  "rate_limits": {},
+                  "plan": null
+                },
+                "status": "Working",
+                "fresh": true,
+                "busy": true,
+                "went_on": true,
+                "outcome": null,
+                "timings": {}
+              }
+            ],
+            [
+              "[\"codex\",\"conversation-1\",\"sub-1\"]",
+              {
+                "transcript": {
+                  "progress": {
+                    "phase": "Answering",
+                    "detail": "",
+                    "plan": [],
+                    "explanation": "",
+                    "has_plan": false,
+                    "before_settling": null,
+                    "summary": "",
+                    "tools": {},
+                    "latest_tool": null,
+                    "task_ids": [],
+                    "tasks": []
+                  },
+                  "output_tails": {},
+                  "running_calls": [],
+                  "status": "Streaming",
+                  "prompted": true,
+                  "model": null,
+                  "session_id": null,
+                  "last_cost": null,
+                  "turn_outcome": null,
+                  "usage": null,
+                  "turn_started": {
+                    "secs_since_epoch": 1798074003,
+                    "nanos_since_epoch": 0
+                  },
+                  "turn_output_tokens": 0,
+                  "last_report": 0,
+                  "live": {
+                    "chars": 18,
+                    "thinking_chars": 0,
+                    "thought_before": 0,
+                    "thinking": 0,
+                    "snap": 0,
+                    "snapped_at": 0
+                  },
+                  "turn_input_tokens": 0,
+                  "last_input_report": 0,
+                  "settled_at": {},
+                  "test_counts": {},
+                  "turn_diff": null,
+                  "usage_details": null,
+                  "context_details": null,
+                  "mcp_servers": [],
+                  "mcp_authorizations": {},
+                  "rate_limits": {},
+                  "plan": null
+                },
+                "status": "Working",
+                "fresh": true,
+                "busy": true,
+                "went_on": true,
+                "outcome": null,
+                "timings": {}
+              }
+            ]
+          ],
+          "pending": [
+            {
+              "handle": {
+                "generation": 1,
+                "serial": 1,
+                "request_id": "perm-1"
+              },
+              "subject": "Main",
+              "decision": {
+                "delivery": "Blocking",
+                "kind": "Approval",
+                "policy": {
+                  "allow": true,
+                  "deny": true,
+                  "prefer_deny": false,
+                  "interaction_required": false
+                },
+                "id": "perm-1",
+                "tool_use_id": "call-2",
+                "tool_name": "shell",
+                "description": "rm -rf target",
+                "input": {
+                  "command": "rm -rf target"
+                },
+                "suggestions": []
+              },
+              "submitting": false,
+              "reply_error": null
+            }
+          ]
+        },
+        "live": {
+          "resume_lost": false,
+          "history_errors": {},
+          "wake_waiting": false,
+          "awaiting": [
+            {
+              "id": "0000da7c-0001-4000-8005-f944f4d12678",
+              "text": "and lint it"
+            }
+          ],
+          "woken": true,
+          "settled_at": null,
+          "scheduled_work": false,
+          "held": true,
+          "read_back_at": {
+            "secs_since_epoch": 1798074000,
+            "nanos_since_epoch": 0
+          },
+          "native_queue": {
+            "items": [],
+            "metadata": {
+              "pending": {
+                "0000da7c-0001-4000-8004-f944f411fd5c": "then test it"
+              },
+              "consumed": [
+                "0000da7c-0001-4000-8003-f944f40148cc"
+              ],
+              "after_turn": []
+            },
+            "admitting": [
+              "0000da7c-0001-4000-8004-f944f411fd5c"
+            ],
+            "path": "@STORE@/1/queue.json",
+            "cancel": null,
+            "recovered": [],
+            "resend": [],
+            "dropped": [],
+            "unsettled": []
+          },
+          "resend_held_on_turn_end": false,
+          "resume": "conversation-1",
+          "branch": null,
+          "follow": {
+            "known": [],
+            "watched": [],
+            "evidence": null,
+            "origin": null
+          },
+          "preface_pending": false,
+          "carry": null,
+          "first_prompt_sent": true,
+          "titling": "Idle",
+          "suggestion": null,
+          "suggestion_revision": 4,
+          "agent_args": null,
+          "managed_subagents": {
+            "sub-1": {
+              "id": "sub-1",
+              "key": "[\"codex\",\"conversation-1\",\"sub-1\"]",
+              "provider": "codex",
+              "model": "gpt-test",
+              "effort": null,
+              "cwd": "/work/ferrite",
+              "cap": null,
+              "machine": null,
+              "title": "checker",
+              "pending_prompts": [],
+              "next_steer_seq": 0,
+              "status": "working",
+              "started_at": {
+                "secs_since_epoch": 1798074003,
+                "nanos_since_epoch": 0
+              },
+              "ended_at": null,
+              "summary": null,
+              "error": null,
+              "decisions": {},
+              "told": false,
+              "notify_on_complete": false
+            }
+          },
+          "next_subagent": 1,
+          "visible_subject": null,
+          "stale": false,
+          "account": {
+            "kind": "cli"
+          }
+        }
+      },
+      "resend": false,
+      "session": {
+        "Processless": {
+          "provider": "codex",
+          "state": {
+            "process": 0
+          }
+        }
+      },
+      "subagents": [
+        [
+          "sub-1",
+          {
+            "Processless": {
+              "provider": "codex",
+              "state": {
+                "process": 1
+              }
+            }
+          }
+        ]
+      ]
+    },
+    {
+      "thread": 2,
+      "carried": {
+        "generation": 2,
+        "published": {
+          "seq": 1,
+          "state": {
+            "thread": 2,
+            "generation": 2,
+            "provider": "codex",
+            "workspace": {
+              "kind": "main",
+              "checkout": "/work/ferrite"
+            },
+            "first_prompt_sent": true,
+            "has_prompt_history": true,
+            "starting": false,
+            "working": false,
+            "tuning": false,
+            "native_queue_pending": false,
+            "steers": true,
+            "queued": [],
+            "commands": [],
+            "models": [],
+            "permission_modes": [],
+            "controls": []
+          },
+          "digest": {
+            "status": "idle",
+            "outcome": {
+              "kind": "completed"
+            },
+            "working": false,
+            "operator_turn": false,
+            "working_descendants": 0,
+            "background_work": false,
+            "pending": [],
+            "wall": {
+              "tests_failing": false,
+              "failing_count": null,
+              "working": "Working",
+              "context": "",
+              "done_after": null,
+              "lines": []
+            },
+            "prompt_title": "asked long ago",
+            "written_ms": 1798054750780,
+            "turns": 1,
+            "subagents": 0,
+            "changed_files": [],
+            "finish": {
+              "answer": "answered: asked long ago"
+            }
+          },
+          "digest_owed": false
+        },
+        "runtime": null,
+        "live": {
+          "resume_lost": false,
+          "history_errors": {},
+          "wake_waiting": false,
+          "awaiting": [],
+          "woken": false,
+          "settled_at": null,
+          "scheduled_work": false,
+          "held": false,
+          "read_back_at": null,
+          "native_queue": {
+            "items": [],
+            "metadata": {
+              "pending": {},
+              "consumed": [],
+              "after_turn": []
+            },
+            "admitting": [],
+            "path": "@STORE@/2/queue.json",
+            "cancel": null,
+            "recovered": [],
+            "resend": [],
+            "dropped": [],
+            "unsettled": []
+          },
+          "resend_held_on_turn_end": false,
+          "resume": null,
+          "branch": null,
+          "follow": {
+            "known": [],
+            "watched": [],
+            "evidence": null,
+            "origin": null
+          },
+          "preface_pending": true,
+          "carry": null,
+          "first_prompt_sent": true,
+          "titling": "Idle",
+          "suggestion": null,
+          "suggestion_revision": 0,
+          "agent_args": null,
+          "managed_subagents": {},
+          "next_subagent": 0,
+          "visible_subject": null,
+          "stale": false,
+          "account": {
+            "kind": "cli"
+          }
+        }
+      },
+      "resend": false,
+      "session": null,
+      "subagents": []
+    }
+  ],
+  "ephemeral": [],
+  "active_accounts": []
+}

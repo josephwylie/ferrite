@@ -1,7 +1,8 @@
 //! What a slow or refusing disk does to a Thread, as its Engine shows it.
 
 use std::fs;
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc};
 
 use super::*;
 use crate::providers::{Cut, ForkAck, ForkRequest, Forked, RewindAck, RewindRequest, Rewound};
@@ -37,7 +38,7 @@ impl Session for Talker {
 }
 
 /// Starts Talkers, handing the test what each one says through.
-struct Talkers(mpsc::Sender<mpsc::Sender<SessionEvent>>);
+pub(super) struct Talkers(pub(super) mpsc::Sender<mpsc::Sender<SessionEvent>>);
 
 impl Spawner for Talkers {
     fn spawn(&mut self, _: SpawnRequest) -> io::Result<Box<dyn Session>> {
@@ -49,7 +50,7 @@ impl Spawner for Talkers {
 }
 
 /// How long a test waits for what must come.
-const PATIENCE: Duration = Duration::from_secs(30);
+pub(super) const PATIENCE: Duration = Duration::from_secs(30);
 
 pub(super) fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("ferrite-engine-disk-{name}"));
@@ -60,7 +61,7 @@ pub(super) fn scratch(name: &str) -> PathBuf {
 
 /// An Engine on `store` with one Thread open and its Session started, and
 /// what that Session says through.
-fn talking(store: Store) -> (Engine, ThreadId, mpsc::Sender<SessionEvent>) {
+pub(super) fn talking(store: Store) -> (Engine, ThreadId, mpsc::Sender<SessionEvent>) {
     let checkout = store.dir().to_path_buf();
     let (started, sessions) = mpsc::channel();
     let mut engine = Engine::try_new(store, Box::new(Talkers(started))).unwrap();
@@ -282,4 +283,27 @@ fn a_parked_threads_delegates_are_known_while_its_park_is_saved() {
     assert!(engine.delegates(thread).unwrap().is_empty());
     assert!(asked.elapsed() < Duration::from_secs(1), "{:?}", asked.elapsed());
     slow::delay(Duration::ZERO);
+}
+
+/// Windows may not delete a file that is open: what reads it is done first.
+#[test]
+fn a_thread_deleted_while_its_log_is_read_leaves_nothing() {
+    let store = Store::open(scratch("deleted-reading")).unwrap();
+    let (mut engine, thread, said) = talking(store.clone());
+    said.send(SessionEvent::TextDelta { text: "to be read".into() }).unwrap();
+    until_shown(&mut engine, thread, "to be read");
+    let (reading, begun) = mpsc::channel();
+    let read = Arc::new(AtomicBool::new(false));
+    let done = read.clone();
+    let _answer = engine.threads[&thread].desk.ask(move |pages| {
+        pages.reopening().unwrap();
+        reading.send(()).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        done.store(true, Ordering::SeqCst);
+    });
+    begun.recv_timeout(PATIENCE).unwrap();
+
+    engine.saved(io::Error::other, |engine| engine.delete(thread).map_err(io::Error::other)).unwrap();
+    assert!(!store.dir().join(thread.to_string()).exists());
+    assert!(read.load(Ordering::SeqCst));
 }

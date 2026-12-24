@@ -227,6 +227,10 @@ fn a_new_thread_outlives_a_power_cut_once_it_is_told() {
 fn a_rewind_outlives_a_power_cut_once_it_is_told() {
     const PROMPT: &str = "0f8e2c1a-5b7d-4e3f-9a10-2c4b6d8e0f12";
     const DROPPED: &str = "not this";
+    // The Notice of the rewind names it too.
+    fn shows_dropped(said: &[String]) -> bool {
+        said.iter().any(|block| block.contains(DROPPED) && !block.contains("rewound to before"))
+    }
     crash_at_every_step(
         "rewind",
         Act {
@@ -241,12 +245,11 @@ fn a_rewind_outlives_a_power_cut_once_it_is_told() {
                 ]
             },
             told: |scene| {
-                let shown = scene.window.said(scene.thread);
-                !shown.iter().any(|block| block.contains(DROPPED))
+                !shows_dropped(&scene.window.said(scene.thread))
                     || scene.harness.told.lock().unwrap().prompts.iter().any(|prompt| prompt == "after")
             },
             kept: |_, window| {
-                !window.said(FIRST).iter().any(|block| block.contains(DROPPED))
+                !shows_dropped(&window.said(FIRST))
             },
         },
     );

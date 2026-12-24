@@ -36,6 +36,7 @@ use serde::{Deserialize, Serialize};
 use ferrite_core::disk::pump::{self, Excuse};
 use ferrite_core::protocol::{ServerMessage, When, WireHandle, WireSound};
 use ferrite_core::server::restart::Process;
+use ferrite_core::thread_log::SCHEMA_VERSION;
 use ferrite_core::ThreadId;
 use ferrite_engine::connection::Ring;
 use ferrite_engine::engine::{Engine, EngineHandoff, Frozen, Given, Spawner, Unfreezable};
@@ -98,6 +99,10 @@ struct Handoff {
 #[derive(Serialize, Deserialize)]
 struct Envelope {
     version: u32,
+    /// The schema of its Threads' logs: a build that cannot open those would
+    /// end the agents it took. Absent from a build before it was said.
+    #[serde(default)]
+    log_schema: u32,
     /// A handle to the Server that wrote it, as the successor holds it, to
     /// end that Server should it never exit. `None` on Unix, where the
     /// successor is that same process.
@@ -333,6 +338,7 @@ impl Server {
         let document = Handoff {
             envelope: Envelope {
                 version: VERSION,
+                log_schema: SCHEMA_VERSION,
                 predecessor: successor.predecessor()?,
                 processes: engine.processes(),
             },
@@ -577,9 +583,12 @@ fn written(file: &Path, after: Option<u32>) -> Option<Vec<u8>> {
 /// The hand-off in `text`, all of it read, down to what each part of it
 /// keeps for its own reader: nothing is found unreadable once it is taken.
 fn read(text: &[u8]) -> io::Result<Handoff> {
-    let Envelope { version, .. } = serde_json::from_slice(text)?;
+    let Envelope { version, log_schema, .. } = serde_json::from_slice(text)?;
     if !READS.contains(&version) {
         return Err(io::Error::other(format!("it is version {version}, and this build reads {READS:?}")));
+    }
+    if log_schema > SCHEMA_VERSION {
+        return Err(io::Error::other(format!("its logs are of schema {log_schema}, and this build reads {SCHEMA_VERSION}")));
     }
     let handoff: Handoff = serde_json::from_slice(text)?;
     handoff.engine.check()?;

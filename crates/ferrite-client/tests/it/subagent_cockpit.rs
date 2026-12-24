@@ -1076,6 +1076,10 @@ fn evicted_oldest(h: &mut Harness) -> AgentKey {
         let last = view.subject(&last).unwrap();
         last.retained() && text(last.transcript()).contains("FROZEN PREFIX 128")
     });
+    assert!(
+        !h.cockpit.ensure_subject_history(thread, &last).unwrap(),
+        "rows that are here are not read and drawn again"
+    );
     let first = children.remove(0);
     let view = h.cockpit.thread(thread).unwrap().activity();
     let first_view = view.subject(&Subject::Subagent(first.clone())).unwrap();
@@ -1135,7 +1139,6 @@ fn evicted_child_history_merges_frozen_prefix_and_live_tail_once_without_changin
     assert_eq!(view.decisions().len(), 1);
     assert_eq!(view.decisions()[0].handle, handle);
     assert!(h.control.sent(0).is_empty(), "viewing cannot send a prompt");
-    assert!(!h.cockpit.ensure_subject_history(thread, &subject).unwrap());
     assert!(!h
         .cockpit
         .ensure_subject_history(thread, &Subject::Main)

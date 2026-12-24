@@ -32,7 +32,7 @@ fn replayed(records: &[WireRecord]) -> Vec<Block> {
     let at = ferrite_core::clock::instant();
     let inputs = records.iter().filter_map(|record| incoming(&WireInput::Replay(record.clone()), 0, at));
     // Nothing runs in the past, and its code is coloured at once.
-    for input in inputs.chain([ActivityInput::Disconnect, ActivityInput::DrainHighlights]) {
+    for input in inputs.chain([ActivityInput::disconnect(), ActivityInput::DrainHighlights]) {
         activity.apply(input);
     }
     let main = activity.view().subject(&Subject::Main).map(|main| main.transcript().blocks().to_vec());

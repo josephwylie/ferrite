@@ -466,14 +466,11 @@ type Search = (
 type Read = (ClientId, u64, Receiver<Result<Option<Done>, WireError>>);
 
 /// An API request answered off the pump: who asked, under which id, and
-/// the reply with the Activity it read back, for the Engine to hold.
+/// the reply.
 type ApiRead = (
     ferrite_engine::api::CallerId,
     String,
-    Receiver<(
-        Result<serde_json::Value, ferrite_engine::api::ApiError>,
-        Option<ferrite_engine::engine::ReadThread>,
-    )>,
+    Receiver<Result<serde_json::Value, ferrite_engine::api::ApiError>>,
 );
 
 /// The doorbell as the pump hears it. Rung past what a pass saw as it
@@ -1018,7 +1015,9 @@ impl Server {
     fn message_in_turn(&mut self, id: ClientId, message: ClientMessage, done: Option<Settles>) {
         // What is asked of a Thread being read waits its turn behind that.
         let turn = match &message {
-            ClientMessage::Watch { thread, .. } => self.engine.ready(*thread),
+            ClientMessage::Watch { thread, .. } => {
+                self.engine.ready(*thread).or_else(|| self.engine.untold(*thread))
+            }
             ClientMessage::Unwatch { thread } => self.engine.waits_for(*thread),
             ClientMessage::Command(command) => self.engine.ready_for(&command.op),
             _ => None,

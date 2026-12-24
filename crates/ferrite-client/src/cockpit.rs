@@ -1035,11 +1035,21 @@ impl Cockpit {
         self.ask_on_then(thread, |thread| Op::Park { thread }, done, Follow::Parked(thread))
     }
 
+    /// Ask for the rows of `subject`, unless they are here: its Server holds
+    /// none, so it reads the log for them and says them all again.
     pub fn ensure_subject_history(
         &mut self,
         thread: ThreadKey,
         subject: &Subject,
     ) -> io::Result<bool> {
+        let here = self.thread(thread).is_some_and(|open| {
+            let view = open.activity();
+            let subject = view.subject(&view.canonical_subject(subject));
+            subject.is_some_and(|subject| subject.retained())
+        });
+        if here && self.subject_history_error(thread, subject).is_none() {
+            return Ok(false);
+        }
         self.load_subject(thread, subject, false)
     }
 

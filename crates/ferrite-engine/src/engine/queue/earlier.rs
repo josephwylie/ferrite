@@ -48,14 +48,14 @@ struct Metadata {
 }
 
 impl Carried {
-    /// The queue, over a log that holds `held`. An earlier Server's `awaiting`
+    /// The queue, over a log that holds `held`, each where that says it is. An earlier Server's `awaiting`
     /// waits for the Session, and what it had handed over went to `to`.
-    pub fn open(self, awaiting: Vec<Held>, to: Handed, held: Vec<HeldPrompt>) -> Queue {
+    pub fn open(self, awaiting: Vec<Held>, to: Handed, held: Vec<(String, Went)>) -> Queue {
         let mut queue = match self {
             Carried::Now(queue) => queue,
             Carried::Earlier(earlier) => earlier.open(awaiting, to),
         };
-        for HeldPrompt { id, went, .. } in held {
+        for (id, went) in held {
             queue.lines.are(&id, went);
         }
         queue

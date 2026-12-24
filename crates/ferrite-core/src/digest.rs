@@ -7,10 +7,10 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::activity::{ActivityView, Subject};
-use crate::docview::{FileChange, Instruments, Tests};
+use crate::docview::{latest_tests, Changed, FileChange, Tests};
 use crate::progress::ROW_CHARS;
 use crate::protocol::{PendingEntry, WireHandle, WireOutcome, WireStatus, WireSubject};
-use crate::transcript::{Block, Body, Span, Status, Transcript};
+use crate::transcript::{final_answer, Block, Body, Row, Span, Status, Tally, Transcript};
 use crate::{Decision, ThreadId, TurnOutcome};
 
 /// A turn or an agent failed.
@@ -166,6 +166,7 @@ impl Digest {
     ) -> Self {
         let main = activity.main();
         let transcript = main.transcript();
+        let rows = main.rows();
         let pending = activity.decisions();
         let working_descendants = activity.working_descendants();
         Self {
@@ -194,7 +195,11 @@ impl Digest {
                     decision: (&pending.decision).into(),
                 })
                 .collect(),
-            wall: WallCard::of(transcript, pending.first().map(|pending| &pending.decision)),
+            wall: WallCard::of(
+                transcript,
+                &rows,
+                pending.first().map(|pending| &pending.decision),
+            ),
             // A Subagent the Thread no longer holds has an empty card: the
             // digest still says which one it is, so it is not refolded for it.
             shown: shown
@@ -203,21 +208,17 @@ impl Digest {
                     subject: subject.into(),
                     wall: activity
                         .subject(subject)
-                        .map(|view| WallCard::of(view.transcript(), None))
+                        .map(|view| WallCard::of(view.transcript(), &view.rows(), None))
                         .unwrap_or_default(),
                 }),
-            prompt_title: prompt_title(transcript),
-            active_ms: transcript.last_activity_ms(),
+            prompt_title: main.prompt_title(),
+            active_ms: active_ms(&rows),
             // Its Server's, which reads the log (`Engine::publish_digests`).
             written_ms: None,
-            turns: transcript
-                .blocks()
-                .iter()
-                .filter(|block| matches!(block.body, Body::Prompt(_)))
-                .count(),
+            turns: rows.iter().filter(|row| row.is_prompt()).count(),
             subagents: activity.children().len(),
             changed_files: changed_files(activity),
-            finish: Finish::of(transcript),
+            finish: Finish::of(transcript, &rows),
             watching: activity.watching().clone(),
             delegating: activity.delegating().clone(),
         }
@@ -264,39 +265,25 @@ impl Digest {
 
 impl Finish {
     /// Main's latest turn: from its last prompt on.
-    fn of(transcript: &Transcript) -> Self {
-        let blocks = transcript.blocks();
-        let start = blocks
-            .iter()
-            .rposition(|block| matches!(block.body, Body::Prompt(_)))
-            .unwrap_or(0);
+    fn of(transcript: &Transcript, rows: &[Row]) -> Self {
         // A turn still running has not finished: the bell has nothing of it
         // to say yet, and its words stay out of the digest while they
         // stream (F-A2).
         if transcript.turn_started().is_some() {
             return Self::default();
         }
-        let turn = &blocks[start..];
+        let start = rows.iter().rposition(|row| row.is_prompt()).unwrap_or(0);
+        let mut turn = rows[start..].iter().rev();
         // The turn's last test run, and what it said: a failing summary,
         // or nothing for a green run.
-        let failing_tests = turn
-            .iter()
-            .rev()
-            .find_map(|block| match &block.body {
-                Body::Tool(tool) => {
-                    let text = tool
-                        .output
-                        .as_ref()
-                        .map(|output| output.text.as_str())
-                        .or(tool.result_line.as_deref())?;
-                    text.contains(" passed;").then(|| failing_tests(text))
-                }
-                _ => None,
-            })
-            .flatten();
-        // The final answer (`transcript::final_answer`), when it is a
-        // single paragraph.
-        let said = crate::transcript::final_answer(turn).map_or(&[][..], |answer| &turn[answer]);
+        let failing_tests = match turn.clone().find_map(|row| row.tally()) {
+            Some(Tally::Failed(summary)) => Some(summary),
+            Some(Tally::Passed) | None => None,
+        };
+        // The final answer, when it is a single paragraph. A page never
+        // begins inside one (`Pass::begins`), so all of it is here.
+        let blocks = transcript.blocks();
+        let said = final_answer(blocks).map_or(&[][..], |answer| &blocks[answer]);
         let mut prose = said.iter().filter(|block| {
             matches!(
                 block.body,
@@ -316,14 +303,10 @@ impl Finish {
             ) => one_row(spans),
             _ => None,
         };
-        let worked_ms = turn.iter().rev().find_map(|block| match &block.body {
-            Body::TurnEnd(end) => end.elapsed_ms,
-            _ => None,
-        });
         Self {
             failing_tests,
             answer,
-            worked_ms,
+            worked_ms: turn.find_map(|row| row.worked_ms()),
         }
     }
 }
@@ -381,39 +364,26 @@ pub fn failing_tests(output: &str) -> Option<String> {
     None
 }
 
-/// What a Thread with no title is called: its first prompt, shortened.
-pub fn prompt_title(transcript: &Transcript) -> Option<String> {
-    transcript
-        .blocks()
-        .iter()
-        .find_map(|block| match &block.body {
-            Body::Prompt(text) if block.wake.is_none() => Some(crate::digest::title_from_prompt(text)),
-            _ => None,
-        })
+/// When the newest prompt went out or turn ended, in milliseconds since the
+/// epoch on the clock that stamped it: what `Store::last_activity` reads off
+/// a log's tail, for a Thread whose log is on another machine.
+fn active_ms(rows: &[Row]) -> Option<i64> {
+    let mut stamps = rows.iter().rev().filter_map(|row| row.at());
+    let at = stamps.find_map(crate::clock::parse_local)?;
+    Some(at.timestamp_millis())
 }
 
 /// Files edited anywhere in the Thread, its Subagents' included, with their
 /// rolled-up totals.
 fn changed_files(activity: ActivityView<'_>) -> Vec<FileChange> {
-    let mut changed = Vec::<FileChange>::new();
-    let transcripts = std::iter::once(activity.main().transcript()).chain(
-        activity
-            .children()
-            .into_iter()
-            .map(|agent| agent.transcript()),
-    );
-    for transcript in transcripts {
-        for file in Instruments::of(transcript).changed {
-            match changed.iter_mut().find(|changed| changed.path == file.path) {
-                Some(changed) => {
-                    changed.added += file.added;
-                    changed.removed += file.removed;
-                }
-                None => changed.push(file),
-            }
-        }
+    let agents = activity.children().into_iter();
+    let agents = agents.filter_map(|agent| activity.subject(&agent.subject()));
+    let mut changed = Changed::default();
+    for subject in std::iter::once(activity.main()).chain(agents) {
+        subject.changed(&mut changed);
+        changed.next_subject();
     }
-    changed
+    changed.files()
 }
 
 /// The wall tile's folded reading — rebuilt only when the Thread changed,
@@ -422,8 +392,7 @@ fn changed_files(activity: ActivityView<'_>) -> Vec<FileChange> {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WallCard {
-    /// The latest test run failed (from `Instruments`, the one O(blocks)
-    /// read the wall needs).
+    /// The latest test run failed.
     pub tests_failing: bool,
     /// The failing run's own count, where it reported one: the tile reads
     /// `failing 2`, else `failing`.
@@ -450,52 +419,36 @@ pub struct WallLine {
     pub wraps: bool,
 }
 
-/// How many Blocks a wall card reaches back for its last finished turn.
-const WALL_TAIL_BLOCKS: usize = 16;
-
 impl WallCard {
     /// Fold one Thread's wall reading. It holds none of the transcript's
     /// words: a window that does not draw the Thread is sent its digest
     /// alone (ADR 0032), and a word of the stream in it would refold it
-    /// with every beat. The activity phrase stays a status word — naming
-    /// the running tool would put `Instruments::of` on every tile every
-    /// rebuild during streaming.
-    pub fn of(transcript: &Transcript, decision: Option<&Decision>) -> Self {
+    /// with every beat. The activity phrase stays a status word.
+    pub fn of(transcript: &Transcript, rows: &[Row], decision: Option<&Decision>) -> Self {
         let working = caption(transcript);
         let context = match decision {
             Some(decision) => decision_subject(decision),
             // A closed Thread's context is the reason it closed — the last
             // Notice the fold pushed (#22 C14).
-            None if transcript.status() == Status::Closed => transcript
-                .blocks()
-                .iter()
-                .rev()
-                .find_map(|block| match &block.body {
-                    Body::Notice(reason) => Some(reason.clone()),
-                    _ => None,
-                })
-                .unwrap_or_else(|| "closed".to_string()),
+            None if transcript.status() == Status::Closed => {
+                let reason = rows.iter().rev().find_map(|row| row.notice());
+                reason.unwrap_or("closed").to_string()
+            }
             None => String::new(),
         };
-        let tests = Instruments::of(transcript).tests;
+        let tests = latest_tests(rows);
         let failing_count = match tests {
             Some(Tests::Failed { count }) => count,
             _ => None,
         };
-        let blocks = transcript.blocks();
-        let tail = &blocks[blocks.len().saturating_sub(WALL_TAIL_BLOCKS)..];
-        let done_after = tail.iter().rev().find_map(|block| match &block.body {
-            Body::TurnEnd(end) if end.outcome == TurnOutcome::Completed => end
-                .elapsed_ms
-                .map(|ms| worked_label(Duration::from_millis(ms))),
-            _ => None,
-        });
+        let mut completed = rows.iter().rev().filter(|row| row.completed());
+        let done_after = completed.find_map(|row| row.worked_ms());
         Self {
             tests_failing: matches!(tests, Some(Tests::Failed { .. })),
             failing_count,
             working,
             context,
-            done_after,
+            done_after: done_after.map(|ms| worked_label(Duration::from_millis(ms))),
             lines: Vec::new(),
         }
     }

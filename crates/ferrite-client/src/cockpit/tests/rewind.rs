@@ -301,3 +301,31 @@ fn a_whole_fork_is_asked_while_a_turn_runs() {
         "the fork is open"
     );
 }
+
+/// The Thread opened anew holds its last rows alone: where its first prompt
+/// stands, and what it said, are in the log.
+#[test]
+fn an_edit_reaches_a_prompt_the_thread_no_longer_holds() {
+    let (mut cockpit, fake, thread) = two_turns("rewind-far");
+    let first = prompts(&cockpit, thread)[0].1.clone().unwrap();
+    for turn in 0..40 {
+        let _ = cockpit.send(thread, format!("more {turn}"));
+        live(&fake).send(text(&"z".repeat(20_000))).unwrap();
+        live(&fake).send(ended()).unwrap();
+        cockpit.pump();
+    }
+    cockpit.park(thread).now().unwrap();
+    revive_awake(&mut cockpit, thread);
+    let held = cockpit.engine().thread(thread.thread()).unwrap().transcript();
+    assert!(held.blocks().iter().all(|row| row.prompt_id.as_ref() != Some(&first)));
+
+    cockpit.rewind(thread, &first, false, true).now().unwrap();
+    cockpit.pump();
+
+    assert_eq!(fake.rewinds.borrow().last().unwrap().prompt, first);
+    assert_eq!(texts(&cockpit, thread), Vec::<String>::new());
+    assert_eq!(
+        cockpit.take_retrieved_prompt(thread).and_then(|ask| ask.now().unwrap()),
+        Some(("one".into(), false))
+    );
+}

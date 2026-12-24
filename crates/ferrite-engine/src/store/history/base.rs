@@ -1,14 +1,14 @@
-//! Replay bases (ADR 0009): where a revive may start reading a log, and the
-//! earlier records it must still replay first. A base is a turn start far
-//! enough back that Activity's retained window lies wholly after it; the
-//! carry is what a full replay would know from before it — the newest of
-//! each latest-wins kind, every identity a child was given, and the prompts
-//! recall needs. Nothing here is truth: a mark names a base, and a reader
-//! that ignores it replays the whole log and sees the same Thread.
+//! Replay bases (ADR 0009): where the replay a window is sent may start, and
+//! the earlier lines that must still come first. A base is a turn start far
+//! enough back that the window's Activity retains nothing from before it; the
+//! carry is what a full replay would know from there: the newest of each
+//! latest-wins kind, and every identity a child was given.
 
 use ferrite_core::thread_log::activity::{Execution, PersistedActivity};
-use ferrite_core::thread_log::{Base, HeldPrompts, PersistedProgress, Record};
+use ferrite_core::thread_log::{PersistedProgress, Record};
 use std::collections::{BTreeMap, VecDeque};
+
+use super::Run;
 
 /// Why a record before a base still matters to a replay from it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -24,12 +24,6 @@ enum Carry {
     Slot(Slot),
     /// A child's identity: every introduction and alias is kept.
     Identity,
-    /// A prompt: recall keeps every one since the last reset.
-    Prompt,
-    /// A conversation reset: recall starts again.
-    Reset,
-    /// A rewind: recall loses the prompts it dropped.
-    Rewind(u64),
     /// A full task (or background) list: the deltas before it are spent.
     Snapshot(&'static str),
     /// A task (or background) delta, folded onto the newest snapshot.
@@ -71,7 +65,7 @@ fn classify(record: &Record) -> Carry {
     let latest = |kind| Carry::Slot(Slot::Latest(kind));
     match record {
         Record::Init { .. } => latest("init"),
-        Record::ConversationReset { .. } => Carry::Reset,
+        Record::ConversationReset { .. } => latest("reset"),
         Record::Handover { .. } => latest("handover"),
         Record::ModelChanged { .. } => latest("model_changed"),
         Record::TokenUsage { .. } => latest("token_usage"),
@@ -82,11 +76,10 @@ fn classify(record: &Record) -> Carry {
         Record::TurnEnded { .. } => latest("turn_ended"),
         Record::TurnDiff { .. } => latest("turn_diff"),
         Record::Closed { .. } => latest("closed"),
+        Record::ContentBoundary { over: Some(_), .. } => latest("session_over"),
         Record::ResumeAt { .. } => latest("resume_at"),
         Record::Progress { event } => progress(event),
-        Record::Prompt { .. } => Carry::Prompt,
-        Record::Rewind { dropped, .. } => Carry::Rewind(*dropped),
-        Record::Activity { observation } => match observation {
+        Record::Activity { observation, .. } => match observation {
             PersistedActivity::MainContent { event, .. } => match event {
                 Execution::Progress { event } => progress(event),
                 event => execution(event).map_or(Carry::None, latest),
@@ -120,10 +113,10 @@ fn classify(record: &Record) -> Carry {
 
 /// What a record costs Activity's Main window, in Activity's own measure:
 /// a base must have at least twice the Main budget of this after it.
-pub(super) fn main_cost(record: &Record) -> u64 {
+fn main_cost(record: &Record) -> u64 {
     let input = match record {
         record if !record.replays() => return 0,
-        Record::Activity { observation } => match observation {
+        Record::Activity { observation, .. } => match observation {
             // A retraction removes content; it adds none.
             PersistedActivity::MainContent {
                 event: Execution::Retract { .. },
@@ -137,23 +130,28 @@ pub(super) fn main_cost(record: &Record) -> u64 {
     ferrite_core::activity::input_bytes(&input) as u64
 }
 
-/// A turn start not yet far enough back to be a base.
-struct Candidate {
-    at: u64,
-    cost: u64,
-    carry: Vec<u64>,
+/// A turn start, and the lines before it that a replay from there needs
+/// first, in log order.
+#[derive(Debug, Clone)]
+pub(super) struct Base {
+    pub at: u64,
+    pub carry: Vec<Run>,
 }
 
-/// Follows a log record by record, in order, and answers the newest base
-/// a mark may name (`base`).
-pub(super) struct Tracker {
-    slots: BTreeMap<Slot, u64>,
-    identity: Vec<u64>,
-    prompts: Vec<u64>,
-    /// Where each prompt no agent has read is held, and handed over.
-    held: HeldPrompts<u64>,
-    snapshots: BTreeMap<&'static str, u64>,
-    deltas: BTreeMap<&'static str, Vec<u64>>,
+/// One not yet far enough back.
+#[derive(Debug)]
+struct Candidate {
+    base: Base,
+    cost: u64,
+}
+
+/// Follows a log line by line and answers the newest base (`base`).
+#[derive(Debug)]
+pub(super) struct Bases {
+    slots: BTreeMap<Slot, Run>,
+    identity: Vec<Run>,
+    snapshots: BTreeMap<&'static str, Run>,
+    deltas: BTreeMap<&'static str, Vec<Run>>,
     /// Main cost of everything observed.
     cost: u64,
     /// Whether Main is mid-turn: a prompt then is queued, not a turn start.
@@ -163,14 +161,12 @@ pub(super) struct Tracker {
     needed: u64,
 }
 
-impl Tracker {
-    /// `needed`: twice Activity's Main content budget.
+impl Bases {
+    /// `needed`: twice what a window's Activity retains of Main.
     pub(super) fn new(needed: u64) -> Self {
         Self {
             slots: BTreeMap::new(),
             identity: Vec::new(),
-            prompts: Vec::new(),
-            held: HeldPrompts::default(),
             snapshots: BTreeMap::new(),
             deltas: BTreeMap::new(),
             cost: 0,
@@ -180,14 +176,12 @@ impl Tracker {
         }
     }
 
-    /// The offsets a replay starting now would need first, in log order.
-    fn carry(&self) -> Vec<u64> {
-        let mut carry: Vec<u64> = self
+    /// The lines a replay starting now would need first.
+    fn carry(&self) -> Vec<Run> {
+        let mut carry: Vec<Run> = self
             .slots
             .values()
             .chain(&self.identity)
-            .chain(&self.prompts)
-            .chain(self.held.values())
             .chain(self.snapshots.values())
             .chain(self.deltas.values().flatten())
             .copied()
@@ -197,56 +191,44 @@ impl Tracker {
         carry
     }
 
-    /// Take in a record a base names as carried: what it means for later
-    /// carries, but not a turn of its own, and no cost.
-    pub(super) fn seed(&mut self, at: u64, record: &Record) {
-        self.note(at, record);
-    }
-
-    /// The record that starts at offset `at`, just written or read.
-    pub(super) fn observe(&mut self, at: u64, record: &Record) {
+    /// `record`, the line at `line`, comes next.
+    pub(super) fn observe(&mut self, line: Run, record: &Record) {
         if matches!(record, Record::Prompt { .. }) && !self.busy {
+            self.pass();
+            let (at, carry) = (line.at, self.carry());
             self.candidates.push_back(Candidate {
-                at,
+                base: Base { at, carry },
                 cost: self.cost,
-                carry: self.carry(),
             });
         }
         match record {
             Record::Prompt { .. } => self.busy = true,
-            Record::TurnEnded { .. } | Record::Closed { .. } | Record::ConversationReset { .. } => {
-                self.busy = false
-            }
+            Record::TurnEnded { .. }
+            | Record::Closed { .. }
+            | Record::ContentBoundary { over: Some(_), .. }
+            | Record::ConversationReset { .. } => self.busy = false,
             Record::Activity {
                 observation:
                     PersistedActivity::MainContent {
                         event: Execution::TurnEnded { .. },
                         ..
                     },
+                ..
             } => self.busy = false,
             // Every turn start so far may be one it dropped.
             Record::Rewind { .. } => self.candidates.clear(),
             _ => {}
         }
         self.cost += main_cost(record);
-        self.note(at, record);
+        self.note(line, record);
     }
 
-    fn note(&mut self, at: u64, record: &Record) {
-        self.held.observe(record, at);
+    fn note(&mut self, at: Run, record: &Record) {
         match classify(record) {
             Carry::Slot(slot) => {
                 self.slots.insert(slot, at);
             }
             Carry::Identity => self.identity.push(at),
-            Carry::Prompt => self.prompts.push(at),
-            Carry::Rewind(dropped) => self
-                .prompts
-                .truncate(self.prompts.len().saturating_sub(dropped as usize)),
-            Carry::Reset => {
-                self.prompts.clear();
-                self.slots.insert(Slot::Latest("reset"), at);
-            }
             Carry::Snapshot(kind) => {
                 self.snapshots.insert(kind, at);
                 self.deltas.remove(kind);
@@ -256,24 +238,21 @@ impl Tracker {
         }
     }
 
-    /// The newest turn start with enough Main cost after it to lie wholly
-    /// before Activity's window, if one has been written.
-    pub(super) fn base(&mut self) -> Option<Base> {
-        let eligible = self
-            .candidates
-            .iter()
-            .rposition(|candidate| self.cost - candidate.cost >= self.needed)?;
-        // Older turn starts are further back still: never needed again.
-        self.candidates.drain(..eligible);
-        let chosen = &self.candidates[0];
-        Some(Base {
-            at: chosen.at,
-            carry: chosen.carry.clone(),
-        })
+    /// The newest turn start with enough Main cost after it, if there is one.
+    pub(super) fn base(&self) -> Option<Base> {
+        let far = self.far_enough()?;
+        Some(self.candidates[far].base.clone())
     }
 
-    /// Main is between turns: what a replay base is, by construction.
-    pub(super) fn idle(&mut self) {
-        self.busy = false;
+    fn far_enough(&self) -> Option<usize> {
+        let mut candidates = self.candidates.iter();
+        candidates.rposition(|candidate| self.cost - candidate.cost >= self.needed)
+    }
+
+    /// Forget the turn starts before the newest that is far enough back.
+    fn pass(&mut self) {
+        if let Some(far) = self.far_enough() {
+            self.candidates.drain(..far);
+        }
     }
 }

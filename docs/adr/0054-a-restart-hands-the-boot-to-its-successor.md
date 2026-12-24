@@ -158,10 +158,10 @@ monotonic clock does not.
 
 | Part | Owner | Holds |
 | --- | --- | --- |
-| `Envelope` | `ferrite-server` | `version`, a handle to the predecessor (Windows only), and every process by its handles alone. Every version of the document holds this part, so a successor that cannot take the rest still ends each process. |
+| `Envelope` | `ferrite-server` | `version`, `log_schema` (that of its Threads' logs), a handle to the predecessor (Windows only), and every process by its handles alone. Every version of the document holds this part, so a successor that cannot take the rest still ends each process. |
 | `left` | `ferrite-server` | The open Threads left out, and why. |
 | `engine` | `ferrite_engine::engine::handoff` | `EngineHandoff`: the `BootIdentity` (`boot_id`, the zero of `at_ms`, `revision`, the next Session generation), the Notifications, the count of Attention changes, and one `ThreadHandoff` per Thread. |
-| `ThreadHandoff` | `ferrite_engine::engine::handoff` | The Thread's generation, what its windows were last told, its Activity's runtime, its live state (`ThreadLive`), and the hand-off of each of its Sessions. |
+| `ThreadHandoff` | `ferrite_engine::engine::handoff` | The Thread's generation, what its windows were last told, its Activity's runtime, its live state (`ThreadLive`), and the hand-off of each of its Sessions. The prompts, where to resume, and which prompts the log holds for no agent or for which one (`Recalled`) are in its log too, and are carried to spare a read of all of it. A document without them has them read from the log's index. |
 | `SessionHandoff` | `ferrite_engine::providers::handoff` | `CliHandoff`: the provider, the `ProcessHandoff` (pid, stdin, stdout and stderr, plus the process and job handles on Windows), the bytes read from stdout and not yet parsed, and the adapter's state, which is private to the provider that froze it. |
 | `server` | `ferrite-server` | `ServerHandoff`: each handed-over Thread's ring, the pending Decisions that the windows were told of, the wakes that wait for their Thread, what the Factory decided and has not carried out, and the last request of each kind handed to a window (`Numbering`). |
 
@@ -235,9 +235,9 @@ build is older, or damaged by hand. An update reads the version before it.
 ### The successor continues the boot
 
 `Engine::try_continue` opens an Engine on the same Store and takes the
-`BootIdentity`. For each Thread it replays the log with nothing
-invalidated, restores the Activity's runtime, sets the live state, and
-thaws each Session around the process that kept running
+`BootIdentity`. For each Thread it opens the log at its newest page,
+restores the Activity's runtime, sets the live state, and thaws each
+Session around the process that kept running
 (`Spawner::thaw`). It publishes nothing of this. What it publishes next
 follows the last `seq` that the windows saw.
 
@@ -273,7 +273,7 @@ are listed last.
   died. Its Thread stays open and starts another Session when next used.
 - **A hand-off the successor cannot read.** The document comes from
   another build. The successor reads every part before it owns a handle:
-  the `version`, each Thread's own state, each adapter's
+  the `version`, the `log_schema`, each Thread's own state, each adapter's
   (`EngineHandoff::check`), and the Server's. On Windows one it cannot
   read is refused there. It exits, and the old Server thaws the Engine as
   in the first case, so no agent ends. On Unix `exec` left no old Server
@@ -583,11 +583,14 @@ order.
   without one end and are reopened on a restart.
 - The document has a `VERSION` (2), and a build names those it reads
   (`READS`, 1 and 2). A field that an earlier build does not say is
-  derived from the rest, or has a default that is safe to assume. A build
+  derived from the rest, or has a default that is safe to assume. No field
+  says where in a log something stands: a build with a newer schema writes
+  an older log anew as it opens it, and every place moves. A build
   that writes what the last one would not read, or would read wrong,
   raises `VERSION`. It keeps a document of the last one, made by that
   build, as a test's fixture
-  (`crates/ferrite-server/src/tests/older_build.rs`).
+  (`crates/ferrite-server/src/tests/older_build.rs`, and `handoff-v1` in
+  the Engine's fixtures).
 - A build from before version 2 ends the agents of a document it cannot
   read, on every platform. So a restart back into one is the restart of
   ADR 0025, and it opens no log of a newer schema (ADR 0009).

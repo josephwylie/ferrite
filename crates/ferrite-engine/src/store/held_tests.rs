@@ -5,7 +5,7 @@
 use super::compat_tests::{plant, scratch};
 use super::*;
 use ferrite_core::activity::ActivityLimits;
-use ferrite_core::thread_log::{Handed, Went};
+use ferrite_core::thread_log::{Handed, HeldPrompt, Went};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 fn main() -> WorkspaceBinding {
@@ -14,11 +14,17 @@ fn main() -> WorkspaceBinding {
     }
 }
 
-/// The held prompts a revive finds, as `id: text`.
+/// The held prompts a reopening finds in the log's index.
+fn found(store: &Store, id: ThreadId) -> Vec<HeldPrompt> {
+    let writer = store.writer(id).unwrap();
+    let held = store.log_pages(id, &writer).reopening().unwrap().held;
+    writer.close();
+    held
+}
+
+/// The same, as `id: text`.
 fn held(store: &Store, id: ThreadId) -> Vec<String> {
-    let revival = store.revive(id).unwrap();
-    let held = revival.snapshot().held_prompts();
-    held.into_iter().map(|held| format!("{}: {}", held.id, held.text)).collect()
+    found(store, id).into_iter().map(|held| format!("{}: {}", held.id, held.text)).collect()
 }
 
 fn hold(writer: &mut ThreadWriter, id: &str, replaces: &[&str]) {
@@ -26,7 +32,7 @@ fn hold(writer: &mut ThreadWriter, id: &str, replaces: &[&str]) {
     writer.hold_prompt(id, &format!("text of {id}"), replaces, None).unwrap().wait().unwrap();
 }
 
-/// Turns enough that a revive reads from a base, past what is before them.
+/// Turns enough for many pages.
 fn long_turns(writer: &mut ThreadWriter) {
     for turn in 0..200 {
         writer.record_prompt(&format!("turn {turn}"));
@@ -83,10 +89,10 @@ fn a_held_prompt_is_synced_as_soon_as_it_is_written() {
     assert!(late <= 2, "{late} of 200 waited, which a busy drive does not explain");
 }
 
-/// A long Thread's revive reads from a base; a rewind and a reset take what
-/// was said. A prompt held before all of it is still the operator's.
+/// A long Thread opens at its newest page; a rewind and a reset take what was
+/// said. A prompt held before all of it is still the operator's.
 #[test]
-fn a_held_prompt_outlives_a_short_replay_a_rewind_and_a_reset() {
+fn a_held_prompt_outlives_its_page_a_rewind_and_a_reset() {
     let limits = ActivityLimits {
         max_children: 3,
         blocks_per_subject: 40,
@@ -102,27 +108,16 @@ fn a_held_prompt_outlives_a_short_replay_a_rewind_and_a_reset() {
     hold(&mut writer, "read", &[]);
     let to = Handed { provider: Provider::Codex, session: Some("conversation".into()) };
     writer.hand_prompt("early", to.clone()).unwrap().wait().unwrap();
-    writer.record_rewind("cut", 1).wait().unwrap();
+    writer.record_input(&Input::Rewind { prompt: "cut".into(), dropped: 1 });
     writer.record_event(&SessionEvent::ConversationReset { session_id: "next".into() }, None);
     writer.record_sent("read", "text of read");
     long_turns(&mut writer);
     writer.park();
     store.settle_all();
 
-    let before = store.bytes_read();
     let both = ["early: text of early", "later: text of later"];
     assert_eq!(held(&store, id), both, "in the order they were sent, not handed");
-    let whole = fs::metadata(store.log_path(id)).unwrap().len();
-    assert!(store.bytes_read() - before < whole / 2, "the revive read the whole log");
-
-    // The next mark's base carries it too: it was only seeded this time.
-    let mut writer = store.writer(id).unwrap();
-    writer.record_event(&SessionEvent::TextDelta { text: "w".repeat(100_000) }, None);
-    writer.park();
-    store.settle_all();
-    assert_eq!(held(&store, id), both);
-    let revival = store.revive(id).unwrap();
-    let handed: Vec<_> = revival.snapshot().held_prompts().into_iter().map(|held| held.went).collect();
+    let handed: Vec<_> = found(&store, id).into_iter().map(|held| held.went).collect();
     assert_eq!(handed, [Went::To(to), Went::Nowhere], "and whom each went to");
 }
 
@@ -182,8 +177,7 @@ const QUEUED: &str = r#"{"pending":{"b":"handed over"},"consumed":["x"],
 const MOVED: [&str; 4] = ["came back", "handed over", "for the Session", "after the turn"];
 
 fn texts(store: &Store, id: ThreadId) -> Vec<String> {
-    let revival = store.revive(id).unwrap();
-    revival.snapshot().held_prompts().into_iter().map(|held| held.text).collect()
+    found(store, id).into_iter().map(|held| held.text).collect()
 }
 
 /// The upgrade moves what `queue.json` held into the log, in the order it
@@ -191,35 +185,14 @@ fn texts(store: &Store, id: ThreadId) -> Vec<String> {
 #[test]
 fn an_upgrade_moves_queue_json_into_the_log() {
     let (store, id) = planted("held-upgrade", QUEUED);
-    let revival = store.revive(id).unwrap();
-    let held = revival.snapshot().held_prompts();
+    let held = found(&store, id);
     let handed: Vec<_> = held.iter().filter(|held| matches!(held.went, Went::To(_))).map(|held| held.text.as_str()).collect();
     assert_eq!(handed, ["handed over"], "the one an agent may have");
-    drop(revival);
     assert_eq!(texts(&store, id), MOVED);
     assert_eq!(store.unread_queue(id), None);
     assert!(!store.dir().join("4").join("queue.json").exists());
     store.settle_all();
     assert_eq!(texts(&store, id), MOVED, "once");
-}
-
-/// What the upgrade moved is carried past a long Thread's short replay, as
-/// what was sent since is.
-#[test]
-fn what_an_upgrade_moved_outlives_a_short_replay() {
-    let limits = ActivityLimits {
-        max_children: 3,
-        blocks_per_subject: 40,
-        content_bytes_per_subject: 4096,
-        dedup_ids_per_subject: 256,
-    };
-    let (store, id) = planted("held-upgrade-carried", QUEUED);
-    let store = store.scaled(64 * 1024, limits);
-    let mut writer = store.writer(id).unwrap();
-    long_turns(&mut writer);
-    writer.park();
-    store.settle_all();
-    assert_eq!(texts(&store, id), MOVED);
 }
 
 /// An upgrade a crash cuts short is made again by the next: at every step
@@ -229,14 +202,14 @@ fn an_upgrade_cut_short_moves_each_prompt_once() {
     for step in [ReplaceStep::Write, ReplaceStep::Sync, ReplaceStep::Rename, ReplaceStep::Durable] {
         let (store, id) = planted(&format!("held-upgrade-{step:?}"), QUEUED);
         store.faults().fail_replace_at(Some(step));
-        let _ = store.revive(id);
+        let _ = store.writer(id);
         store.faults().fail_replace_at(None);
         assert_eq!(texts(&store, id), MOVED, "{step:?}");
         assert_eq!(texts(&store, id), MOVED, "{step:?}, read again");
     }
     // Between the rename and the end of `queue.json`.
     let (store, id) = planted("held-upgrade-both", QUEUED);
-    drop(store.revive(id).unwrap());
+    store.writer(id).unwrap().close();
     fs::write(store.dir().join("4").join("queue.json"), QUEUED).unwrap();
     assert_eq!(texts(&store, id), MOVED, "the log has them");
     assert_eq!(store.unread_queue(id), None);

@@ -43,7 +43,7 @@ fn spawn(activity: &mut Activity, call: &str) -> AgentKey {
 
 fn connected() -> Activity {
     let mut activity = Activity::default();
-    activity.apply(ActivityInput::Connect { generation: 7 });
+    activity.apply(ActivityInput::connect(7));
     activity
 }
 

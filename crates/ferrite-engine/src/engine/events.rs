@@ -20,6 +20,8 @@ pub(super) struct Hearing<'a> {
     pub(super) allowance_warnings: &'a mut Vec<ferrite_core::allowance::AllowanceWarning>,
     pub(super) model_cache: &'a mut crate::providers::model_cache::ModelCache,
     pub(super) models_changed: &'a mut bool,
+    /// How many Subagents a window holds what they said of.
+    pub(super) most_children: usize,
     /// The Subagents an alias left without their history, to read back
     /// once the Threads are walked.
     pub(super) history_reloads: &'a mut Vec<(ThreadId, Subject)>,
@@ -61,13 +63,10 @@ impl Hearing<'_> {
                     let applied = thread.read_unheard(read);
                     update.absorb(applied, true);
                 } else {
-                    let queue::Held { id, text } = read;
-                    thread.record_prompt(&id, &text);
+                    let prompt_id = Some(read.id.clone());
                     thread.invalidate_suggestion();
                     let sent_at = ferrite_core::clock::now_stamp();
-                    let prompt_id = Some(id);
-                    thread.writer.record_prompt_observation(&sent_at, prompt_id.as_deref());
-                    let applied = thread.apply(Input::Prompt(text));
+                    let applied = thread.sent_now(read);
                     update.dirty.extend(applied.dirty);
                     let stamped =
                         thread.apply(Input::PromptObservation { sent_at, prompt_id });
@@ -75,9 +74,7 @@ impl Hearing<'_> {
                 }
             }
             if let Some(notice) = change.notice {
-                update
-                    .dirty
-                    .extend(thread.apply(Input::Notice(notice)).dirty);
+                update.dirty.extend(thread.say(notice).dirty);
             }
             update.activity_changed = true;
             return;
@@ -111,8 +108,7 @@ impl Hearing<'_> {
                 let view = thread.activity.view();
                 [from, to].iter().any(|key| {
                     let subject = Subject::Subagent((*key).clone());
-                    view.subject(&subject)
-                        .is_some_and(|subject| subject.alias_needs_history())
+                    thread.windows_may_lack(&subject, self.most_children)
                         || thread.history.keys().any(|pending| {
                             view.canonical_subject(&Subject::Subagent(pending.clone()))
                                 == view.canonical_subject(&subject)
@@ -130,38 +126,22 @@ impl Hearing<'_> {
         if content_changed && !matches!(&event, SessionEvent::Activity(_)) {
             observe_clock(thread);
         }
-        let applied = match &event {
-            SessionEvent::Activity(event) => {
-                thread.activity.apply(ActivityInput::Observe {
-                    generation: thread.generation,
-                    event: event.clone(),
-                    at: ferrite_core::clock::instant(),
-                })
-            }
-            _ => thread.activity.apply(ActivityInput::Main {
+        let at = ferrite_core::clock::instant();
+        let applied = thread.take(match &event {
+            SessionEvent::Activity(event) => ActivityInput::Observe {
+                generation: thread.generation,
+                event: event.clone(),
+                at,
+            },
+            _ => ActivityInput::Main {
                 input: Input::Event(event.clone()),
-                at: ferrite_core::clock::instant(),
-            }),
-        };
+                at,
+            },
+        });
         heard.turn_ended |= applied.main_turn_ended;
         heard.settled |= applied.main_settled;
         if applied.main_turn_ended && thread.provider == Provider::Codex {
             thread.native_queue.turn_ended(interrupted(&event));
-        }
-        if matches!(&event, SessionEvent::Activity(_)) {
-            for accepted in &applied.accepted {
-                if !matches!(accepted, ActivityEvent::Status { .. })
-                    || !applied.blocks.is_empty()
-                {
-                    thread.buffer_history(accepted, applied.completed_tool_duration);
-                }
-                let event = SessionEvent::Activity(accepted.clone());
-                let duration = applied.completed_tool_duration;
-                thread.writer.record_event(&event, duration);
-            }
-        } else {
-            let duration = applied.completed_tool_duration;
-            thread.writer.record_event(&event, duration);
         }
         // An agent blocked on the operator may wait for hours:
         // everything it did before it asked is on disk meanwhile.
@@ -175,35 +155,8 @@ impl Hearing<'_> {
             _ => applied.main_turn_ended,
         };
         if completion_accepted {
-            if let Some((subject, observed_facts)) = completion {
-                let observation = ActivityEvent::CompletionObservation {
-                    subject: subject.clone(),
-                    elapsed_ms: observed_facts.elapsed_ms,
-                    completed_at: observed_facts.completed_at.clone(),
-                    input_tokens: observed_facts.input_tokens,
-                    output_tokens: observed_facts.output_tokens,
-                };
-                if matches!(&subject, Subject::Subagent(_)) {
-                    thread.buffer_history(&observation, None);
-                }
-                let observed = match subject {
-                    Subject::Main => thread.activity.apply(ActivityInput::Main {
-                        input: Input::CompletionObservation {
-                            elapsed_ms: observed_facts.elapsed_ms,
-                            completed_at: observed_facts.completed_at.clone(),
-                            input_tokens: observed_facts.input_tokens,
-                            output_tokens: observed_facts.output_tokens,
-                            account: Some(observed_facts.account.clone()),
-                        },
-                        at: ferrite_core::clock::instant(),
-                    }),
-                    Subject::Subagent(_) => thread.activity.apply(ActivityInput::Observe {
-                        generation: thread.generation,
-                        event: observation,
-                        at: ferrite_core::clock::instant(),
-                    }),
-                };
-                thread.writer.record_completion(&subject, &observed_facts);
+            if let Some(completion) = completion {
+                let observed = thread.take(completion);
                 update.absorb(observed, true);
             }
         }
@@ -215,10 +168,7 @@ impl Hearing<'_> {
                     view.canonical_subject(&Subject::Subagent(key.clone())) != subject
                 });
                 thread.history_errors.remove(canonical);
-                update.absorb(
-                    thread.activity.apply(ActivityInput::Evict(subject.clone())),
-                    true,
-                );
+                thread.activity.tell(super::Heard::unlogged(ActivityInput::Evict(subject.clone())));
                 self.history_reloads.push((id, subject));
             }
         }
@@ -231,16 +181,19 @@ impl Hearing<'_> {
 }
 
 impl Thread {
-    /// Its agent has the prompt held under `id`: it is history.
-    pub(super) fn record_prompt(&mut self, id: &str, text: &str) {
-        self.writer.record_sent(id, text);
-        self.prompt_history.append(text.to_string());
+    /// Whether a window may have let go of what `subject`, a Subagent, said:
+    /// it holds `most` of them, and may hold none of those its history began
+    /// with (`Engine::history`). What it took back since it holds apart from
+    /// the rest, in no order with it.
+    fn windows_may_lack(&self, subject: &Subject, most: usize) -> bool {
+        let view = self.activity.view();
+        let met = view.met_at(subject);
+        met.is_some_and(|met| met < self.activity.told_from || view.children().len() > most)
     }
 
     /// Its agent read a prompt with nobody here to hear it.
-    fn read_unheard(&mut self, queue::Held { id, text }: queue::Held) -> ActivityUpdate {
-        self.record_prompt(&id, &text);
-        self.activity.apply(ActivityInput::Replay(Input::Prompt(text)))
+    fn read_unheard(&mut self, read: queue::Held) -> ActivityUpdate {
+        self.sent(read, ActivityInput::Replay)
     }
 
     /// Whom a prompt sent now goes to: its Session, by the conversation that
@@ -308,7 +261,7 @@ impl Thread {
         }
         self.end_session();
         self.history.clear();
-        self.activity.apply(ActivityInput::Disconnect);
+        self.take(ActivityInput::disconnect());
         update.activity_changed = true;
     }
 }
@@ -336,7 +289,7 @@ fn changes_decisions(event: &SessionEvent) -> bool {
     )
 }
 
-/// Record and apply the wall clock's minute when it has moved since the
+/// Hear the wall clock's minute when it has moved since the
 /// Thread's last observation, so the block the next event starts is
 /// stamped with it (`Block::at`) on replay as it is live.
 fn observe_clock(thread: &mut Thread) {
@@ -344,14 +297,12 @@ fn observe_clock(thread: &mut Thread) {
     if thread.transcript().clock() == Some(at.as_str()) {
         return;
     }
-    thread.writer.record_clock(&at);
     thread.apply(Input::ClockObservation { at });
 }
 
-fn completion_observation(
-    thread: &Thread,
-    event: &SessionEvent,
-) -> Option<(Subject, crate::store::CompletionFacts)> {
+/// What Ferrite saw of the turn that `event` ends: its elapsed, the stamp's
+/// clock and its token counts, for `event`'s Subject to hear after it.
+fn completion_observation(thread: &Thread, event: &SessionEvent) -> Option<ActivityInput> {
     use ferrite_core::activity::ExecutionEvent;
     let view = thread.activity.view();
     // Every outcome is timed: a completed turn's stamp, and the elapsed an
@@ -392,16 +343,33 @@ fn completion_observation(
         Subject::Main => ferrite_core::clock::now_stamp(),
         Subject::Subagent(_) => ferrite_core::clock::now_stamp_ms(),
     };
-    Some((
-        subject,
-        crate::store::CompletionFacts {
-            elapsed_ms: elapsed.as_millis().min(u64::MAX as u128) as u64,
-            completed_at,
-            input_tokens: reported.then_some(input),
-            output_tokens: reported.then_some(output),
-            account: thread.account.clone(),
+    let elapsed_ms = elapsed.as_millis().min(u64::MAX as u128) as u64;
+    let input_tokens = reported.then_some(input);
+    let output_tokens = reported.then_some(output);
+    let at = ferrite_core::clock::instant();
+    Some(match subject {
+        Subject::Main => ActivityInput::Main {
+            input: Input::CompletionObservation {
+                elapsed_ms,
+                completed_at,
+                input_tokens,
+                output_tokens,
+                account: Some(thread.account.clone()),
+            },
+            at,
         },
-    ))
+        Subject::Subagent(_) => ActivityInput::Observe {
+            generation: thread.generation,
+            event: ActivityEvent::CompletionObservation {
+                subject,
+                elapsed_ms,
+                completed_at,
+                input_tokens,
+                output_tokens,
+            },
+            at,
+        },
+    })
 }
 
 /// Only Session-level metadata belongs here; execution state lives in Activity.

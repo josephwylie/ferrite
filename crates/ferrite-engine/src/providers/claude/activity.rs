@@ -1880,7 +1880,7 @@ mod tests {
     fn main_shape(lines: &[String]) -> Vec<String> {
         let mut decoder = Decoder::default();
         let mut activity = Activity::default();
-        activity.apply(ActivityInput::Connect { generation: 1 });
+        activity.apply(ActivityInput::connect(1));
         for event in lines.iter().flat_map(|line| decoder.decode_line(line)) {
             activity.apply(match event {
                 SessionEvent::Activity(event) => ActivityInput::Observe {
@@ -1991,7 +1991,7 @@ mod tests {
             let (_, new) = replay(fixture);
             let fold = |events: Vec<SessionEvent>| {
                 let mut activity = Activity::default();
-                activity.apply(ActivityInput::Connect { generation: 1 });
+                activity.apply(ActivityInput::connect(1));
                 for event in events {
                     activity.apply(match event {
                         SessionEvent::Activity(event) => ActivityInput::Observe {
@@ -2228,7 +2228,7 @@ mod tests {
                 restored.apply(ActivityInput::ReplayEvent(event));
             }
         }
-        restored.apply(ActivityInput::Connect { generation: 2 });
+        restored.apply(ActivityInput::connect(2));
         let mut resumed_decoder = Decoder::default();
         for line in REUSED.lines().skip(first_turn_end) {
             for event in resumed_decoder.decode_line(line) {
@@ -2371,7 +2371,7 @@ mod tests {
         let mut decoder = Decoder::default();
         let events: Vec<_> = frames.iter().flat_map(|line| decoder.decode_line(line)).collect();
         let mut live = Activity::default();
-        live.apply(ActivityInput::Connect { generation: 1 });
+        live.apply(ActivityInput::connect(1));
         let mut replayed = Activity::new(ActivityLimits::default());
         for event in events {
             if let SessionEvent::Activity(event) = &event {
