@@ -118,6 +118,7 @@ impl Follower {
     pub fn unwatch(&mut self) {
         let shows = std::mem::take(&mut self.shows);
         let before = std::mem::replace(self, Self { shows, paged: self.paged + 1, ..Self::default() });
+        self.shows.iter().for_each(|subject| self.reader.show(subject));
         self.reader.look_as(&before.reader);
     }
 

@@ -109,7 +109,8 @@ struct Shown {
 pub enum Look {
     /// At its last rows, and at those that come after them.
     End,
-    /// At these: the first that shows to the last.
+    /// At these: the first that shows to the last. Where they are not here, as
+    /// in a window opened anew that draws them still, it goes to the first.
     Rows(RangeInclusive<BlockId>),
     /// At this one, wherever it is, once it is here, unless the window looks
     /// elsewhere before that. A row that is no more stands for the next there
@@ -468,13 +469,18 @@ impl Reader {
             return false;
         }
         let before = self.outline(&subject);
+        let lands = match &look {
+            Look::End => None,
+            Look::Rows(rows) => Some(*rows.start()).filter(|row| !self.covers(&subject, *row)),
+            Look::To(row) => Some(*row),
+        };
         let shown = self.shown.get_mut(&subject).expect("just seen");
-        let went = shown.lands;
         match look {
-            Look::End => (shown.looks, shown.lands) = (None, None),
-            Look::Rows(rows) => (shown.looks, shown.lands) = (Some(rows), None),
-            Look::To(row) => shown.lands = Some(row),
+            Look::End => shown.looks = None,
+            Look::Rows(rows) => shown.looks = Some(rows),
+            Look::To(_) => {}
         }
+        let went = std::mem::replace(&mut shown.lands, lands);
         self.land(&subject);
         if self.shown[&subject].lands != went {
             // The answer on its way is to another jump, or to none.
@@ -519,7 +525,9 @@ impl Reader {
         let subject = self.now(subject);
         let shown = self.shown.get(&subject)?;
         let parts = self.parts(&subject, shown);
-        if parts.is_empty() && shown.lands.is_some() {
+        let is_here = |looks: &RangeInclusive<BlockId>| self.covers(&subject, *looks.start());
+        let waits = parts.is_empty() || !shown.looks.as_ref().is_none_or(is_here);
+        if waits && shown.lands.is_some() {
             return None;
         }
         let around = self.around(&subject, &parts, shown, 1);

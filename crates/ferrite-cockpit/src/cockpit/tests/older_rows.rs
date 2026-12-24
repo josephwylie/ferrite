@@ -274,6 +274,8 @@ fn scroll_up_to(view: &Entity<CockpitView>, words: &str, cx: &mut gpui::VisualTe
     until(cx, |cx| {
         shown(view, cx).update(cx, |transcript, cx| transcript.page(ferrite_pane::transcript::Page::Up, cx));
         settled(view, cx);
+        let offset = shown(view, cx).read_with(cx, |transcript, _| format!("{:?}", transcript.scroll().offset()));
+        eprintln!("DBG {offset} {:?} {}", drawn_far_back(view, cx).lines().find(|line| line.contains("question")), far_back(view, cx));
         drawn_far_back(view, cx).contains(words)
     });
 }
@@ -291,6 +293,7 @@ fn find_steps_through_the_whole_thread(cx: &mut TestAppContext) {
     };
     until(cx, |cx| {
         settled(&view, cx);
+        eprintln!("DBG {}", count(cx));
         count(cx).ends_with(" of 3")
     });
     let mut steps = Vec::new();

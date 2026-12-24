@@ -252,6 +252,51 @@ fn a_subagent_shows_while_it_talks() {
     assert!(heard(&window, thread, &subject, "0 words"));
 }
 
+/// A Thread left and shown again shows its Subagent where the window read it
+/// last, not at its end.
+#[test]
+fn a_subagent_read_far_back_shows_there_again() {
+    use ferrite_core::activity::Look;
+    let mut scene = Scene::new("page-subagent-again");
+    let mut info = AgentInfo::new(child());
+    info.parent = Some(Subject::Main);
+    info.coverage = TranscriptCoverage::Live;
+    scene.says(SessionEvent::Activity(ActivityEvent::Discovered(info)));
+    let subject = Subject::Subagent(child());
+    let thread = scene.thread;
+    for said in 0..10 * DRAWN {
+        scene.child(ExecutionEvent::Text { text: format!("text {said}.\n\n") });
+    }
+    scene.window.watch(thread);
+    scene.window.until(|window| {
+        let view = window.mirrors.view(thread);
+        view.is_some_and(|view| view.activity().subject(&subject).is_some())
+    });
+    scene.window.mirrors.show(thread, &subject);
+    scene.window.say();
+    scene.window.until(|window| heard(window, thread, &subject, "text 999."));
+    let read = "text 100.";
+    while !heard(&scene.window, thread, &subject, read) {
+        let first = |window: &Window| {
+            let view = window.mirrors.view(thread).unwrap();
+            let drawn = view.drawn(&subject).unwrap();
+            let id = drawn.rows().next().unwrap().id;
+            id
+        };
+        let was = first(&scene.window);
+        scene.window.mirrors.look(thread, &subject, Look::Rows(was..=was));
+        scene.window.say();
+        scene.window.until(|window| first(window) != was);
+    }
+    assert!(!heard(&scene.window, thread, &subject, "text 999."));
+
+    scene.window.unwatch();
+    scene.window.watch(thread);
+    scene.window.until(|window| window.openings == 2);
+    scene.window.until(|window| heard(window, thread, &subject, read));
+    assert!(!heard(&scene.window, thread, &subject, "text 999."));
+}
+
 /// What began when, and how long it took, is what the Server says, by a
 /// window that watched it and one that came later on a computer whose clock is
 /// an hour from this one's.

@@ -401,6 +401,7 @@ fn a_jump_draws_what_it_did_until_the_page_it_goes_to_comes() {
     let shows = before.0[0];
     thread.reader.look(main, Look::Rows(shows..=shows));
     assert!(!thread.reader.is_landing(main));
+    let before = drawn(&thread);
     thread.reader.look(main, Look::To(all[100]));
     assert_eq!(drawn(&thread), before);
     thread.serve();
@@ -422,6 +423,26 @@ fn a_jump_draws_what_it_did_until_the_page_it_goes_to_comes() {
     assert!(thread.reader.take(answer).is_none());
     let (rows, _, ends) = drawn(&thread);
     assert_eq!((rows.last(), ends), (all.last(), true));
+}
+
+/// A window that was opened anew still draws the rows it did, and scrolls in
+/// them before any is here: it reads the page they are on, and none between
+/// that and the live end.
+#[test]
+fn a_window_that_scrolls_in_rows_not_here_yet_is_given_those() {
+    let main = &Subject::Main;
+    let mut thread = Thread::of(200, 1);
+    let all: Vec<_> = thread.history.reload().unwrap().view().main().transcript().blocks().iter().map(|row| row.id).collect();
+    thread.serve();
+    thread.reader.look(main, Look::Rows(all[100]..=all[102]));
+    assert!(thread.reader.drawn(main).is_none(), "what it drew stands");
+    let question = thread.reader.ask().unwrap();
+    let answer = thread.answer(&question);
+    thread.reader.take(answer).unwrap();
+    let drawn: Vec<_> = thread.reader.drawn(main).unwrap().rows().map(|row| row.id).collect();
+    assert!(drawn.contains(&all[100]), "{drawn:?}");
+    thread.serve();
+    assert!(thread.names(main).len() < 20);
 }
 
 /// A call of long ago ends while the window looks elsewhere: its row is right
@@ -628,4 +649,31 @@ fn a_prompt_whose_row_was_let_go_of_was_sent_all_the_same() {
     assert!(rows < 4, "its page has the last rows alone, not {rows}");
     assert!(opened.view().sent_prompt("sent-1"));
     assert!(!opened.view().sent_prompt("sent-2"));
+}
+
+/// A turn of a few rows that each say a megabyte: what it holds of them is
+/// enough at some time, and it asks for no more.
+#[test]
+fn rows_as_long_as_books_are_not_asked_for_again_and_again() {
+    let mut thread = Thread::of(1, 256 * 1024);
+    thread.reader.draw(DRAWN, 2 * 1024 * 1024);
+    thread.hear(Input::Prompt("say a lot".into()));
+    for at in 0..6 {
+        thread.hear(Input::Event(SessionEvent::TextDelta { text: format!("{}\n\n", "w".repeat(1 << 20)) }));
+        thread.hear(started(&format!("call-{at}")));
+        thread.hear(settled(&format!("call-{at}")));
+        serves_in_time(&mut thread);
+    }
+    let outcome = ferrite_core::TurnOutcome::Error("no".into());
+    thread.hear(Input::Event(SessionEvent::TurnEnded { outcome, cost_usd: None }));
+    serves_in_time(&mut thread);
+}
+
+fn serves_in_time(thread: &mut Thread) {
+    for _ in 0..20 {
+        let Some(question) = thread.reader.ask() else { return };
+        let answer = thread.answer(&question);
+        thread.reader.take(answer).expect("it came in its turn");
+    }
+    panic!("it asks for ever");
 }

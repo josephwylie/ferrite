@@ -3,6 +3,7 @@ mod pump_disk;
 mod lines;
 mod pages;
 mod scenarios;
+mod scroll_back;
 mod threads;
 mod window;
 
@@ -206,6 +207,15 @@ const METRICS: &[Metric] = &[
             name: "child180mb",
             what: "the last turn's, in `switch child180mb`'s log",
             run: || scenarios::open_subagent(fixture::delegating_history()),
+        }],
+    },
+    Metric {
+        name: "scroll-back",
+        what: "the wheel from a Thread's live end to its first line and back, a notch a frame",
+        cases: &[Case {
+            name: "child180mb",
+            what: "`switch child180mb-warm`'s Thread",
+            run: || scroll_back::scroll_back(fixture::delegating_history()),
         }],
     },
     Metric {

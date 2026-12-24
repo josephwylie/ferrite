@@ -458,7 +458,7 @@ fn settle(window: &mut Window) -> (Duration, Duration) {
     (started.elapsed(), longest)
 }
 
-fn wait_for(window: &mut Window, words: &str, patience: Duration) -> bool {
+pub fn wait_for(window: &mut Window, words: &str, patience: Duration) -> bool {
     wait_until(window, patience, |window| window.answer_shows(words))
 }
 
@@ -484,17 +484,18 @@ pub enum Before {
 }
 
 /// A window beside `kept`'s long Thread, which it does not show yet.
-struct Beside {
-    window: Window,
-    server: ServerProcess,
+pub struct Beside {
+    pub window: Window,
+    pub server: ServerProcess,
     witness: ferrite_core::link::Attached,
-    long: ThreadId,
+    pub long: ThreadId,
     /// The words that end its last answer, and that answer's turn.
-    marker: String,
-    log_bytes: u64,
+    pub marker: String,
+    pub log_bytes: u64,
+    pub store: PathBuf,
 }
 
-fn beside(kept: &Path, before: Before) -> Beside {
+pub fn beside(kept: &Path, before: Before) -> Beside {
     let built = Built::load(kept);
     let (long, marker, log_bytes) = built.threads[0].clone();
     let dir = fixture::scratch("switch");
@@ -520,7 +521,7 @@ fn beside(kept: &Path, before: Before) -> Beside {
         window.click("nav-shelf-parked");
         window.run_for(Duration::from_millis(1_000));
     }
-    Beside { window, server, witness, long, marker, log_bytes }
+    Beside { window, server, witness, long, marker, log_bytes, store }
 }
 
 /// What a click took until what it asks for was drawn.
@@ -568,7 +569,7 @@ impl Click {
 }
 
 pub fn switch(kept: PathBuf, before: Before) -> Sample {
-    let Beside { mut window, server, witness, long, marker, log_bytes } = beside(&kept, before);
+    let Beside { mut window, server, witness, long, marker, log_bytes, .. } = beside(&kept, before);
     let mut sample = Sample::default();
     if window.answer_shows(&marker) {
         eprintln!("bench: the long Thread was drawn before the switch");

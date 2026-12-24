@@ -215,7 +215,9 @@ impl Paged {
         self.follower.unwatch();
         self.follower.watch();
         self.window.clear();
-        self.looks.clear();
+        for subject in std::mem::take(&mut self.looks).into_keys() {
+            self.follower.look(&subject, Look::End);
+        }
         self.last = None;
         self.ask(serves);
     }
