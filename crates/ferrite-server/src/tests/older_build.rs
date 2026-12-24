@@ -273,7 +273,8 @@ fn the_build_before_finds_all_it_said_in_a_hand_off_of_this_one() {
     lacks_nothing("", &handoff(&hand_off("lacks-nothing")), &handoff(&serde_json::from_str(BEFORE_PAGES).unwrap()));
 }
 
-/// Every key of `theirs` is in `ours`, but for the one that build defaults.
+/// Every key of `theirs` is in `ours`, with a value of its kind, but for the
+/// one that build defaults.
 fn lacks_nothing(path: &str, ours: &serde_json::Value, theirs: &serde_json::Value) {
     use serde_json::Value;
     match (ours, theirs) {
@@ -288,7 +289,12 @@ fn lacks_nothing(path: &str, ours: &serde_json::Value, theirs: &serde_json::Valu
                 lacks_nothing(&format!("{path}[{at}]"), ours, theirs);
             }
         }
-        _ => {}
+        // Nothing is said of the kind of what is not there.
+        (Value::Null, _) | (_, Value::Null) => {}
+        _ => {
+            let kinds = [ours, theirs].map(std::mem::discriminant);
+            assert_eq!(kinds[0], kinds[1], "{path} is {ours} for {theirs}");
+        }
     }
 }
 
