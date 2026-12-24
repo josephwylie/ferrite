@@ -20,6 +20,8 @@ pub(super) struct Landing {
     words: Rc<Query>,
     /// The disclosures already asked to open: a toggle is never asked twice.
     opening: Vec<DisclosureId>,
+    /// The rows with every fold, group, call, thought and clamp open.
+    open: TranscriptRows,
 }
 
 /// One text of the message.
@@ -37,7 +39,7 @@ struct Part {
 impl TranscriptView {
     /// Bring where `message` says `words` into view, marked.
     pub fn land_on(&mut self, message: Vec<BlockId>, words: Rc<Query>, cx: &mut Context<Self>) {
-        self.landing = Some(Landing { message, words, opening: Vec::new() });
+        self.landing = Some(Landing { message, words, opening: Vec::new(), open: TranscriptRows::default() });
         self.land(cx);
         cx.notify();
     }
@@ -50,7 +52,8 @@ impl TranscriptView {
         let Some(mut landing) = self.landing.take() else {
             return;
         };
-        let parts = self.parts_of(&landing.message);
+        landing.open.reconcile(self.rows.pages(), &self.open_shape(), self.grid().size);
+        let parts = self.parts_of(&landing.message, &landing.open);
         let words = &landing.words;
         let first = |says: &dyn Fn(&str) -> bool| parts.iter().find(|part| says(&part.said));
         let together = first(&|text| text.lines().any(|line| !words.phrases(line).is_empty()));
@@ -90,14 +93,12 @@ impl TranscriptView {
         }
     }
 
-    /// The texts the rows of `message` draw once nothing hides them.
-    fn parts_of(&self, message: &[BlockId]) -> Vec<Part> {
-        let blocks = &self.input.body.blocks;
-        let shape = self.input.shape();
-        let open = TranscriptRows::new(blocks, &shape.opened(blocks), self.grid().size);
-        let mut rows: Vec<_> = message.iter().filter_map(|block| super::reply::row_of(&open, *block)).collect();
+    /// The texts the rows of `message` draw in `open`, where nothing hides
+    /// them.
+    fn parts_of(&self, message: &[BlockId], open: &TranscriptRows) -> Vec<Part> {
+        let mut rows: Vec<_> = message.iter().filter_map(|block| super::reply::row_of(open, *block)).collect();
         rows.dedup();
-        let runs = self.open_runs(&shape);
+        let runs = self.open_runs(open);
         rows.into_iter()
             .filter_map(|row| open.get(row).and_then(|row| Some((row.blocks().first()?.id, row))))
             .flat_map(|(block, row)| {
@@ -113,7 +114,7 @@ impl TranscriptView {
                     let from = row.blocks().iter().position(of_it).unwrap_or(0);
                     let (before, rest) = row.blocks().split_at(from);
                     let rest = &rest[..rest.iter().take_while(|block| of_it(block)).count()];
-                    let drawn = |blocks| gpui::base::text::TextView::markdown_find_text(&joined(blocks));
+                    let drawn = |blocks: &[Block]| gpui::base::text::TextView::markdown_find_text(&joined(blocks));
                     Part { block, said: drawn(rest), before: drawn(before), text }
                 })
             })

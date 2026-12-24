@@ -1082,3 +1082,44 @@ fn a_rebuild_leaves_the_blocks_their_names() {
     let after = say("aside", ExecutionEvent::Retract { ids: vec!["aside".into()] });
     assert_eq!(after, before[before.len() - after.len()..]);
 }
+
+/// A pane can hold pages of older history over what is kept here, and a
+/// Block is known by its id whichever page it is on. So however often the
+/// history is made anew, no Block takes the id of one that was trimmed.
+#[test]
+fn a_rebuild_names_no_block_as_an_older_one() {
+    let mut activity = Activity::new(ActivityLimits {
+        content_bytes_per_subject: 400,
+        ..ActivityLimits::default()
+    });
+    activity.apply(ActivityInput::Connect { generation: 1 });
+    let ids = |activity: &Activity| activity.main.transcript.blocks().iter().map(|block| block.id).collect::<Vec<_>>();
+    let say = |activity: &mut Activity, id: &str, event| {
+        activity.apply(ActivityInput::Observe {
+            generation: 1,
+            event: ActivityEvent::MainContent { id: Some(id.into()), event },
+            at: Instant::now(),
+        });
+    };
+    let mut older = Vec::new();
+    for turn in 0..20 {
+        let before = ids(&activity);
+        say(&mut activity, &turn.to_string(), ExecutionEvent::Text { text: format!("{turn} {}\n\n", "w".repeat(40)) });
+        older.extend(before.into_iter().filter(|id| !ids(&activity).contains(id)));
+    }
+    let newest_older = *older.iter().max().expect("older ones were trimmed");
+    let check = |activity: &Activity, case: &str| {
+        let now = ids(activity);
+        assert!(!now.is_empty() && now.iter().all(|id| *id > newest_older), "{case}: {now:?} after {newest_older:?}");
+    };
+    say(&mut activity, "19", ExecutionEvent::TextSnapshot { text: "Said otherwise.\n\n".into() });
+    check(&activity, "one is said otherwise");
+
+    // To before a prompt no longer kept: nothing is left.
+    activity.apply(ActivityInput::Main { input: Input::Rewind { prompt: "gone".into(), dropped: 20 }, at: Instant::now() });
+    assert_eq!(ids(&activity), []);
+    say(&mut activity, "blank", ExecutionEvent::TextDelta { text: "\n".into() });
+    assert_eq!(ids(&activity), [], "the premise: it draws nothing yet");
+    say(&mut activity, "blank", ExecutionEvent::TextSnapshot { text: "Words.".into() });
+    check(&activity, "made anew from nothing");
+}

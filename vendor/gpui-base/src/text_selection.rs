@@ -172,12 +172,27 @@ impl TextSelectionDocument {
     /// endpoints anchored in its old source. Existing bindings observe that
     /// invalidation through their shared liveness cell.
     pub fn sync_members(&self, members: Vec<TextSelectionDocumentMember>, cx: &mut App) {
+        let len = self.0.read(cx).members.len();
+        self.splice_members(0..len, members, cx);
+    }
+
+    /// Replaces the members at `range` alone, as [`Self::sync_members`]
+    /// replaces them all: those outside it are not visited unless they move.
+    pub fn splice_members(
+        &self,
+        range: Range<usize>,
+        members: Vec<TextSelectionDocumentMember>,
+        cx: &mut App,
+    ) {
         let removed_participants = self.0.update(cx, |state, cx| {
-            let mut old = std::mem::take(&mut state.members)
+            let moved = members.len() != range.len();
+            let after = state.members.split_off(range.end);
+            let mut old = state
+                .members
+                .split_off(range.start)
                 .into_iter()
                 .collect::<HashMap<_, _>>();
             let mut removed_participants = Vec::new();
-            let mut next = Vec::with_capacity(members.len());
             for TextSelectionDocumentMember {
                 key,
                 copy,
@@ -201,9 +216,9 @@ impl TextSelectionDocument {
                     .map(|member| member.order.clone())
                     .unwrap_or_else(|| Rc::new(Cell::new(0)));
                 live.set(true);
-                order.set(next.len() as u64);
+                order.set(state.members.len() as u64);
                 let participant = unchanged.and_then(|member| member.participant.clone());
-                next.push((
+                state.members.push((
                     key,
                     DocumentMember {
                         copy,
@@ -219,15 +234,23 @@ impl TextSelectionDocument {
                 old.values()
                     .filter_map(|removed| removed.participant.clone()),
             );
-            for (_, removed) in old {
+            for (key, removed) in old {
                 removed.live.set(false);
+                state.member_indices.remove(&key);
             }
-            state.member_indices = next
-                .iter()
-                .enumerate()
-                .map(|(index, (key, _))| (key.clone(), index))
-                .collect();
-            state.members = next;
+            let spliced = state.members.len();
+            state.members.extend(after);
+            let placed = if moved { state.members.len() } else { spliced };
+            for index in range.start..placed {
+                let (key, member) = &state.members[index];
+                member.order.set(index as u64);
+                match state.member_indices.get_mut(key) {
+                    Some(at) => *at = index,
+                    None => {
+                        state.member_indices.insert(key.clone(), index);
+                    }
+                }
+            }
             state.visible.retain(|_, (selection, ..)| {
                 selection
                     .0

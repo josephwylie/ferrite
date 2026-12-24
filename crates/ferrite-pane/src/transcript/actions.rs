@@ -1,9 +1,7 @@
 //! The actions under a prompt or an answer, shown under the pointer,
 //! and the time an answer finished.
 
-use std::collections::HashMap;
-
-use ferrite_core::transcript::{Block, BlockId, Body};
+use ferrite_core::transcript::BlockId;
 use gpui::{div, prelude::*, px, AnyElement, App, Context, Entity, SharedString, Window};
 
 use super::rows::RowId;
@@ -186,68 +184,4 @@ pub(super) fn message_time(
     .tooltip(ferrite_ui::menu::tooltip(
         ferrite_core::clock::day_aware_tooltip(at),
     ))
-}
-
-/// When each turn's answer finished, by the turn's last prose block: its
-/// turn end's `completed_at` (`7:31 pm`), when core observed one.
-pub(super) fn answer_times(blocks: &[Block]) -> HashMap<BlockId, String> {
-    let mut times = HashMap::new();
-    let mut prose = None;
-    for block in blocks {
-        match &block.body {
-            Body::Prompt(_) => prose = None,
-            Body::Paragraph { .. }
-            | Body::Heading { .. }
-            | Body::Bullet { .. }
-            | Body::Code { .. } => prose = Some(block.id),
-            Body::TurnEnd(end) => {
-                if let (Some(id), Some(at)) = (prose.take(), end.completed_at.clone()) {
-                    times.insert(id, at);
-                }
-            }
-            _ => {}
-        }
-    }
-    times
-}
-
-#[cfg(test)]
-mod tests {
-    use super::answer_times;
-    use ferrite_core::transcript::{Body, Input, Transcript};
-    use ferrite_core::SessionEvent;
-
-    fn turn(transcript: &mut Transcript, prompt: &str, answer: &str, at: Option<&str>) {
-        transcript.apply(Input::Prompt(prompt.into()));
-        transcript.apply(Input::Event(SessionEvent::TextDelta {
-            text: answer.into(),
-        }));
-        if let Some(at) = at {
-            transcript.apply(Input::CompletionObservation {
-                elapsed_ms: 1_000,
-                completed_at: at.into(),
-                input_tokens: None,
-                output_tokens: None,
-                account: None,
-            });
-        }
-    }
-
-    /// An answer's time is when its turn finished, keyed by the turn's last
-    /// prose; a turn never observed to finish has none.
-    #[test]
-    fn an_answer_is_timed_by_its_turn_end() {
-        let mut transcript = Transcript::default();
-        turn(&mut transcript, "one", "First.\n\n", Some("7:10 pm"));
-        turn(&mut transcript, "two", "Second.\n\n", None);
-        let times = answer_times(transcript.blocks());
-        let prose: Vec<_> = transcript
-            .blocks()
-            .iter()
-            .filter(|block| matches!(block.body, Body::Paragraph { .. }))
-            .map(|block| block.id)
-            .collect();
-        assert_eq!(times.len(), 1);
-        assert_eq!(times.get(&prose[0]).map(String::as_str), Some("7:10 pm"));
-    }
 }

@@ -371,10 +371,34 @@ pub(crate) fn wire_inline(
 /// What an answer's Markdown can resolve against: the Thread's checkout and
 /// the paths its own tool calls named (`nav.rs` meets
 /// `crates/ferrite/src/nav.rs`).
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct TargetContext {
-    pub workspace: Option<PathBuf>,
-    pub known: Vec<String>,
+pub(crate) struct TargetContext<'a> {
+    pub workspace: Option<&'a Path>,
+    /// The named paths of one file name (`file_name`), the likeliest first.
+    pub named: &'a dyn Fn(&str) -> Vec<&'a str>,
+}
+
+/// An answer's Markdown with its targets made links (`link_targets`), and the
+/// file names it looked up for them.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Linked {
+    pub text: SharedString,
+    pub names: Rc<[String]>,
+}
+
+/// The last part of a path, which every path that names the same file shares.
+pub(crate) fn file_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+/// The path inline code names, its line left out, when it reads as a file's.
+fn file_named(text: &str) -> Option<&str> {
+    let (raw, _) = split_location(text.trim());
+    let looks_like_file = !raw.is_empty()
+        && !raw.contains(char::is_whitespace)
+        && Path::new(raw).extension().is_some()
+        && !raw.contains("::")
+        && !raw.starts_with('-');
+    looks_like_file.then_some(raw)
 }
 
 thread_local! {
@@ -412,33 +436,23 @@ fn is_file(path: &Path) -> bool {
     })
 }
 
-impl TargetContext {
+impl TargetContext<'_> {
     /// Where inline code naming a file resolves: a path the Thread's own
     /// calls named (whole, or by its tail), else a file that exists in the
     /// checkout. `None` for anything that is not a file of this Thread's.
     pub(crate) fn resolve(&self, text: &str) -> Option<PathBuf> {
-        let text = text.trim();
-        let (raw, _) = split_location(text);
-        let looks_like_file = !raw.is_empty()
-            && !raw.contains(char::is_whitespace)
-            && Path::new(raw).extension().is_some()
-            && !raw.contains("::")
-            && !raw.starts_with('-');
-        if !looks_like_file {
-            return None;
-        }
-        if let Some(known) = self.known.iter().find(|known| {
-            known.as_str() == raw
-                || ends_with_tail(known, raw)
-                || ends_with_tail(raw, known.trim_start_matches("./"))
-        }) {
+        let raw = file_named(text)?;
+        let known = (self.named)(file_name(raw)).into_iter().find(|known| {
+            *known == raw || ends_with_tail(known, raw) || ends_with_tail(raw, known.trim_start_matches("./"))
+        });
+        if let Some(known) = known {
             let path = PathBuf::from(known);
-            return Some(match (&self.workspace, path.is_absolute()) {
+            return Some(match (self.workspace, path.is_absolute()) {
                 (Some(root), false) => under(root, &path),
                 _ => path,
             });
         }
-        let root = self.workspace.as_ref()?;
+        let root = self.workspace?;
         let path = if Path::new(raw).is_absolute() {
             PathBuf::from(raw)
         } else {
@@ -452,68 +466,6 @@ impl TargetContext {
 /// `src/xnav.rs` does not.
 fn ends_with_tail(path: &str, tail: &str) -> bool {
     path.strip_suffix(tail).is_some_and(|head| head.ends_with('/'))
-}
-
-/// A transcript's answers linked (`link_targets`), each kept with the source
-/// it was linked from. A linked answer depends on its source and the
-/// context alone, so an answer links again only when its source changes,
-/// and every answer when the context does (a call names another path, or
-/// the checkout moves).
-pub(crate) struct LinkedProse {
-    context: TargetContext,
-    answers: RefCell<HashMap<ferrite_core::transcript::BlockId, LinkedAnswer>>,
-}
-
-struct LinkedAnswer {
-    source: Box<str>,
-    linked: SharedString,
-    /// Asked for since the last `sweep`.
-    asked: Cell<bool>,
-}
-
-impl LinkedProse {
-    pub(crate) fn new(context: TargetContext) -> Self {
-        Self {
-            context,
-            answers: RefCell::default(),
-        }
-    }
-
-    /// Resolve against `context` from here. Whether it differs from the last
-    /// one, which links every answer again.
-    pub(crate) fn resolve_against(&mut self, context: TargetContext) -> bool {
-        let moved = self.context != context;
-        if moved {
-            self.context = context;
-            self.answers.get_mut().clear();
-        }
-        moved
-    }
-
-    /// The answer `id` reading `source`, linked.
-    pub(crate) fn answer(&self, id: ferrite_core::transcript::BlockId, source: &str) -> SharedString {
-        let mut answers = self.answers.borrow_mut();
-        if let Some(kept) = answers.get(&id).filter(|kept| *kept.source == *source) {
-            kept.asked.set(true);
-            return kept.linked.clone();
-        }
-        let linked = SharedString::from(link_targets(source, &self.context));
-        answers.insert(
-            id,
-            LinkedAnswer {
-                source: source.into(),
-                linked: linked.clone(),
-                asked: Cell::new(true),
-            },
-        );
-        linked
-    }
-
-    /// Forget the answers no one asked for since the last sweep: their rows
-    /// left the transcript.
-    pub(crate) fn sweep(&mut self) {
-        self.answers.get_mut().retain(|_, kept| kept.asked.take());
-    }
 }
 
 #[cfg(test)]
@@ -534,10 +486,11 @@ pub(crate) fn linked_count() -> usize {
 /// the checkout's origin remote). Fenced code, inline code that is not a
 /// file, and existing links are left as written; the copy reads the same
 /// words either way.
-fn link_targets(source: &str, context: &TargetContext) -> String {
+pub(crate) fn link_targets(source: &str, context: &TargetContext) -> Linked {
     #[cfg(test)]
     LINKED.with(|linked| linked.set(linked.get() + 1));
     let mut out = String::with_capacity(source.len() + 64);
+    let mut names = Vec::new();
     let mut fence: Option<&str> = None;
     for line in source.split_inclusive('\n') {
         let trimmed = line.trim_start();
@@ -570,13 +523,15 @@ fn link_targets(source: &str, context: &TargetContext) -> String {
             out.push_str(line);
             continue;
         }
-        link_line(line, context, &mut out);
+        link_line(line, context, &mut out, &mut names);
     }
-    out
+    names.sort_unstable();
+    names.dedup();
+    Linked { text: out.into(), names: names.into() }
 }
 
 /// One prose line through `link_targets`.
-fn link_line(line: &str, context: &TargetContext, out: &mut String) {
+fn link_line(line: &str, context: &TargetContext, out: &mut String, names: &mut Vec<String>) {
     let bytes = line.as_bytes();
     let mut at = 0;
     let mut plain = 0;
@@ -591,6 +546,9 @@ fn link_line(line: &str, context: &TargetContext, out: &mut String) {
                 };
                 let inner = &line[at + ticks..at + ticks + close];
                 let end = at + ticks + close + ticks;
+                if ticks == 1 {
+                    names.extend(file_named(inner).map(|raw| file_name(raw).to_owned()));
+                }
                 if let Some(path) = (ticks == 1).then(|| context.resolve(inner)).flatten() {
                     out.push_str(&line[plain..at]);
                     let (_, location) = split_location(inner.trim());
@@ -804,8 +762,8 @@ pub(crate) mod tests {
         assert_eq!(inside_checkout(&link.join("f01.txt"), &link), Some(Path::new("f01.txt")));
         assert_eq!(inside_checkout(Path::new("/elsewhere/f01.txt"), &link), None);
         let context = TargetContext {
-            workspace: Some(link),
-            known: Vec::new(),
+            workspace: Some(&link),
+            named: &|_| Vec::new(),
         };
         assert_eq!(context.resolve(&named.to_string_lossy()), Some(named), "a file chip");
     }
@@ -817,7 +775,10 @@ pub(crate) mod tests {
     fn inline_code_resolves_to_a_known_path_at_a_slash() {
         let context = TargetContext {
             workspace: None,
-            known: vec!["crates/ferrite/src/nav.rs".into(), "./src/lib.rs".into()],
+            named: &|name| {
+                let known = ["crates/ferrite/src/nav.rs", "./src/lib.rs"];
+                known.into_iter().filter(|path| file_name(path) == name).collect()
+            },
         };
         let nav = Some(PathBuf::from("crates/ferrite/src/nav.rs"));
         assert_eq!(context.resolve("crates/ferrite/src/nav.rs"), nav);

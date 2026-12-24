@@ -1425,11 +1425,10 @@ impl Transcript {
         Self::with_capacity(highlighter, DEFAULT_CAPACITY)
     }
 
-    /// Name the Blocks still to come from `first` on.
-    pub(crate) fn number_from(&mut self, first: Option<BlockId>) {
-        if let Some(BlockId(first)) = first {
-            self.last_id = first - 1;
-        }
+    /// Name the Blocks still to come as `replaced` named its own: from its
+    /// first on, or on from its last when it holds none.
+    pub(crate) fn number_from(&mut self, replaced: &Self) {
+        self.last_id = replaced.blocks.first().map_or(replaced.last_id, |block| block.id.0 - 1);
     }
 
     pub fn with_capacity(highlighter: Arc<dyn Highlighter>, capacity: usize) -> Self {
@@ -3760,9 +3759,10 @@ pub fn final_answer(blocks: &[Block]) -> Option<Range<usize>> {
 /// back from it across its sections and what it reads across, up to the
 /// first block that is neither (a call that draws a row, a prompt, a page,
 /// a notice).
-pub fn answer_run(blocks: &[Block], last: usize) -> Range<usize> {
+pub fn answer_run(blocks: &[impl std::borrow::Borrow<Block>], last: usize) -> Range<usize> {
     let start = blocks[..last]
         .iter()
+        .map(|block| block.borrow())
         .rposition(|block| block.markdown.is_none() && !answer_reads_across(block))
         .map_or(0, |at| at + 1);
     start..last + 1

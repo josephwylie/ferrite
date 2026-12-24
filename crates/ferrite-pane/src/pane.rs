@@ -187,15 +187,17 @@ struct TranscriptViewport {
 
 /// Disclosure identities preserve choices while content streams or Subjects
 /// switch: a call's details (its output fold, its diffs), a long thought,
-/// a group of calls, named by its first call, a settled turn's fold,
+/// a group of calls, named by its first call, a group of thoughts alone,
+/// named by its first thought, a settled turn's fold,
 /// named by the prompt it stands under (a steer's segment by the steer's),
 /// and the running turn's thinking at its tail, with no call to name it,
-/// by its first thought (`rows::live_anchor`).
+/// by its first thought (`TranscriptRows::live_anchor`).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum DisclosureId {
     Tool(String),
     Reasoning(BlockId),
     Group(String),
+    Thoughts(BlockId),
     Turn(BlockId),
     Live(BlockId),
     /// A long prompt's clamp, opened (`pane::prompt_clamps`), or a wake's
@@ -204,6 +206,27 @@ pub enum DisclosureId {
     /// The clamp of a long message not read yet, by its id in the queue.
     Unread(std::rc::Rc<str>),
 }
+impl DisclosureId {
+    /// What opens the group of `blocks`.
+    pub(crate) fn of_group(blocks: &[Block]) -> Option<Self> {
+        let call = blocks.iter().find_map(|block| match &block.body {
+            Body::Tool(tool) => Some(Self::Group(tool.call.clone())),
+            _ => None,
+        });
+        call.or_else(|| Some(Self::Thoughts(blocks.first()?.id)))
+    }
+
+    /// Whether it is named by `block`, and so is gone once `block` is.
+    pub fn named_by(&self, block: &Block) -> bool {
+        match (self, &block.body) {
+            (Self::Tool(call) | Self::Group(call), Body::Tool(tool)) => *call == tool.call,
+            (Self::Reasoning(id) | Self::Thoughts(id) | Self::Live(id), Body::Thinking(_))
+            | (Self::Turn(id) | Self::Prompt(id), Body::Prompt(_)) => *id == block.id,
+            _ => false,
+        }
+    }
+}
+
 impl From<&str> for DisclosureId {
     fn from(call: &str) -> Self {
         Self::Tool(call.to_owned())
@@ -523,6 +546,13 @@ impl PaneView {
         self.disclosure_revision = self.disclosure_revision.wrapping_add(1);
     }
 
+    /// Open `call`, or leave it open.
+    pub fn open_tool(&mut self, call: &DisclosureId) {
+        if self.disclosure.expanded.insert(call.clone()) {
+            self.disclosure_revision = self.disclosure_revision.wrapping_add(1);
+        }
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn tool_state(&self, call: impl Into<DisclosureId>) -> DisclosureState {
         if self.disclosure.expanded.contains(&call.into()) {
@@ -582,26 +612,26 @@ impl PaneView {
         self.disclosure.target.as_ref()
     }
 
-    /// Forget every disclosure but `calls`. A message opened while it was
-    /// unread stays open as the prompt it became, which `read` names.
-    pub fn prune_tools(&mut self, calls: &HashSet<DisclosureId>, read: Vec<(std::rc::Rc<str>, BlockId)>) {
-        let expanded = self.disclosure.expanded.clone();
-        let target = self.disclosure.target.clone();
+    /// The disclosures held, open or targeted.
+    pub fn held_tools(&self) -> Vec<DisclosureId> {
+        self.disclosure.expanded.iter().chain(&self.disclosure.target).cloned().collect()
+    }
+
+    /// Forget the disclosures `gone`. A message opened while it was unread
+    /// stays open as the prompt it became, which `read` names.
+    pub fn prune_tools(&mut self, gone: &[DisclosureId], read: Vec<(std::rc::Rc<str>, BlockId)>) {
+        let ToolDisclosure { expanded, target, .. } = &mut self.disclosure;
+        let mut changed = false;
         for (unread, prompt) in read {
-            if self.disclosure.expanded.remove(&DisclosureId::Unread(unread)) {
-                self.disclosure.expanded.insert(DisclosureId::Prompt(prompt));
+            if expanded.remove(&DisclosureId::Unread(unread)) {
+                changed |= expanded.insert(DisclosureId::Prompt(prompt));
             }
         }
-        self.disclosure.expanded.retain(|call| calls.contains(call));
-        if self
-            .disclosure
-            .target
-            .as_ref()
-            .is_some_and(|call| !calls.contains(call))
-        {
-            self.disclosure.target = None;
+        for id in gone {
+            changed |= expanded.remove(id);
         }
-        if self.disclosure.expanded != expanded || self.disclosure.target != target {
+        changed |= target.take_if(|target| gone.contains(target)).is_some();
+        if changed {
             self.disclosure_revision = self.disclosure_revision.wrapping_add(1);
         }
     }
@@ -1874,7 +1904,6 @@ mod tests {
                     reply_to: "Claude".into(),
                     skills: Default::default(),
                     cited: Default::default(),
-                    note: None,
                     earlier: None,
                     parent: None,
                     unread: Vec::new(),
@@ -1882,7 +1911,7 @@ mod tests {
                     passage: false,
                 },
                 crate::transcript::TranscriptBody {
-                    blocks: self.blocks.clone(),
+                    pages: vec![self.blocks.as_slice().into()],
                     preview: crate::preview::Preview::new(cx),
                     expanded,
                     target: None,

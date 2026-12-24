@@ -73,7 +73,7 @@ struct Turn {
 /// The prompt of the turn that is still open at the window's end (no
 /// `TurnEnd` yet): the running turn's, where its `Working for` header
 /// stands. `None` when the last turn closed, or its prompt was evicted.
-pub(crate) fn open_turn(blocks: &[Block]) -> Option<usize> {
+pub(crate) fn open_turn(blocks: &[&Block]) -> Option<usize> {
     let mut open = None;
     for (index, block) in blocks.iter().enumerate() {
         match block.body {
@@ -89,13 +89,13 @@ pub(crate) fn open_turn(blocks: &[Block]) -> Option<usize> {
 /// `liveSubagentCardEntryIds`): a card stays whole until its last agent
 /// settles, so one stopped early does not leave it for its turn's fold.
 fn live_cards(
-    blocks: &[Block],
+    blocks: &[&Block],
     is_agent: impl Fn(&Block) -> bool,
     draws: impl Fn(&Block) -> bool,
 ) -> HashSet<BlockId> {
     let running =
         |block: &&Block| matches!(&block.body, Body::Tool(tool) if tool.state == ToolState::Running);
-    let drawn: Vec<&Block> = blocks.iter().filter(|block| draws(block)).collect();
+    let drawn: Vec<&Block> = blocks.iter().copied().filter(|block| draws(block)).collect();
     drawn
         .chunk_by(|a, b| is_agent(a) && is_agent(b))
         .filter(|run| is_agent(run[0]) && run.iter().any(|block| running(block)))
@@ -109,7 +109,7 @@ fn live_cards(
 /// would hide nothing that draws is no fold. `is_agent`: whether a block is
 /// a call on an agent card.
 pub(crate) fn folds(
-    blocks: &[Block],
+    blocks: &[&Block],
     draws: impl Fn(&Block) -> bool,
     is_agent: impl Fn(&Block) -> bool,
 ) -> Vec<Fold> {
@@ -157,7 +157,7 @@ pub(crate) fn folds(
 /// A settled turn's folds: none when it failed (every step stays in view,
 /// ADR 0007's failures never hidden) or when it hides nothing that draws.
 fn turn_folds(
-    blocks: &[Block],
+    blocks: &[&Block],
     turn: &Turn,
     end: usize,
     live: &HashSet<BlockId>,
@@ -176,40 +176,23 @@ fn turn_folds(
         .find(|at| blocks[*at].markdown.is_some())
         .map(|last| answer_run(blocks, last).start);
     let hides = |at: usize| {
-        let block = &blocks[at];
+        let block = blocks[at];
         match answer_start {
             _ if live.contains(&block.id) => false,
             Some(start) if at >= start => foldable_after_answer(block),
             _ => foldable(block),
         }
     };
-    let segment = |from: usize, to: usize| -> Vec<BlockId> {
-        (from..to)
-            .filter(|at| hides(*at))
-            .map(|at| blocks[at].id)
-            .collect()
-    };
-    let draws_any = |ids: &[BlockId]| {
-        blocks
-            .iter()
-            .any(|block| ids.contains(&block.id) && draws(block))
+    // What it hides, when any of it draws.
+    let segment = |from: usize, to: usize| -> Option<Vec<BlockId>> {
+        let hidden = (from..to).filter(|at| hides(*at));
+        let draws_any = hidden.clone().any(|at| draws(blocks[at]));
+        draws_any.then(|| hidden.map(|at| blocks[at].id).collect())
     };
     // The segments: the turn's first, up to its first steer; then each
     // steer's, the last running through the turn's end.
     let mut bounds = vec![(turn.prompt, turn.prompt + 1)];
     bounds.extend(turn.steers.iter().copied());
-    let segments: Vec<(usize, Vec<BlockId>)> = bounds
-        .iter()
-        .enumerate()
-        .map(|(at, (prompt, from))| {
-            let to = bounds.get(at + 1).map_or(end + 1, |(next, _)| *next);
-            (*prompt, segment(*from, to))
-        })
-        .collect();
-    let all: Vec<BlockId> = segments.iter().flat_map(|(_, ids)| ids.clone()).collect();
-    if !draws_any(&all) {
-        return Vec::new();
-    }
     let sent = |at: usize| blocks[at].sent_at.clone();
     let duration = stamp
         .elapsed_ms
@@ -223,10 +206,11 @@ fn turn_folds(
         (false, None) => "Worked".to_owned(),
     };
     let mut folds = Vec::new();
-    for (at, (prompt, hidden)) in segments.into_iter().enumerate() {
-        if !draws_any(&hidden) {
+    for (at, &(prompt, from)) in bounds.iter().enumerate() {
+        let to = bounds.get(at + 1).map_or(end + 1, |(next, _)| *next);
+        let Some(hidden) = segment(from, to) else {
             continue;
-        }
+        };
         if at == 0 {
             folds.push(Fold {
                 prompt: blocks[prompt].id,
@@ -273,10 +257,10 @@ fn span_ms(from: Option<&str>, to: Option<&str>) -> Option<f64> {
 /// stays in view, as a shut group keeps it). Blocks that draw nothing are
 /// read across. Returns the range's start, `from` the turn's first block after
 /// its prompt.
-pub(crate) fn trailing_work(blocks: &[Block], from: usize, draws: impl Fn(&Block) -> bool) -> usize {
+pub(crate) fn trailing_work(blocks: &[&Block], from: usize, draws: impl Fn(&Block) -> bool) -> usize {
     let mut start = blocks.len();
     for at in (from..blocks.len()).rev() {
-        let block = &blocks[at];
+        let block = blocks[at];
         // An earlier turn's end: its work is not this turn's.
         if matches!(block.body, Body::TurnEnd(_)) {
             break;
