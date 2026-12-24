@@ -61,10 +61,10 @@ and copy use the same normalized logical range. Exact source versions invalidate
 endpoints when their selected fragment changes; updates to other fragments
 preserve selection. This avoids an unbounded second parser cache.
 
-Inline positions identify the original parser run, not its wrapped visual
-fragments. Text and custom file-link cards retain byte offsets into that run;
-fragment-to-source references are weak. Reflow can split the visible text
-differently without changing the logical selection or copied link label.
+Inline positions are bytes of the original parser run, not of its wrapped
+lines. One element draws the whole run, custom file-link cards among its
+letters, so reflow can break the lines differently without changing the
+logical selection or copied link label.
 
 Core Subject eviction releases its retained transcript entity, even when that
 Subject is hidden. Ordinary Subject switches preserve the entity and scroll

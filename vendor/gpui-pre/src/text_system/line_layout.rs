@@ -444,12 +444,7 @@ impl WrappedLineLayout {
                 line_start_ix = line_end_ix;
                 continue;
             } else {
-                // Ferrite's patch: the first line is drawn from its left
-                // edge, not from its first glyph, which a `RunPadding` moves.
-                let line_start_x = match ix {
-                    0 => px(0.),
-                    _ => self.unwrapped_layout.x_for_index(line_start_ix),
-                };
+                let line_start_x = self.unwrapped_layout.x_for_index(line_start_ix);
                 let x = self.unwrapped_layout.x_for_index(index) - line_start_x;
                 return Some(point(x, line_y));
             }

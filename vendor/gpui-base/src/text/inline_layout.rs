@@ -65,17 +65,23 @@ impl InlineText {
             size: Size::default(),
             lines: Vec::new(),
             line_height: self.line_height,
+            ascent: px(0.),
+            descent: px(0.),
         };
         let mut wrapped = false;
         for hard_line in self.hard_lines() {
             let first = layout.lines.len();
             for (range, drawn) in typesetter.lines(hard_line) {
-                let height = drawn.pieces.iter().fold(self.line_height, |height, piece| {
-                    match piece.content {
-                        PieceContent::Text(_) => height,
-                        PieceContent::Atom { height: atom, .. } => height.max(atom),
+                let mut height = self.line_height;
+                for piece in &drawn.pieces {
+                    match &piece.content {
+                        PieceContent::Text(letters) => {
+                            layout.ascent = layout.ascent.max(letters.ascent);
+                            layout.descent = layout.descent.max(letters.descent);
+                        }
+                        PieceContent::Atom { height: atom, .. } => height = height.max(*atom),
                     }
-                });
+                }
                 layout.size.width = layout.size.width.max(drawn.width);
                 layout.lines.push(Line {
                     range,
@@ -437,6 +443,10 @@ pub(super) struct InlineLayout {
     /// Between them, all of the text but its newlines.
     lines: Vec<Line>,
     line_height: Pixels,
+    /// The tallest font's on any line: a line with code on it has the same
+    /// baseline as one without.
+    ascent: Pixels,
+    descent: Pixels,
 }
 
 struct Line {
@@ -527,6 +537,17 @@ impl PlacedText {
         self.layout.line_height
     }
 
+    /// How tall the letters of its tallest font are.
+    pub(super) fn letter_height(&self) -> Pixels {
+        self.layout.ascent + self.layout.descent
+    }
+
+    /// How far below the top of a line's box its letters stand, in a font of
+    /// this `ascent` and `descent`.
+    fn baseline(&self, ascent: Pixels, descent: Pixels) -> Pixels {
+        (self.layout.line_height - ascent - descent) / 2. + ascent
+    }
+
     fn placed(&self, line: &Line) -> Bounds<Pixels> {
         let room = self.bounds.size.width - line.drawn.width;
         let indent = match self.align {
@@ -560,10 +581,13 @@ impl PlacedText {
     /// The letters drawn, a run of them with no atom between at a time, and
     /// where each starts.
     pub(super) fn letters(&self) -> impl Iterator<Item = (Point<Pixels>, &ShapedLine)> + '_ {
+        let baseline = self.baseline(self.layout.ascent, self.layout.descent);
         self.layout.lines.iter().flat_map(move |line| {
             line.drawn.pieces.iter().filter_map(move |piece| match &piece.content {
                 PieceContent::Text(letters) => {
-                    Some((self.piece_box(line, piece, px(0.), piece.width).origin, letters))
+                    let origin = self.piece_box(line, piece, px(0.), piece.width).origin;
+                    let down = baseline - self.baseline(letters.ascent, letters.descent);
+                    Some((origin + point(px(0.), down), letters))
                 }
                 PieceContent::Atom { .. } => None,
             })
@@ -599,17 +623,11 @@ impl PlacedText {
     /// The strokes an underline of `range` is drawn as: where each starts,
     /// and its length.
     pub(super) fn underlines(&self, range: Range<usize>) -> Vec<(Point<Pixels>, Pixels)> {
-        self.pieces(range)
+        let InlineLayout { ascent, descent, .. } = *self.layout;
+        let below = point(px(0.), self.baseline(ascent, descent) + descent * 0.618);
+        self.letter_boxes(range)
             .into_iter()
-            .filter_map(|(drawn, content)| match content {
-                PieceContent::Text(line) => {
-                    let space = self.layout.line_height - line.ascent - line.descent;
-                    let baseline = space / 2. + line.ascent;
-                    let origin = drawn.origin + point(px(0.), baseline + line.descent * 0.618);
-                    Some((origin, drawn.size.width))
-                }
-                PieceContent::Atom { .. } => None,
-            })
+            .map(|drawn| (drawn.origin + below, drawn.size.width))
             .collect()
     }
 

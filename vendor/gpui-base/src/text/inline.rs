@@ -250,9 +250,9 @@ fn selection_for_document_range(
 }
 
 /// Ferrite: the wash under an inline code run, one quad per wrapped line of
-/// it (`lines`, `PlacedText::letter_boxes`). A line's box starts at its first glyph,
-/// `pad` past its left room, and ends past its right room (`RunPadding`), so
-/// the wash covers both rooms evenly, `overhang` past them.
+/// it (`lines`, `PlacedText::letter_boxes`). A line's box starts at its first
+/// glyph, `pad` past its left room, and ends past its right room
+/// (`RunPadding`), so the wash covers both rooms evenly, `overhang` past them.
 fn wash_bounds(lines: &[Bounds<Pixels>], wash: InlineCodeWash) -> Vec<Bounds<Pixels>> {
     lines
         .iter()
@@ -563,11 +563,7 @@ impl Inline {
         if view.find.is_none() {
             return Vec::new();
         }
-        let glyphs = placed
-            .letters()
-            .next()
-            .map_or(placed.line_height(), |(_, line)| line.ascent + line.descent);
-        let inset = ((placed.line_height() - glyphs) / 2.).max(px(0.));
+        let inset = ((placed.line_height() - placed.letter_height()) / 2.).max(px(0.));
         let mask = window.content_mask().bounds;
         self.runs
             .iter()
@@ -928,11 +924,12 @@ fn visible_letters<'a>(
 
 /// Whether a highlight can be shaped as a run after the runs ending at `ix`.
 ///
-/// Shaping panics unless the runs tile the text exactly on char boundaries. Highlights can be computed against a different revision
-/// of the text than the one parsed (a retained view re-parses off the main
-/// thread), so a range that overlaps its predecessor, runs past the end or
-/// splits a character is dropped rather than trusted into a panic.
-pub(super) fn highlight_fits(text: &str, ix: usize, range: &Range<usize>) -> bool {
+/// Shaping panics unless the runs tile the text exactly on char boundaries.
+/// Highlights can be computed against a different revision of the text than
+/// the one parsed (a retained view re-parses off the main thread), so a range
+/// that overlaps its predecessor, runs past the end or splits a character is
+/// dropped rather than trusted into a panic.
+fn highlight_fits(text: &str, ix: usize, range: &Range<usize>) -> bool {
     ix <= range.start
         && range.start < range.end
         && text.is_char_boundary(range.start)
