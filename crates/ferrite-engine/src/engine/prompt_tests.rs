@@ -105,8 +105,7 @@ impl Scene {
         engine.threads.get_mut(&thread).unwrap().writer.write_now().unwrap();
         std::mem::forget(engine);
         let dir = store.dir().to_path_buf();
-        let next = dir.with_file_name("after");
-        let _ = std::fs::remove_dir_all(&next);
+        let next = dir.join("after");
         std::fs::create_dir_all(next.join(thread.to_string())).unwrap();
         let log = |dir: &Path| dir.join(thread.to_string()).join("log.jsonl");
         std::fs::copy(log(&dir), log(&next)).unwrap();
@@ -567,5 +566,47 @@ fn a_delete_during_a_prompts_save_answers_its_sender() {
         },
         "never told",
     );
+    assert_eq!(scene.heard(), Vec::<String>::new());
+}
+
+/// A long Thread from before a prompt was a line in the log opens at its
+/// newest page, its queue moved into its log. What no agent read comes back
+/// once, however often a Ferrite died before a window took it.
+#[test]
+fn prompts_queued_before_an_update_come_back_once_in_a_thread_opened_by_its_newest_page() {
+    let dir = scratch("prompt-schema-20").join("threads");
+    let thread = ThreadId::new(4);
+    let home = dir.join(thread.to_string());
+    std::fs::create_dir_all(&home).unwrap();
+    let header = r#"{"schema":20,"provider":"claude","workspace":null,"session_project_root":null,"model":null,"project_id":null,"title":null,"effort":null}"#;
+    let mut log = format!("{header}\n");
+    for turn in 0..200 {
+        let words = "w".repeat(10_000);
+        log += &format!("{{\"type\":\"prompt\",\"text\":\"turn {turn}\"}}\n{{\"type\":\"text\",\"text\":\"{words}\"}}\n");
+        log += "{\"type\":\"turn_ended\",\"outcome\":\"completed\",\"cost_usd\":null}\n";
+    }
+    std::fs::write(home.join("log.jsonl"), log).unwrap();
+    let queue = format!(
+        r#"{{"pending":{{"{FIRST}":"handed over"}},"after_turn":[{{"id":"{SECOND}","text":"after the turn"}}],"recovered":[["came back",false]]}}"#
+    );
+    std::fs::write(home.join("queue.json"), queue).unwrap();
+    let store = Store::open(&dir).unwrap();
+    let agents = Agents::default();
+    let engine = Engine::try_new(store.clone(), Box::new(agents.clone())).unwrap();
+    let mut scene = Scene { engine, thread, store, agents };
+    scene.reopen();
+    assert!(!home.join("queue.json").exists());
+    assert!(scene.says("turn 199\"") && !scene.says("turn 0\""), "its newest page alone is here");
+
+    let mut scene = scene.dies();
+    scene.reopen();
+    scene.until("what was read is never known", |scene| scene.shown_queued().is_empty());
+    let mut back = scene.given_back();
+    back.sort();
+    assert_eq!(back, ["after the turn", "came back", "handed over"]);
+    scene.pass();
+    let mut scene = scene.dies();
+    scene.reopen();
+    assert_eq!(scene.given_back(), Vec::<String>::new());
     assert_eq!(scene.heard(), Vec::<String>::new());
 }
