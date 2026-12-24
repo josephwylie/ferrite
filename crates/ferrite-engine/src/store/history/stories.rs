@@ -652,3 +652,11 @@ fn a_subagent_that_offers_next_steps_keeps_its_last_words() {
         .then([Step::Open, Step::Connect])
         .lives();
 }
+
+#[test]
+fn a_thread_whose_first_words_are_a_notice_has_a_live_transcript() {
+    Story::new()
+        .then([Step::Open, Step::Hear(Input::Notice("Ferrite says".into()))])
+        .then([Step::Attach(3)])
+        .lives();
+}
