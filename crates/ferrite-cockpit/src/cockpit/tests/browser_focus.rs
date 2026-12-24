@@ -2,7 +2,7 @@
 //! on the page shown, or on the address where none is. It is the operator's
 //! to take out, and nothing pulls it back.
 use super::browser_chrome::{
-    address_text, alert, browser_window, page_shown_at, press_page_menu, tab_count,
+    address_text, alert, answered, browser_window, page_shown_at, press_page_menu, tab_count,
     type_in_composer, START,
 };
 use super::browser_keys::{active, focus_page, go, keys_given, press};
@@ -90,8 +90,10 @@ impl<'a> At<'a> {
             .update(self.cx, |view, cx| view.browser_action(thread, action, cx));
     }
 
-    /// What is typed next goes to the page.
+    /// What is typed next goes to the page, once the Server's answer says
+    /// which page that is: the tabs are drawn a beat before it.
     fn on_the_page(&mut self) {
+        answered(&self.view, self.thread, self.cx);
         let given = keys_given(&self.engine).len();
         self.keys("enter");
         self.keys("x");
