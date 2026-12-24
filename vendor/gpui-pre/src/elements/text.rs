@@ -908,6 +908,20 @@ impl TextLayout {
 
     /// Get the pixel position for the given byte index.
     pub fn position_for_index(&self, index: usize) -> Option<Point<Pixels>> {
+        self.position_in_line(index, WrappedLineLayout::position_for_index)
+    }
+
+    /// Ferrite's patch: where the glyph at the given byte index is drawn
+    /// ([`WrappedLineLayout::glyph_position`]).
+    pub fn glyph_position(&self, index: usize) -> Option<Point<Pixels>> {
+        self.position_in_line(index, WrappedLineLayout::glyph_position)
+    }
+
+    fn position_in_line(
+        &self,
+        index: usize,
+        position: impl Fn(&WrappedLineLayout, usize, Pixels) -> Option<Point<Pixels>>,
+    ) -> Option<Point<Pixels>> {
         let element_state = self.0.borrow();
         let element_state = element_state
             .as_ref()
@@ -930,7 +944,7 @@ impl TextLayout {
                 continue;
             } else {
                 let ix_within_line = index - line_start_ix;
-                return Some(line_origin + line.position_for_index(ix_within_line, line_height)?);
+                return Some(line_origin + position(&line.layout, ix_within_line, line_height)?);
             }
         }
 

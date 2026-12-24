@@ -2648,7 +2648,8 @@ let count = 2;
     }
 
     /// A code chip has its room either side of its letters on every line it
-    /// is on, whatever the width its paragraph wrapped at.
+    /// is on, whatever the width its paragraph wrapped at. A space the code
+    /// broke at is on the chip too.
     #[test]
     fn a_code_chip_has_its_room_on_every_line() {
         let code = 0.6 * 1.5 * theme::T_MD;
@@ -2672,12 +2673,10 @@ let count = 2;
                     }
                     let left = inside.iter().map(|at| at.left()).fold(f32::MAX, f32::min);
                     let right = inside.iter().map(|at| at.right()).fold(0., f32::max);
-                    if !meet(left - chip.left(), theme::S3) {
-                        fail(format!("{} before the letters", left - chip.left()));
-                    }
-                    let after = chip.right() - right;
-                    if !meet(after, theme::S3) && !meet(after, theme::S3 + code) {
-                        fail(format!("{after} after the letters"));
+                    for (side, room) in [("before", left - chip.left()), ("after", chip.right() - right)] {
+                        if !meet(room, theme::S3) && !meet(room, theme::S3 + code) {
+                            fail(format!("{room} {side} the letters"));
+                        }
                     }
                     if chip.left() < -1. || chip.right() > width + 1. {
                         fail(format!("{}..{} drawn", chip.left(), chip.right()));
