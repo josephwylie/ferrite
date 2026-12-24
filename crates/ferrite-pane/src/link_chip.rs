@@ -14,8 +14,8 @@ use gpui::{
 
 use ferrite_ui::{icons, theme};
 
-/// What a chip says: its icon and accent, the name, and a `:line` that never
-/// gives way to an ellipsis.
+/// What a chip says: its icon and accent, the name, and a `:line` that gives
+/// way only once none of the name is left.
 pub(crate) struct Chip<'a> {
     pub icon: &'static str,
     pub ink: u32,
@@ -68,36 +68,38 @@ impl Chip<'_> {
         Metrics::at(size).height
     }
 
-    /// The words in `room`: where they are wider, the name is cut with an
-    /// ellipsis and the location kept whole.
+    /// The words in `room`: where they are wider, the name gives way to the
+    /// location.
     fn words(&self, text_size: Pixels, room: Pixels, window: &Window) -> Words {
         let mut face = window.text_style();
         face.font_family = theme::FONT_CODE.into();
         face.font_weight = theme::W_BODY;
         face.font_style = gpui::FontStyle::Normal;
-        let run = |text: &str, ink: u32| TextRun {
-            color: rgb(ink).into(),
-            ..face.to_run(text.len())
-        };
-        let shape = |text: SharedString, runs: &[TextRun]| {
-            window.text_system().shape_line(text, text_size, runs, None)
-        };
-        let location = if self.location.is_empty() {
-            ShapedLine::default()
-        } else {
-            shape(self.location.to_owned().into(), &[run(self.location, theme::TEXT_2)])
-        };
-        let whole = SharedString::from(self.name.to_owned());
-        let runs = [run(&whole, self.ink)];
-        let mut name = shape(whole.clone(), &runs);
-        let room = room - location.width();
-        if name.width() > room {
-            let (cut, runs) = window
-                .text_system()
+        // `text` whole, or cut to `room` with an ellipsis, or nothing where
+        // not even that fits.
+        let fit = |text: &str, ink: u32, room: Pixels| {
+            if text.is_empty() {
+                return ShapedLine::default();
+            }
+            let system = window.text_system();
+            let shape = |text, runs: &[TextRun]| system.shape_line(text, text_size, runs, None);
+            let whole = SharedString::from(text.to_owned());
+            let runs = [TextRun {
+                color: rgb(ink).into(),
+                ..face.to_run(text.len())
+            }];
+            let line = shape(whole.clone(), &runs);
+            if line.width() <= room {
+                return line;
+            }
+            let (cut, runs) = system
                 .line_wrapper(face.font(), text_size)
-                .truncate_line_end_shaped(whole, &name, room, "…", &runs);
-            name = shape(cut, &runs);
-        }
+                .truncate_line_end_shaped(whole, &line, room, "…", &runs);
+            let line = shape(cut, &runs);
+            if line.width() <= room { line } else { ShapedLine::default() }
+        };
+        let location = fit(self.location, theme::TEXT_2, room);
+        let name = fit(self.name, self.ink, room - location.width());
         Words { name, location }
     }
 

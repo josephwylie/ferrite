@@ -129,6 +129,38 @@ impl ShapedLine {
         )
     }
 
+    /// Ferrite's patch: [`Self::paint`] again with every glyph in `ink` and
+    /// no decorations, for a caller that masks it to part of the line, as a
+    /// find's current match is drawn over its mark.
+    pub fn paint_inked(
+        &self,
+        origin: Point<Pixels>,
+        line_height: Pixels,
+        ink: Hsla,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<()> {
+        let run = DecorationRun {
+            len: self.len() as u32,
+            color: ink,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        paint_line(
+            origin,
+            &self.layout,
+            line_height,
+            TextAlign::Left,
+            None,
+            &[run],
+            &[],
+            None,
+            window,
+            cx,
+        )
+    }
+
     /// Paint the background of the line to the window.
     pub fn paint_background(
         &self,
@@ -337,48 +369,6 @@ impl WrappedLine {
         Ok(())
     }
 
-    /// Ferrite's patch: [`Self::paint`] again with every glyph in `ink` and
-    /// no decorations, for a caller that masks it to part of the line, as a
-    /// find's current match is drawn over its mark.
-    pub fn paint_inked(
-        &self,
-        origin: Point<Pixels>,
-        line_height: Pixels,
-        align: TextAlign,
-        bounds: Option<Bounds<Pixels>>,
-        ink: Hsla,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Result<()> {
-        let align_width = match bounds {
-            Some(bounds) => Some(bounds.size.width),
-            None => self.layout.wrap_width,
-        };
-        let runs: Vec<DecorationRun> = self
-            .decoration_runs
-            .iter()
-            .map(|run| DecorationRun {
-                len: run.len,
-                color: ink,
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            })
-            .collect();
-        paint_line(
-            origin,
-            &self.layout.unwrapped_layout,
-            line_height,
-            align,
-            align_width,
-            &runs,
-            &self.wrap_boundaries,
-            None,
-            window,
-            cx,
-        )
-    }
-
     /// Paint the background of line of text to the window.
     pub fn paint_background(
         &self,
@@ -498,11 +488,8 @@ fn paint_line(
                     first_glyph_x = glyph_origin.x;
                 }
 
-                if let Some(wrap) = wraps.next_if(|wrap| (wrap.run_ix, wrap.glyph_ix) == (run_ix, glyph_ix)) {
-                    // Ferrite's patch: a line starts where the boundary cuts, which
-                    // may be room before its first glyph (`RunPadding`).
-                    let room = glyph.position.x - wrap.x;
-                    glyph_origin.x -= room;
+                if wraps.peek() == Some(&&WrapBoundary { run_ix, glyph_ix }) {
+                    wraps.next();
                     if let Some((underline_origin, underline_style)) = current_underline.as_mut() {
                         if glyph_origin.x == underline_origin.x {
                             underline_origin.x -= max_glyph_size.width.half();
@@ -541,11 +528,11 @@ fn paint_line(
                     glyph_origin.x = aligned_origin_x(
                         origin,
                         align_width.unwrap_or(layout.width),
-                        wrap.x,
+                        glyph.position.x,
                         &align,
                         layout,
                         wraps.peek(),
-                    ) + room;
+                    );
                     glyph_origin.y += line_height;
                     span_start = Some(glyph.position.x);
                 }
@@ -703,7 +690,9 @@ fn paint_line(
 
         let mut last_line_end_x = first_glyph_x + layout.width;
         if let Some(boundary) = wrap_boundaries.last() {
-            last_line_end_x -= boundary.x;
+            let run = &layout.runs[boundary.run_ix];
+            let glyph = &run.glyphs[boundary.glyph_ix];
+            last_line_end_x -= glyph.position.x;
         }
 
         if let Some((mut underline_start, underline_style)) = current_underline.take() {
@@ -743,6 +732,10 @@ fn paint_line_background(
     window: &mut Window,
     cx: &mut App,
 ) -> Result<()> {
+    // Ferrite's patch: most text has no background, and its glyphs are many.
+    if decoration_runs.iter().all(|run| run.background_color.is_none()) {
+        return Ok(());
+    }
     let line_bounds = Bounds::new(
         origin,
         size(
@@ -780,11 +773,8 @@ fn paint_line_background(
             for (glyph_ix, glyph) in run.glyphs.iter().enumerate() {
                 glyph_origin.x += glyph.position.x - prev_glyph_position.x;
 
-                if let Some(wrap) = wraps.next_if(|wrap| (wrap.run_ix, wrap.glyph_ix) == (run_ix, glyph_ix)) {
-                    // Ferrite's patch: a line starts where the boundary cuts, which
-                    // may be room before its first glyph (`RunPadding`).
-                    let room = glyph.position.x - wrap.x;
-                    glyph_origin.x -= room;
+                if wraps.peek() == Some(&&WrapBoundary { run_ix, glyph_ix }) {
+                    wraps.next();
                     if let Some((background_origin, background_color)) = current_background.as_mut()
                     {
                         if glyph_origin.x == background_origin.x {
@@ -808,11 +798,11 @@ fn paint_line_background(
                     glyph_origin.x = aligned_origin_x(
                         origin,
                         align_width.unwrap_or(layout.width),
-                        wrap.x,
+                        glyph.position.x,
                         &align,
                         layout,
                         wraps.peek(),
-                    ) + room;
+                    );
                     glyph_origin.y += line_height;
                     span_start = Some(glyph.position.x);
                 }
@@ -883,7 +873,9 @@ fn paint_line_background(
 
         let mut last_line_end_x = origin.x + layout.width;
         if let Some(boundary) = wrap_boundaries.last() {
-            last_line_end_x -= boundary.x;
+            let run = &layout.runs[boundary.run_ix];
+            let glyph = &run.glyphs[boundary.glyph_ix];
+            last_line_end_x -= glyph.position.x;
         }
 
         if let Some((mut background_origin, background_color)) = current_background.take() {
@@ -906,14 +898,18 @@ fn paint_line_background(
 fn aligned_origin_x(
     origin: Point<Pixels>,
     align_width: Pixels,
-    line_start_x: Pixels,
+    last_glyph_x: Pixels,
     align: &TextAlign,
     layout: &LineLayout,
     wrap_boundary: Option<&&WrapBoundary>,
 ) -> Pixels {
-    let end_of_line = wrap_boundary.map_or(layout.width, |boundary| boundary.x);
+    let end_of_line = if let Some(WrapBoundary { run_ix, glyph_ix }) = wrap_boundary {
+        layout.runs[*run_ix].glyphs[*glyph_ix].position.x
+    } else {
+        layout.width
+    };
 
-    let mut line_width = end_of_line - line_start_x;
+    let mut line_width = end_of_line - last_glyph_x;
     // Ferrite's patch: a wrapped line's trailing space may not fit; it hangs
     // past the end, where it would push the first letter out of the start.
     if wrap_boundary.is_some() {
@@ -939,7 +935,6 @@ mod tests {
         let wrap = WrapBoundary {
             run_ix: 0,
             glyph_ix: 3,
-            x: px(30.),
         };
         let origin = point(px(100.), px(0.));
         for align in [TextAlign::Left, TextAlign::Center, TextAlign::Right] {

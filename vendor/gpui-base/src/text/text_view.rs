@@ -1703,7 +1703,7 @@ mod tests {
                 _cx: &mut Context<Self>,
             ) -> impl IntoElement {
                 let clicks = self.clicks.clone();
-                div().w(px(160.)).child(
+                div().w(px(200.)).child(
                     TextView::new(&self.text_view)
                         .selectable(true)
                         .on_link_click(move |url, event, _, _| {

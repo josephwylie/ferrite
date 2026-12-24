@@ -1,5 +1,5 @@
 use crate::{
-    FontId, GlyphId, Pixels, PlatformTextSystem, Point, SharedString, Size, TextWrap, point, px,
+    FontId, GlyphId, Pixels, PlatformTextSystem, Point, SharedString, Size, point, px,
 };
 use collections::FxHashMap;
 use parking_lot::{Mutex, RwLock, RwLockUpgradableReadGuard};
@@ -14,7 +14,7 @@ use std::{
 use super::LineWrapper;
 
 /// A laid out and styled line of text
-#[derive(Clone, Default, Debug)]
+#[derive(Default, Debug)]
 pub struct LineLayout {
     /// The font size for this line
     pub font_size: Pixels,
@@ -101,11 +101,6 @@ impl LineLayout {
         }
 
         self.len
-    }
-
-    /// The byte index of the glyph a wrapped line starts at.
-    fn index_at(&self, boundary: &WrapBoundary) -> usize {
-        self.runs[boundary.run_ix].glyphs[boundary.glyph_ix].index
     }
 
     /// The x position of the character at the given index
@@ -197,23 +192,18 @@ impl LineLayout {
     fn compute_wrap_boundaries(
         &self,
         text: &str,
-        pads: &[RunPadding],
         wrap_width: Pixels,
-        text_wrap: TextWrap,
         max_lines: Option<usize>,
     ) -> SmallVec<[WrapBoundary; 1]> {
         let mut boundaries = SmallVec::new();
         let mut first_non_whitespace_ix = None;
-        let mut last_candidate = None;
-        // Ferrite's patch (`TextWrap::Pretty`): the line's break candidate
-        // before its last, and the last word of the line before this one.
-        let mut candidate_before_last = None;
-        let mut last_word_of_line_before = None;
+        let mut last_candidate_ix = None;
+        let mut last_candidate_x = px(0.);
         let mut last_boundary = WrapBoundary {
             run_ix: 0,
             glyph_ix: 0,
-            x: px(0.),
         };
+        let mut last_boundary_x = px(0.);
         let mut prev_ch = '\0';
         let mut glyphs = self
             .runs
@@ -222,21 +212,19 @@ impl LineLayout {
             .flat_map(move |(run_ix, run)| {
                 run.glyphs.iter().enumerate().map(move |(glyph_ix, glyph)| {
                     let character = text[glyph.index..].chars().next().unwrap();
-                    (run_ix, glyph_ix, glyph, character)
+                    (
+                        WrapBoundary { run_ix, glyph_ix },
+                        character,
+                        glyph.position.x,
+                    )
                 })
             })
             .peekable();
 
-        while let Some((run_ix, glyph_ix, glyph, ch)) = glyphs.next() {
+        while let Some((boundary, ch, x)) = glyphs.next() {
             if ch == '\n' {
                 continue;
             }
-            let pad = pad_at(pads, glyph.index);
-            let boundary = WrapBoundary {
-                run_ix,
-                glyph_ix,
-                x: glyph.position.x - pad.map_or(px(0.), |pad| pad.pad),
-            };
 
             // Here is very similar to `LineWrapper::wrap_line` to determine text wrapping,
             // but there are some differences, so we have to duplicate the code here.
@@ -246,25 +234,19 @@ impl LineLayout {
                 ch != ' ' && first_non_whitespace_ix.is_some()
             };
             if is_candidate {
-                candidate_before_last = last_candidate.replace(boundary);
+                last_candidate_ix = Some(boundary);
+                last_candidate_x = x;
             }
 
             if ch != ' ' && first_non_whitespace_ix.is_none() {
                 first_non_whitespace_ix = Some(boundary);
             }
 
-            let next = glyphs.peek().map(|(_, _, glyph, _)| glyph);
-            // The room a padded range needs if the line ends inside it. Past
-            // its last glyph the next one stands clear of it already.
-            let room = pad
-                .filter(|pad| next.is_some_and(|next| next.index < pad.range.end))
-                .map_or(px(0.), |pad| pad.pad);
-            let next_x = next.map_or(self.width, |next| next.position.x);
-            let width = next_x + room - last_boundary.x;
+            let next_x = glyphs.peek().map_or(self.width, |(_, _, x)| *x);
+            let width = next_x - last_boundary_x;
             // Ferrite's patch: a space after the line's first word hangs, as
-            // in `LineWrapper::wrap_line`, but not one on a padded range's
-            // ground.
-            let hangs = ch == ' ' && first_non_whitespace_ix.is_some() && pad.is_none();
+            // in `LineWrapper::wrap_line`.
+            let hangs = ch == ' ' && first_non_whitespace_ix.is_some();
 
             if width > wrap_width && boundary > last_boundary && !hangs {
                 // When used line_clamp, we should limit the number of lines.
@@ -274,22 +256,16 @@ impl LineLayout {
                     break;
                 }
 
-                last_word_of_line_before = candidate_before_last.take();
-                last_boundary = last_candidate.take().unwrap_or(boundary);
+                if let Some(last_candidate_ix) = last_candidate_ix.take() {
+                    last_boundary = last_candidate_ix;
+                    last_boundary_x = last_candidate_x;
+                } else {
+                    last_boundary = boundary;
+                    last_boundary_x = x;
+                }
                 boundaries.push(last_boundary);
             }
             prev_ch = ch;
-        }
-
-        // A last line with no break candidate holds one word; it starts on
-        // the line before's last word instead, if the two fit.
-        if text_wrap == TextWrap::Pretty
-            && last_candidate.is_none()
-            && let Some(word) = last_word_of_line_before
-            && self.width - word.x <= wrap_width
-            && let Some(last) = boundaries.last_mut()
-        {
-            *last = word;
         }
 
         boundaries
@@ -316,10 +292,6 @@ pub struct WrapBoundary {
     pub run_ix: usize,
     /// The index of the glyph just before the line was wrapped
     pub glyph_ix: usize,
-    /// Ferrite's patch: where the unwrapped line is cut, the left edge of the
-    /// line that starts here. Its first glyph stands there, or a pad past it
-    /// in a padded range (`RunPadding`).
-    pub x: Pixels,
 }
 
 impl WrappedLineLayout {
@@ -408,8 +380,10 @@ impl WrappedLineLayout {
             let Some(line_start_boundary) = self.wrap_boundaries.get(wrapped_line_ix - 1) else {
                 return Err(0);
             };
-            wrapped_line_start_index = self.unwrapped_layout.index_at(line_start_boundary);
-            wrapped_line_start_x = line_start_boundary.x;
+            let run = &self.unwrapped_layout.runs[line_start_boundary.run_ix];
+            let glyph = &run.glyphs[line_start_boundary.glyph_ix];
+            wrapped_line_start_index = glyph.index;
+            wrapped_line_start_x = glyph.position.x;
         } else {
             wrapped_line_start_index = 0;
             wrapped_line_start_x = Pixels::ZERO;
@@ -418,9 +392,12 @@ impl WrappedLineLayout {
         let wrapped_line_end_index;
         let wrapped_line_end_x;
         if wrapped_line_ix < self.wrap_boundaries.len() {
-            let next_wrap_boundary = &self.wrap_boundaries[wrapped_line_ix];
-            wrapped_line_end_index = self.unwrapped_layout.index_at(next_wrap_boundary);
-            wrapped_line_end_x = next_wrap_boundary.x;
+            let next_wrap_boundary_ix = wrapped_line_ix;
+            let next_wrap_boundary = self.wrap_boundaries[next_wrap_boundary_ix];
+            let run = &self.unwrapped_layout.runs[next_wrap_boundary.run_ix];
+            let glyph = &run.glyphs[next_wrap_boundary.glyph_ix];
+            wrapped_line_end_index = glyph.index;
+            wrapped_line_end_x = glyph.position.x;
         } else {
             wrapped_line_end_index = self.unwrapped_layout.len;
             wrapped_line_end_x = self.unwrapped_layout.width;
@@ -433,55 +410,52 @@ impl WrappedLineLayout {
         } else if position_in_unwrapped_line.x >= wrapped_line_end_x {
             Err(wrapped_line_end_index)
         } else {
-            let index = if closest {
-                self.unwrapped_layout
-                    .closest_index_for_x(position_in_unwrapped_line.x)
+            if closest {
+                Ok(self
+                    .unwrapped_layout
+                    .closest_index_for_x(position_in_unwrapped_line.x))
             } else {
-                self.unwrapped_layout
+                Ok(self
+                    .unwrapped_layout
                     .index_for_x(position_in_unwrapped_line.x)
-                    .unwrap()
-            };
-            // The room before a line's first glyph is that glyph's.
-            Ok(index.max(wrapped_line_start_index))
+                    .unwrap())
+            }
         }
     }
 
-    /// Returns the pixel position for the given byte index: where the text
-    /// before it ends, so at a wrap the end of the earlier line.
+    /// Returns the pixel position for the given byte index.
     pub fn position_for_index(&self, index: usize, line_height: Pixels) -> Option<Point<Pixels>> {
-        if index > self.len() {
-            return None;
-        }
-        let line = self
+        let mut line_start_ix = 0;
+        let mut line_end_indices = self
             .wrap_boundaries
-            .partition_point(|boundary| self.unwrapped_layout.index_at(boundary) < index);
-        let x = match self.wrap_boundaries.get(line) {
-            Some(next) if self.unwrapped_layout.index_at(next) == index => next.x,
-            _ => self.unwrapped_layout.x_for_index(index),
-        };
-        Some(self.position_on_line(line, x, line_height))
-    }
-
-    /// Ferrite's patch: where the glyph at the given byte index is drawn, so
-    /// at a wrap on the later line.
-    pub fn glyph_position(&self, index: usize, line_height: Pixels) -> Option<Point<Pixels>> {
-        if index > self.len() {
-            return None;
+            .iter()
+            .map(|wrap_boundary| {
+                let run = &self.unwrapped_layout.runs[wrap_boundary.run_ix];
+                let glyph = &run.glyphs[wrap_boundary.glyph_ix];
+                glyph.index
+            })
+            .chain([self.len()])
+            .enumerate();
+        for (ix, line_end_ix) in line_end_indices {
+            let line_y = ix as f32 * line_height;
+            if index < line_start_ix {
+                break;
+            } else if index > line_end_ix {
+                line_start_ix = line_end_ix;
+                continue;
+            } else {
+                // Ferrite's patch: the first line is drawn from its left
+                // edge, not from its first glyph, which a `RunPadding` moves.
+                let line_start_x = match ix {
+                    0 => px(0.),
+                    _ => self.unwrapped_layout.x_for_index(line_start_ix),
+                };
+                let x = self.unwrapped_layout.x_for_index(index) - line_start_x;
+                return Some(point(x, line_y));
+            }
         }
-        let line = self
-            .wrap_boundaries
-            .partition_point(|boundary| self.unwrapped_layout.index_at(boundary) <= index);
-        let x = self.unwrapped_layout.x_for_index(index);
-        Some(self.position_on_line(line, x, line_height))
-    }
 
-    /// `x` of the unwrapped line, on the wrapped line `line`.
-    fn position_on_line(&self, line: usize, x: Pixels, line_height: Pixels) -> Point<Pixels> {
-        let start = match line.checked_sub(1) {
-            Some(boundary) => self.wrap_boundaries[boundary].x,
-            None => px(0.),
-        };
-        point(x - start, line as f32 * line_height)
+        None
     }
 }
 
@@ -631,16 +605,13 @@ impl LineLayoutCache {
         curr_frame.used_wrapped_lines_by_hash.clear();
     }
 
-    /// Lay out a line that wraps at `wrap_width`. Ferrite: with room either
-    /// side of some ranges (`RunPadding`), breaking as `text_wrap` says.
+    /// Lay out a line that wraps at `wrap_width`.
     pub fn layout_wrapped_line<Text>(
         &self,
         text: Text,
         font_size: Pixels,
         runs: &[FontRun],
-        pads: &[RunPadding],
         wrap_width: Option<Pixels>,
-        text_wrap: TextWrap,
         max_lines: Option<usize>,
     ) -> Arc<WrappedLineLayout>
     where
@@ -651,9 +622,8 @@ impl LineLayoutCache {
             text: text.as_ref(),
             font_size,
             runs,
-            pads,
+            pads: &[],
             wrap_width,
-            text_wrap,
             force_width: None,
         } as &dyn AsCacheKeyRef;
 
@@ -673,19 +643,17 @@ impl LineLayoutCache {
         } else {
             drop(current_frame);
             let text = SharedString::from(text);
-            let mut unwrapped_layout =
-                self.layout_line_padded::<&SharedString>(&text, font_size, runs, pads, None);
-            let mut wrap_boundaries = SmallVec::new();
-            if let Some(wrap_width) = wrap_width {
-                wrap_boundaries = unwrapped_layout.compute_wrap_boundaries(
+            let unwrapped_layout =
+                self.layout_line::<&SharedString>(&text, font_size, runs, None);
+            let wrap_boundaries = if let Some(wrap_width) = wrap_width {
+                unwrapped_layout.compute_wrap_boundaries(
                     text.as_ref(),
-                    pads,
                     wrap_width,
-                    text_wrap,
                     max_lines,
-                );
-                pad_broken_ranges(&mut unwrapped_layout, pads, &mut wrap_boundaries);
-            }
+                )
+            } else {
+                SmallVec::new()
+            };
             let layout = Arc::new(WrappedLineLayout {
                 unwrapped_layout,
                 wrap_boundaries,
@@ -695,9 +663,8 @@ impl LineLayoutCache {
                 text,
                 font_size,
                 runs: SmallVec::from(runs),
-                pads: pads.iter().cloned().collect(),
+                pads: SmallVec::new(),
                 wrap_width,
-                text_wrap,
                 force_width: None,
             });
 
@@ -725,7 +692,8 @@ impl LineLayoutCache {
         self.layout_line_padded(text, font_size, runs, &[], force_width)
     }
 
-    fn layout_line_padded<Text>(
+    /// [`Self::layout_line`] with room either side of some ranges.
+    pub(crate) fn layout_line_padded<Text>(
         &self,
         text: Text,
         font_size: Pixels,
@@ -743,7 +711,6 @@ impl LineLayoutCache {
             runs,
             pads,
             wrap_width: None,
-            text_wrap: TextWrap::Greedy,
             force_width,
         } as &dyn AsCacheKeyRef;
 
@@ -774,8 +741,7 @@ impl LineLayoutCache {
                 runs: SmallVec::from(runs),
                 pads: pads.iter().cloned().collect(),
                 wrap_width: None,
-                text_wrap: TextWrap::Greedy,
-                force_width,
+                    force_width,
             });
             let layout = Arc::new(layout);
             current_frame.lines.insert(key.clone(), layout.clone());
@@ -969,13 +935,11 @@ fn apply_force_width_to_layout(layout: &mut LineLayout, force_width: Pixels) {
 /// Ferrite: room laid out either side of a byte range of a line, as CSS
 /// inline padding is (an inline-code chip's): the range's glyphs move `pad`
 /// right, everything after it `2 × pad`, and the line grows by `2 × pad`.
-/// Wrapping, hit testing and `x_for_index` all read the moved glyphs; the
-/// text itself is unchanged, so a copy never gains a character. A range a
-/// wrap breaks has the room at both ends of each of its lines.
+/// Hit testing and `x_for_index` read the moved glyphs; the text itself is
+/// unchanged, so a copy never gains a character.
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct RunPadding {
-    /// The padded byte range, in the line's text. A line's ranges are in
-    /// order and apart.
+    /// The padded byte range, in the line's text.
     pub range: Range<usize>,
     /// The room on each side.
     pub pad: Pixels,
@@ -1004,49 +968,12 @@ fn apply_padding_to_layout(layout: &mut LineLayout, pads: &[RunPadding]) {
             })
             .fold(px(0.), |sum, shift| sum + shift)
     };
-    shift_glyphs(layout, shift);
-}
-
-/// Move each glyph right by `shift` of its byte index, and the line's end.
-fn shift_glyphs(layout: &mut LineLayout, shift: impl Fn(usize) -> Pixels) {
     for run in layout.runs.iter_mut() {
         for glyph in run.glyphs.iter_mut() {
             glyph.position.x += shift(glyph.index);
         }
     }
     layout.width += shift(layout.len);
-}
-
-/// The padding whose range holds `index`.
-fn pad_at(pads: &[RunPadding], index: usize) -> Option<&RunPadding> {
-    let pad = pads.get(pads.partition_point(|pad| pad.range.end <= index))?;
-    (pad.range.start <= index).then_some(pad)
-}
-
-/// Lay out the room at the wraps that break a padded range: the range's at
-/// the end of the one line and at the start of the next.
-fn pad_broken_ranges(
-    layout: &mut Arc<LineLayout>,
-    pads: &[RunPadding],
-    boundaries: &mut [WrapBoundary],
-) {
-    let mut added = px(0.);
-    let mut breaks: SmallVec<[(usize, Pixels); 2]> = SmallVec::new();
-    for boundary in boundaries {
-        let index = layout.index_at(boundary);
-        if let Some(pad) = pad_at(pads, index).filter(|pad| pad.range.start < index) {
-            added += pad.pad * 2.;
-            breaks.push((index, added));
-        }
-        boundary.x += added;
-    }
-    if breaks.is_empty() {
-        return;
-    }
-    shift_glyphs(Arc::make_mut(layout), |index| {
-        let passed = breaks.partition_point(|(at, _)| *at <= index);
-        passed.checked_sub(1).map_or(px(0.), |last| breaks[last].1)
-    });
 }
 
 /// A run of text with a single font.
@@ -1068,7 +995,6 @@ struct CacheKey {
     runs: SmallVec<[FontRun; 1]>,
     pads: SmallVec<[RunPadding; 1]>,
     wrap_width: Option<Pixels>,
-    text_wrap: TextWrap,
     force_width: Option<Pixels>,
 }
 
@@ -1079,7 +1005,6 @@ struct CacheKeyRef<'a> {
     runs: &'a [FontRun],
     pads: &'a [RunPadding],
     wrap_width: Option<Pixels>,
-    text_wrap: TextWrap,
     force_width: Option<Pixels>,
 }
 
@@ -1173,7 +1098,6 @@ impl AsCacheKeyRef for CacheKey {
             runs: self.runs.as_slice(),
             pads: self.pads.as_slice(),
             wrap_width: self.wrap_width,
-            text_wrap: self.text_wrap,
             force_width: self.force_width,
         }
     }
@@ -1320,135 +1244,5 @@ mod tests {
 
         let positions = glyph_x_positions(&layout);
         assert_eq!(positions, vec![0.5, 0.5]);
-    }
-
-    /// `text` on one line, set 10px a character.
-    fn set_solid(text: &str) -> LineLayout {
-        LineLayout {
-            width: px(10. * text.chars().count() as f32),
-            runs: vec![ShapedRun {
-                font_id: FontId(0),
-                glyphs: text
-                    .char_indices()
-                    .enumerate()
-                    .map(|(n, (index, _))| glyph_at(10. * n as f32, index))
-                    .collect(),
-            }],
-            len: text.len(),
-            ..LineLayout::default()
-        }
-    }
-
-    /// A press lands on the glyph drawn under it, on every line a padded
-    /// range is broken over, and the room before a line's first glyph is that
-    /// glyph's.
-    #[test]
-    fn a_broken_padded_range_is_pressed_where_it_is_drawn() {
-        let text = "a bc de fg hi j";
-        let pads = [RunPadding {
-            range: 2..13,
-            pad: px(6.),
-        }];
-        let line_height = px(20.);
-        let mut layout = set_solid(text);
-        apply_padding_to_layout(&mut layout, &pads);
-        let mut boundaries =
-            layout.compute_wrap_boundaries(text, &pads, px(62.), TextWrap::Greedy, None);
-        let mut layout = Arc::new(layout);
-        pad_broken_ranges(&mut layout, &pads, &mut boundaries);
-        let line = WrappedLineLayout {
-            unwrapped_layout: layout,
-            wrap_boundaries: boundaries,
-            wrap_width: Some(px(62.)),
-        };
-
-        let drawn = |index| line.glyph_position(index, line_height).unwrap();
-        assert_eq!(drawn(2), point(px(26.), px(0.)), "`bc` after `a `");
-        assert_eq!(drawn(5), point(px(6.), px(20.)), "`de` in its room");
-        assert_eq!(drawn(8), point(px(6.), px(40.)), "`fg` in its room");
-        assert_eq!(drawn(11), point(px(36.), px(40.)), "`hi` on the same line");
-        assert_eq!(drawn(14), point(px(0.), px(60.)), "`j` past the range");
-        assert_eq!(
-            line.position_for_index(5, line_height),
-            Some(point(px(62.), px(0.))),
-            "the first line ends past the range's room"
-        );
-        for index in 0..text.len() {
-            let under = drawn(index) + point(px(1.), px(1.));
-            assert_eq!(line.index_for_position(under, line_height), Ok(index));
-        }
-        let room = point(px(1.), px(21.));
-        assert_eq!(line.index_for_position(room, line_height), Ok(5));
-    }
-
-    /// `text`'s lines, wrapped `width` characters wide.
-    fn wrap(text: &str, width: usize, text_wrap: TextWrap) -> Vec<&str> {
-        let layout = set_solid(text);
-        let mut start = 0;
-        let mut lines: Vec<&str> = layout
-            .compute_wrap_boundaries(text, &[], px(10. * width as f32), text_wrap, None)
-            .iter()
-            .map(|boundary| {
-                let end = layout.runs[boundary.run_ix].glyphs[boundary.glyph_ix].index;
-                let line = text[start..end].trim_end();
-                start = end;
-                line
-            })
-            .collect();
-        lines.push(&text[start..]);
-        lines
-    }
-
-    #[test]
-    fn pretty_wrap_pulls_the_word_before_a_lone_last_word_down() {
-        assert_eq!(
-            wrap(
-                "nine greys became four surfaces and three corners.",
-                23,
-                TextWrap::Pretty
-            ),
-            ["nine greys became four", "surfaces and", "three corners."]
-        );
-    }
-
-    #[test]
-    fn pretty_wrap_leaves_a_last_line_of_two_words() {
-        assert_eq!(
-            wrap("four surfaces and three corners.", 20, TextWrap::Pretty),
-            ["four surfaces and", "three corners."]
-        );
-    }
-
-    #[test]
-    fn pretty_wrap_leaves_a_one_line_paragraph() {
-        assert_eq!(wrap("corners.", 20, TextWrap::Pretty), ["corners."]);
-    }
-
-    #[test]
-    fn pretty_wrap_keeps_a_lone_last_word_after_a_line_of_one_word() {
-        assert_eq!(
-            wrap("surfaces corners.", 10, TextWrap::Pretty),
-            ["surfaces", "corners."]
-        );
-    }
-
-    #[test]
-    fn pretty_wrap_skips_the_pull_when_the_last_line_would_not_fit() {
-        assert_eq!(
-            wrap("to overwhelmingly verbose", 18, TextWrap::Pretty),
-            ["to overwhelmingly", "verbose"]
-        );
-    }
-
-    #[test]
-    fn greedy_wrap_keeps_a_lone_last_word() {
-        assert_eq!(
-            wrap(
-                "nine greys became four surfaces and three corners.",
-                23,
-                TextWrap::Greedy
-            ),
-            ["nine greys became four", "surfaces and three", "corners."]
-        );
     }
 }

@@ -1,62 +1,119 @@
-use gpui::Corners;
 use std::{
+    cell::RefCell,
     collections::HashMap,
     ops::Range,
     rc::Rc,
-    sync::{Arc, Mutex, Weak},
+    sync::{Arc, Mutex},
 };
 
 use gpui::{
     AnyElement, App, AvailableSpace, BorderStyle, Bounds, BoxShadow, ClickEvent, ContentMask,
-    CursorStyle, Edges, Element, ElementId, FocusHandle, Global, GlobalElementId, Half, HighlightStyle, Hitbox,
-    HitboxBehavior, InspectorElementId, InteractiveElement as _, IntoElement, LayoutId,
-    MouseButton, MouseClickEvent, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
-    Role, SharedString, StatefulInteractiveElement as _, StyledText, Styled as _, TextLayout,
-    Window, div, point, px, quad, size,
+    CursorStyle, Edges, Element, ElementId, Entity, FocusHandle, Global, GlobalElementId, HighlightStyle,
+    Hitbox, HitboxBehavior, InspectorElementId, InteractiveElement as _, IntoElement, LayoutId,
+    MouseButton, MouseClickEvent, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement as _, Pixels, Point, Role, SharedString, Size, StatefulInteractiveElement as _,
+    Styled as _, TextStyle, UnderlineStyle, WhiteSpace, Window, div, point, px, quad,
 };
 
 use crate::{
     GlobalState, TextSelection,
     input::Selection,
-    text::TextViewMultiClickKind,
-    text::node::LinkMark,
-    text::selection::word_range_at,
-    text::state::LineSpan,
-    text::style::{INLINE_CODE_MARK, InlineCodeWash},
-    text::text_view::{LinkClickHandlerFn, handle_link_click},
     text_selection::TextSelectionDocumentRange,
 };
 
-/// A inline element used to render a inline text and support selectable.
-///
-/// All text in TextView (including the CodeBlock) used this for text rendering.
+use super::{
+    TextViewMultiClickKind,
+    find::{Mark, marks},
+    fresh::arriving,
+    inline_image::InlineImage,
+    inline_layout::{Atom, InlineLayout, InlineText, PlacedText, Span, char_range},
+    node::LinkMark,
+    selection::word_range_at,
+    state::{LineSpan, TextViewState},
+    style::{INLINE_CODE_MARK, InlineCodeWash},
+    text_view::{LinkClickHandlerFn, LinkRendererFn, handle_link_click},
+};
+
+/// The state of one source run: a paragraph's text up to an image, a table
+/// cell, a code block.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct InlineState {
+    pub(super) text: SharedString,
+    /// The part of `text` the last paint selected, for a copy to read.
+    pub(super) selection: Option<Selection>,
+}
+
+impl InlineState {
+    pub(super) fn selected_range(&self) -> Option<Range<usize>> {
+        self.selection.as_ref().map(|s| s.start..s.end)
+    }
+
+    pub(super) fn clear_selection(&mut self) {
+        self.selection = None;
+    }
+
+    pub(crate) fn set_text(&mut self, text: SharedString) {
+        self.text = text;
+    }
+}
+
+/// A source run and the part of the drawn text it is.
+pub(super) type SourceRun = (Range<usize>, Arc<Mutex<InlineState>>);
+
+/// What an [`Inline`] draws.
+#[derive(Default)]
+pub(super) struct InlineContent {
+    pub(super) text: String,
+    pub(super) links: Vec<(Range<usize>, LinkMark)>,
+    pub(super) highlights: Vec<(Range<usize>, HighlightStyle)>,
+    /// Everything but the images.
+    runs: Vec<SourceRun>,
+    images: Vec<(Range<usize>, InlineImage)>,
+}
+
+impl InlineContent {
+    /// The text since the last image is the source run `state` keeps.
+    pub(super) fn end_run(&mut self, state: &Arc<Mutex<InlineState>>) {
+        let start = self.images.last().map_or(0, |(range, _)| range.end);
+        let run = start..self.text.len();
+        if run.is_empty() {
+            return;
+        }
+        if let Ok(mut state) = state.lock() {
+            state.set_text(self.text[run.clone()].to_string().into());
+        }
+        self.runs.push((run, state.clone()));
+    }
+
+    pub(super) fn push_image(&mut self, image: InlineImage) {
+        let start = self.text.len();
+        self.text.push('\u{fffc}');
+        self.images.push((start..self.text.len(), image));
+    }
+}
+
+/// An element among the letters.
+enum InlineAtom {
+    Image(InlineImage),
+    /// What the application draws a link as.
+    Card(Size<Pixels>, Option<AnyElement>),
+}
+
+/// Text that wraps, is selected, and opens its links: every text of a
+/// `TextView`, its code blocks included.
 pub(super) struct Inline {
     id: ElementId,
     text: SharedString,
     links: Rc<Vec<(Range<usize>, LinkMark)>>,
     highlights: Vec<(Range<usize>, HighlightStyle)>,
-    styled_text: StyledText,
+    runs: Rc<Vec<SourceRun>>,
+    atoms: Vec<(Range<usize>, InlineAtom)>,
     link_click_handler: Option<Arc<LinkClickHandlerFn>>,
-    // Ferrite: inline code's own family and rounded ground (`code_style`).
     code_font: Option<SharedString>,
     code_wash: Option<InlineCodeWash>,
-    // Ferrite: underlines drawn per wrapped line, trimmed of trailing
-    // whitespace, instead of by the shaped runs (`paint_underlines`).
-    underlines: Vec<(Range<usize>, gpui::UnderlineStyle)>,
-
-    state: Arc<Mutex<InlineState>>,
-}
-
-/// The inline text state, used RefCell to keep the selection state.
-#[derive(Debug, Default)]
-pub(crate) struct InlineState {
-    hovered_index: Option<usize>,
-    /// The text that actually rendering, matched with selection.
-    pub(super) text: SharedString,
-    pub(super) selection: Option<Selection>,
-    // Wrapped/custom inline fragments retain offsets into the original run.
-    pub(super) fragments: Vec<(Range<usize>, Arc<Mutex<InlineState>>)>,
-    source: Option<InlineSource>,
+    pretty: bool,
+    /// Drawn per line (`PlacedText::underlines`), not by the shaped runs.
+    underlines: Vec<(Range<usize>, UnderlineStyle)>,
 }
 
 /// Ferrite: how far a press may wander before it is a drag, not a link
@@ -90,156 +147,25 @@ struct PressedLink {
     position: Point<Pixels>,
 }
 
-#[derive(Clone, Debug)]
-struct InlineSource {
-    root: Weak<Mutex<InlineState>>,
-    offset: usize,
-}
-
-impl PartialEq for InlineState {
-    fn eq(&self, other: &Self) -> bool {
-        self.hovered_index == other.hovered_index
-            && self.text == other.text
-            && self.selected_range() == other.selected_range()
-    }
-}
-
-impl InlineState {
-    pub(super) fn source_metadata(state: &Arc<Mutex<Self>>) -> (Weak<Mutex<Self>>, usize) {
-        state
-            .lock()
-            .ok()
-            .and_then(|state| state.source.clone())
-            .map(|source| (source.root, source.offset))
-            .unwrap_or_else(|| (Arc::downgrade(state), 0))
-    }
-
-    pub(super) fn fragment(
-        parent: &Arc<Mutex<Self>>,
-        range: Range<usize>,
-        text: SharedString,
-    ) -> Arc<Mutex<Self>> {
-        let (root, offset) = Self::source_metadata(parent);
-        let child = Arc::new(Mutex::new(Self {
-            text,
-            source: Some(InlineSource {
-                root,
-                offset: offset + range.start,
-            }),
-            ..Default::default()
-        }));
-        if let Ok(mut parent) = parent.lock() {
-            parent.fragments.push((range, child.clone()));
-        }
-        child
-    }
-
-    pub(super) fn selected_range(&self) -> Option<Range<usize>> {
-        if self.fragments.is_empty() {
-            return self.selection.as_ref().map(|s| s.start..s.end);
-        }
-        self.fragments
-            .iter()
-            .filter_map(|(range, state)| {
-                let selected = state.lock().ok()?.selected_range()?;
-                Some((range.start + selected.start)..(range.start + selected.end))
-            })
-            .reduce(|a, b| a.start.min(b.start)..a.end.max(b.end))
-    }
-
-    pub(super) fn clear_selection(&mut self) {
-        self.selection = None;
-        for (_, state) in &self.fragments {
-            if let Ok(mut state) = state.lock() {
-                state.clear_selection();
-            }
-        }
-    }
-
-    /// Save actually rendered text for selected text to use.
-    pub(crate) fn set_text(&mut self, text: SharedString) {
-        self.text = text;
-    }
-}
-
-/// Retains an inline's laid-out glyph geometry for selection updates after the
-/// inline has left the painted viewport.
+/// Retains a source run's place in a layout, for selection updates after it
+/// has left the painted viewport.
 #[derive(Clone)]
 pub(super) struct InlineSelectionProjection {
     state: Arc<Mutex<InlineState>>,
+    /// The run's own text, and the part of `placed` it is.
     text: SharedString,
-    geometry: InlineProjectionGeometry,
-    bounds: Bounds<Pixels>,
-    source_root: usize,
-    source_offset: usize,
+    range: Range<usize>,
+    placed: PlacedText,
     document_ordinal: usize,
 }
 
-#[derive(Clone)]
-enum InlineProjectionGeometry {
-    Text {
-        text_layout: TextLayout,
-        line_height: Pixels,
-    },
-    Atomic,
-}
-
 impl InlineSelectionProjection {
-    pub(super) fn new(
-        state: Arc<Mutex<InlineState>>,
-        text: SharedString,
-        text_layout: TextLayout,
-        line_height: Pixels,
-        bounds: Bounds<Pixels>,
-    ) -> Self {
-        let (root, source_offset) = InlineState::source_metadata(&state);
-        Self {
-            state,
-            text,
-            geometry: InlineProjectionGeometry::Text {
-                text_layout,
-                line_height,
-            },
-            bounds,
-            source_root: root.as_ptr() as usize,
-            source_offset,
-            document_ordinal: 0,
-        }
-    }
-
-    pub(super) fn atomic(state: Arc<Mutex<InlineState>>, bounds: Bounds<Pixels>) -> Self {
-        let (root, source_offset) = InlineState::source_metadata(&state);
-        let text = state
-            .lock()
-            .map(|state| state.text.clone())
-            .unwrap_or_default();
-        Self {
-            state,
-            text,
-            geometry: InlineProjectionGeometry::Atomic,
-            bounds,
-            source_root: root.as_ptr() as usize,
-            source_offset,
-            document_ordinal: 0,
-        }
-    }
-
-    /// Ferrite: where each retained range (a cited passage) lies in this
-    /// atomic projection, recorded unpainted: a cited passage is not marked.
-    pub(super) fn record_retained_atomic(&self, handle: &crate::TextSelectionHandle, ordinal: usize, cx: &App) {
-        for retained in handle.retained_ranges(cx) {
-            let selected = selection_for_document_range(&self.text, ordinal, self.source_offset, retained.range.get()).is_some();
-            retained.record(ordinal, self.source_offset, self.source_text(), selected.then_some(self.bounds));
-        }
-    }
-
     pub(super) fn source_text(&self) -> SharedString {
-        let (root, _) = InlineState::source_metadata(&self.state);
-        root.upgrade().and_then(|root| root.lock().ok().map(|state| state.text.clone())).unwrap_or_else(|| self.text.clone())
+        self.text.clone()
     }
 
     pub(super) fn source_root(&self) -> usize {
-        self.source_root
+        source_root(&self.state)
     }
 
     pub(super) fn set_document_ordinal(&mut self, ordinal: usize) {
@@ -251,58 +177,50 @@ impl InlineSelectionProjection {
     }
 
     pub(super) fn project(&self, anchor: Point<Pixels>, cursor: Point<Pixels>) {
-        let selection = match &self.geometry {
-            InlineProjectionGeometry::Text {
-                text_layout,
-                line_height,
-            } => selection_for_points(&self.text, text_layout, anchor, cursor, *line_height),
-            InlineProjectionGeometry::Atomic => {
-                let center = self.bounds.center();
-                let after = |point: Point<Pixels>| {
-                    self.bounds.top() > point.y
-                        || (self.bounds.bottom() > point.y && center.x >= point.x)
-                };
-                (after(anchor) != after(cursor)).then(|| (0..self.text.len()).into())
-            }
-        };
-        if let Ok(mut state) = self.state.lock() {
-            state.selection = selection;
-        }
+        self.select(
+            self.placed
+                .selection_between(anchor, cursor)
+                .and_then(|selected| part_of(&selected, &self.range)),
+        );
     }
 
-    /// Returns this inline's UTF-8 position for a window point.
+    /// Returns this run's UTF-8 position for a window point.
     pub(super) fn document_position_at(&self, point: Point<Pixels>) -> Option<usize> {
-        self.bounds.contains(&point).then_some(())?;
-        let offset = match &self.geometry {
-            InlineProjectionGeometry::Text { text_layout, .. } => text_layout
-                .index_for_position(point)
-                .unwrap_or_else(|offset| offset),
-            InlineProjectionGeometry::Atomic => {
-                if point.x < self.bounds.center().x {
-                    0
-                } else {
-                    self.text.len()
-                }
-            }
-        };
-        Some(self.source_offset + offset.min(self.text.len()))
+        self.placed.bounds.contains(&point).then_some(())?;
+        let index = self.placed.index_at(point).unwrap_or_else(|index| index);
+        (self.range.start..=self.range.end)
+            .contains(&index)
+            .then(|| index - self.range.start)
     }
 
     /// Applies a logical inline/byte range without depending on the layout
     /// that existed when the endpoints were first hit.
     pub(super) fn project_document_range(&self, ordinal: usize, range: TextSelectionDocumentRange) {
-        let selection =
-            selection_for_document_range(&self.text, ordinal, self.source_offset, range);
+        self.select(selection_for_document_range(&self.text, ordinal, range));
+    }
+
+    fn select(&self, selection: Option<Selection>) {
         if let Ok(mut state) = self.state.lock() {
             state.selection = selection;
         }
     }
 }
 
-pub(super) fn selection_for_document_range(
+/// What names a source run in a view's tallies.
+pub(super) fn source_root(state: &Arc<Mutex<InlineState>>) -> usize {
+    Arc::as_ptr(state) as usize
+}
+
+/// The part of `selected` in `run`, in the run's own offsets.
+fn part_of(selected: &Range<usize>, run: &Range<usize>) -> Option<Selection> {
+    let start = selected.start.max(run.start);
+    let end = selected.end.min(run.end);
+    (start < end).then(|| (start - run.start..end - run.start).into())
+}
+
+fn selection_for_document_range(
     text: &str,
     ordinal: usize,
-    source_offset: usize,
     range: TextSelectionDocumentRange,
 ) -> Option<Selection> {
     const OFFSET_MASK: u64 = u32::MAX as u64;
@@ -321,19 +239,18 @@ pub(super) fn selection_for_document_range(
     }
     let start = start
         .filter(|(position_ordinal, _)| *position_ordinal == ordinal)
-        .map(|(_, offset)| offset.saturating_sub(source_offset))
+        .map(|(_, offset)| offset)
         .unwrap_or(0);
     let end = end
         .filter(|(position_ordinal, _)| *position_ordinal == ordinal)
-        .map(|(_, offset)| offset.saturating_sub(source_offset))
+        .map(|(_, offset)| offset)
         .unwrap_or(text.len());
-    let start = utf8_boundary_before(text, start.min(text.len()));
-    let end = utf8_boundary_before(text, end.min(text.len()));
-    (start < end).then(|| (start..end).into())
+    let range = char_range(text, start..end);
+    (!range.is_empty()).then(|| range.into())
 }
 
 /// Ferrite: the wash under an inline code run, one quad per wrapped line of
-/// it (`lines`, `code_line_bounds`). A line's box starts at its first glyph,
+/// it (`lines`, `PlacedText::letter_boxes`). A line's box starts at its first glyph,
 /// `pad` past its left room, and ends past its right room (`RunPadding`), so
 /// the wash covers both rooms evenly, `overhang` past them.
 fn wash_bounds(lines: &[Bounds<Pixels>], wash: InlineCodeWash) -> Vec<Bounds<Pixels>> {
@@ -351,138 +268,62 @@ fn wash_bounds(lines: &[Bounds<Pixels>], wash: InlineCodeWash) -> Vec<Bounds<Pix
         .collect()
 }
 
-/// The per-line boxes a byte range occupies in a wrapped layout.
-fn code_line_bounds(
-    text: &str,
-    text_layout: &TextLayout,
-    range: Range<usize>,
-    line_height: Pixels,
-) -> Vec<Bounds<Pixels>> {
-    line_bounds(
-        text,
-        range,
-        line_height,
-        |index| text_layout.glyph_position(index),
-        |index| text_layout.position_for_index(index),
-    )
-}
-
-/// `code_line_bounds` over a layout given as where the glyph at an index
-/// starts and where the text before an index ends. At a soft wrap the two
-/// are on different lines.
-fn line_bounds(
-    text: &str,
-    range: Range<usize>,
-    line_height: Pixels,
-    glyph: impl Fn(usize) -> Option<Point<Pixels>>,
-    end: impl Fn(usize) -> Option<Point<Pixels>>,
-) -> Vec<Bounds<Pixels>> {
-    let mut lines: Vec<Bounds<Pixels>> = Vec::new();
-    let range = char_range(text, range);
-    let mut offset = range.start;
-    for c in text[range].chars() {
-        let next = offset + c.len_utf8();
-        // A line break is drawn on neither line.
-        if c != '\n'
-            && let Some(pos) = glyph(offset)
-        {
-            let right = end(next)
-                .filter(|end| end.y == pos.y)
-                .map(|end| end.x)
-                .unwrap_or(pos.x + line_height.half());
-            let glyph = Bounds::from_corners(pos, point(right, pos.y + line_height));
-            match lines.last_mut() {
-                Some(line) if line.top() == pos.y => *line = line.union(&glyph),
-                _ => lines.push(glyph),
+/// Ferrite: `links` with the neighbours that are one link, split by their
+/// other marks, joined.
+pub(super) fn linked_runs(links: &[(Range<usize>, LinkMark)]) -> Vec<(Range<usize>, LinkMark)> {
+    let mut runs: Vec<(Range<usize>, LinkMark)> = Vec::new();
+    for (range, link) in links {
+        if let Some((prior, mark)) = runs.last_mut() {
+            if prior.end == range.start && mark == link {
+                prior.end = range.end;
+                continue;
             }
         }
-        offset = next;
+        runs.push((range.clone(), link.clone()));
     }
-    lines
-}
-
-/// Ferrite: the per-line spans an underline over `range` draws, as `(line
-/// top, left, right)`, each ending at the right edge of its line's last
-/// non-whitespace glyph — a wrapped link's underline never runs on under
-/// the space it wrapped at. `glyph` and `end` are the layout's, as in
-/// `line_bounds`.
-fn underline_spans(
-    text: &str,
-    range: Range<usize>,
-    glyph: impl Fn(usize) -> Option<Point<Pixels>>,
-    end: impl Fn(usize) -> Option<Point<Pixels>>,
-) -> Vec<(Pixels, Pixels, Pixels)> {
-    let mut spans: Vec<(Pixels, Pixels, Pixels)> = Vec::new();
-    // The line being walked: its top, its first glyph's left, and the right
-    // edge of its last non-whitespace glyph so far.
-    let mut line: Option<(Pixels, Pixels, Option<Pixels>)> = None;
-    let range = char_range(text, range);
-    let mut offset = range.start;
-    for c in text[range].chars() {
-        let next = offset + c.len_utf8();
-        if let Some(pos) = glyph(offset) {
-            let right = end(next).filter(|end| end.y == pos.y).map(|end| end.x);
-            if line.is_some_and(|(top, _, _)| top != pos.y) {
-                if let Some((top, start, Some(stop))) = line.take() {
-                    spans.push((top, start, stop));
-                }
-            }
-            let current = line.get_or_insert((pos.y, pos.x, None));
-            if !c.is_whitespace() {
-                if let Some(right) = right {
-                    current.2 = Some(right);
-                }
-            }
-        }
-        offset = next;
-    }
-    if let Some((top, start, Some(stop))) = line {
-        spans.push((top, start, stop));
-    }
-    spans
-}
-
-/// `range` clipped to `text` and moved back onto character boundaries. A
-/// range counted against another frame's text (`FreshTally`'s runs are) can
-/// start or end inside a character of this one's.
-fn char_range(text: &str, range: Range<usize>) -> Range<usize> {
-    let end = utf8_boundary_before(text, range.end.min(text.len()));
-    let start = utf8_boundary_before(text, range.start.min(end));
-    start..end
-}
-
-fn utf8_boundary_before(text: &str, mut offset: usize) -> usize {
-    while offset > 0 && !text.is_char_boundary(offset) {
-        offset -= 1;
-    }
-    offset
+    runs
 }
 
 impl Inline {
     pub(super) fn new(
         id: impl Into<ElementId>,
-        state: Arc<Mutex<InlineState>>,
-        links: Vec<(Range<usize>, LinkMark)>,
-        highlights: Vec<(Range<usize>, HighlightStyle)>,
+        content: InlineContent,
         link_click_handler: Option<Arc<LinkClickHandlerFn>>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            text: content.text.into(),
+            links: Rc::new(content.links),
+            highlights: content.highlights,
+            runs: Rc::new(content.runs),
+            atoms: content
+                .images
+                .into_iter()
+                .map(|(range, image)| (range, InlineAtom::Image(image)))
+                .collect(),
+            link_click_handler,
+            code_font: None,
+            code_wash: None,
+            pretty: false,
+            underlines: Vec::new(),
+        }
+    }
+
+    /// The text of one source run.
+    pub(super) fn run(
+        id: impl Into<ElementId>,
+        state: Arc<Mutex<InlineState>>,
+        highlights: Vec<(Range<usize>, HighlightStyle)>,
     ) -> Self {
         let text = state
             .lock()
             .map(|state| state.text.clone())
             .unwrap_or_default();
-
-        Self {
-            id: id.into(),
-            links: Rc::new(links),
-            highlights,
-            text: text.clone(),
-            styled_text: StyledText::new(text),
-            link_click_handler,
-            code_font: None,
-            code_wash: None,
-            underlines: Vec::new(),
-            state,
-        }
+        let mut inline = Self::new(id, InlineContent::default(), None);
+        inline.runs = Rc::new(vec![(0..text.len(), state)]);
+        inline.text = text;
+        inline.highlights = highlights;
+        inline
     }
 
     /// Ferrite: shapes inline code runs (marked by [`INLINE_CODE_MARK`]) in
@@ -497,26 +338,111 @@ impl Inline {
         self
     }
 
+    /// Ferrite: see `InlineText::pretty`.
+    pub(super) fn pretty(mut self, pretty: bool) -> Self {
+        self.pretty = pretty;
+        self
+    }
+
+    /// Draw the links `renderer` has an element for as that element.
+    pub(super) fn with_cards(
+        mut self,
+        renderer: Option<&Arc<LinkRendererFn>>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self {
+        let Some(renderer) = renderer else {
+            return self;
+        };
+        let mut cards: Vec<Range<usize>> = Vec::new();
+        for (range, link) in linked_runs(&self.links) {
+            if cards.last().is_some_and(|prior| prior.end > range.start) {
+                continue;
+            }
+            let label = self.text[range.clone()].to_owned().into();
+            if let Some((size, element)) = renderer(&link.url, &label, window, cx) {
+                let card = InlineAtom::Card(size, Some(element));
+                self.atoms.push((range.clone(), card));
+                cards.push(range);
+            }
+        }
+        if cards.is_empty() {
+            return self;
+        }
+        self.atoms.sort_by_key(|(range, _)| range.start);
+        let on_card = |range: &Range<usize>| {
+            let card = cards.partition_point(|card| card.end <= range.start);
+            cards.get(card).is_some_and(|card| card.start < range.end)
+        };
+        self.highlights.retain(|(range, _)| !on_card(range));
+        self.links = Rc::new(
+            self.links
+                .iter()
+                .filter(|(range, _)| !on_card(range))
+                .cloned()
+                .collect(),
+        );
+        self
+    }
+
+    /// `text` cut into what each part is shaped as: inline code in its own
+    /// font, underlines kept apart.
+    fn spans(&self, text_style: &TextStyle) -> (Vec<Span>, Vec<(Range<usize>, UnderlineStyle)>) {
+        let mut spans = Vec::new();
+        let mut underlines = Vec::new();
+        let plain = |range: Range<usize>| Span {
+            run: text_style.to_run(range.len()),
+            range,
+            code: false,
+        };
+        let mut end = 0;
+        for (range, highlight) in &self.highlights {
+            if !highlight_fits(&self.text, end, range) {
+                continue;
+            }
+            if end < range.start {
+                spans.push(plain(end..range.start));
+            }
+            end = range.end;
+            let mut run = text_style.clone().highlight(*highlight).to_run(range.len());
+            let code = highlight.fade_out == INLINE_CODE_MARK;
+            if let Some(family) = self.code_font.as_ref().filter(|_| code) {
+                run.font.family = family.clone();
+            }
+            if let Some(underline) = run.underline.take() {
+                underlines.push((
+                    range.clone(),
+                    UnderlineStyle {
+                        color: Some(underline.color.unwrap_or(run.color)),
+                        ..underline
+                    },
+                ));
+            }
+            spans.push(Span {
+                range: range.clone(),
+                run,
+                code,
+            });
+        }
+        if end < self.text.len() {
+            spans.push(plain(end..self.text.len()));
+        }
+        (spans, underlines)
+    }
+
     /// Ferrite: each link is a tab stop. A transparent, focusable element
     /// sits over the link's first line; Tab lands on it, its ring says so,
     /// and ⏎ or space clicks it through the link handler. The pointer keeps
     /// its own press path (`paint`), and a press never focuses the stop.
+    /// Each comes with where its link starts.
     fn link_stops(
         &self,
         id: Option<&GlobalElementId>,
-        bounds: Bounds<Pixels>,
+        placed: &PlacedText,
         window: &mut Window,
         cx: &mut App,
-    ) -> Vec<AnyElement> {
-        let mut runs: Vec<(Range<usize>, &LinkMark)> = Vec::new();
-        for (range, link) in self.links.iter() {
-            match runs.last_mut() {
-                Some((prior, mark)) if prior.end == range.start && *mark == link => {
-                    prior.end = range.end
-                }
-                _ => runs.push((range.clone(), link)),
-            }
-        }
+    ) -> Vec<(usize, Bounds<Pixels>, AnyElement)> {
+        let runs = linked_runs(&self.links);
         let Some(id) = id.filter(|_| !runs.is_empty()) else {
             return Vec::new();
         };
@@ -555,23 +481,20 @@ impl Inline {
                 style.link_focus().unwrap_or(style.link())
             })
             .unwrap_or_else(|| crate::Theme::global(cx).tokens.colors.primary);
-        let text_layout = self.styled_text.layout();
-        let line_height = text_layout.line_height();
         let mut stops = Vec::new();
         for (ix, ((range, link), handle)) in runs.iter().zip(handles).enumerate() {
-            let Some((top, start, stop)) = underline_spans(
-                &self.text,
-                range.clone(),
-                |at| text_layout.glyph_position(at),
-                |at| text_layout.position_for_index(at),
-            )
-            .into_iter()
-            .next() else {
+            let label = self.text[range.clone()].trim_end();
+            let inked = range.start..range.start + label.len();
+            let Some(first_line) = placed.letter_boxes(inked).into_iter().next() else {
                 continue;
             };
+            let bounds = Bounds::from_corners(
+                point(first_line.left() - px(2.), first_line.top()),
+                point(first_line.right() + px(2.), first_line.bottom()),
+            );
             let handler = self.link_click_handler.clone();
             let url = link.url.clone();
-            let mut stop = div()
+            let stop = div()
                 .id(("link-stop", ix))
                 .track_focus(&handle)
                 .key_context("LinkStop")
@@ -588,197 +511,34 @@ impl Inline {
                     }])
                 })
                 .rounded(px(3.))
-                .w(stop - start + px(4.))
-                .h(line_height)
+                .w(bounds.size.width)
+                .h(bounds.size.height)
                 .on_click(move |event, window, cx| {
                     if event.is_keyboard() {
                         handle_link_click(&handler, url.clone(), event.clone(), window, cx);
                     }
                 })
                 .into_any_element();
-            stop.prepaint_as_root(
-                point(start - px(2.), top),
-                size(AvailableSpace::MinContent, AvailableSpace::MinContent),
-                window,
-                cx,
-            );
-            stops.push(stop);
+            stops.push((range.start, bounds, stop));
         }
         stops
     }
 
-    /// Get link at given mouse position.
-    fn link_for_position(
-        layout: &TextLayout,
-        links: &Vec<(Range<usize>, LinkMark)>,
-        position: Point<Pixels>,
-    ) -> Option<LinkMark> {
-        let offset = layout.index_for_position(position).ok()?;
-        for (range, link) in links.iter() {
-            if range.contains(&offset) {
-                return Some(link.clone());
-            }
-        }
-
-        None
-    }
-
-    /// Paint selected bounds for debug.
-    #[allow(unused)]
-    fn paint_selected_bounds(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
-        window.paint_quad(gpui::PaintQuad {
-            bounds,
-            background: gpui::hsla(0.58, 0.85, 0.62, 0.01).into(),
-            corner_radii: Corners::default(),
-            border_color: gpui::transparent_black(),
-            border_style: BorderStyle::default(),
-            border_widths: gpui::Edges::all(px(0.)),
-        });
-    }
-
-    fn layout_selections(
-        &self,
-        text_layout: &TextLayout,
-        bounds: &Bounds<Pixels>,
-        document_range: Option<TextSelectionDocumentRange>,
-        ordinal: usize,
-        source_offset: usize,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> (bool, bool, Option<Selection>) {
-        let Some(text_view_state) = GlobalState::global(cx).text_view_state() else {
-            return (false, false, None);
-        };
-
-        let text_view_state = text_view_state.read(cx);
-        let is_selectable = text_view_state.is_selectable();
-        if !is_selectable {
-            return (false, false, None);
-        }
-
-        if text_view_state.is_all_selected() {
-            return (is_selectable, true, Some((0..self.text.len()).into()));
-        }
-
-        if let Some(selection) = text_view_state.multi_click_selection() {
-            return (
-                is_selectable,
-                true,
-                selection_for_multi_click(
-                    &self.text,
-                    text_layout,
-                    *bounds,
-                    selection.pos,
-                    selection.kind,
-                )
-                .map(Selection::from),
-            );
-        }
-
-        if let Some(document_range) = document_range {
-            return (
-                is_selectable,
-                true,
-                selection_for_document_range(&self.text, ordinal, source_offset, document_range),
-            );
-        }
-
-        let Some((selection_start, selection_end)) = text_view_state.selection_points(cx) else {
-            return (is_selectable, false, None);
-        };
-        let line_height = window.line_height();
-
-        (
-            true,
-            true,
-            selection_for_points(
-                &self.text,
-                text_layout,
-                selection_start,
-                selection_end,
-                line_height,
-            ),
-        )
-    }
-
-    fn text_line_bounds(
-        &self,
-        text_layout: &TextLayout,
-        line_height: Pixels,
-        mask_bounds: Bounds<Pixels>,
-    ) -> Vec<Bounds<Pixels>> {
-        // Ferrite: only visible text can start a selection. Avoid walking every
-        // glyph in clipped paragraphs; selection/copy still use layout_selections.
-        let visible = text_layout.bounds().intersect(&mask_bounds);
-        if visible.size.width <= px(0.) || visible.size.height <= px(0.) {
-            return Vec::new();
-        }
-
-        let mut line_bounds = Vec::new();
-        let mut current_line_y = None;
-        let mut current_bounds: Option<Bounds<Pixels>> = None;
-        let mut offset = 0;
-
-        for c in self.text.chars() {
-            let next_offset = offset + c.len_utf8();
-            let Some(pos) = text_layout.position_for_index(offset) else {
-                offset = next_offset;
-                continue;
-            };
-
-            let mut char_width = line_height.half();
-            if let Some(next_pos) = text_layout.position_for_index(next_offset) {
-                if next_pos.y == pos.y {
-                    char_width = next_pos.x - pos.x;
-                }
-            }
-
-            let bounds = Bounds::from_corners(pos, point(pos.x + char_width, pos.y + line_height))
-                .intersect(&mask_bounds);
-            if bounds.size.width > px(0.) && bounds.size.height > px(0.) {
-                if current_line_y == Some(pos.y) {
-                    if let Some(current) = current_bounds.as_mut() {
-                        *current = current.union(&bounds);
-                    }
-                } else {
-                    if let Some(current) = current_bounds.take() {
-                        line_bounds.push(current);
-                    }
-                    current_line_y = Some(pos.y);
-                    current_bounds = Some(bounds);
-                }
-            }
-
-            offset = next_offset;
-        }
-
-        if let Some(current) = current_bounds {
-            line_bounds.push(current);
-        }
-
-        line_bounds
-    }
-
     /// Paints `wash` under every inline code run (the highlights carrying
     /// [`INLINE_CODE_MARK`]), one rounded quad per wrapped line of the run.
-    /// Skipped when the paragraph lies wholly outside the content mask.
-    fn paint_code_wash(&self, text_layout: &TextLayout, wash: InlineCodeWash, window: &mut Window) {
-        let mask = window.content_mask().bounds;
-        let visible = text_layout.bounds().intersect(&mask);
-        if visible.size.width <= px(0.) || visible.size.height <= px(0.) {
+    fn paint_code_wash(&self, placed: &PlacedText, window: &mut Window) {
+        let Some(wash) = self.code_wash else {
             return;
-        }
-        let line_height = text_layout.line_height();
+        };
+        let (edges, ring) = match wash.ring {
+            Some(ring) => (Edges::all(px(1.)), ring),
+            None => (Edges::default(), gpui::transparent_black()),
+        };
         for (range, highlight) in &self.highlights {
             if highlight.fade_out != INLINE_CODE_MARK {
                 continue;
             }
-            let lines = code_line_bounds(&self.text, text_layout, range.clone(), line_height);
-            let (edges, ring) = match wash.ring {
-                Some(ring) => (Edges::all(px(1.)), ring),
-                None => (Edges::default(), gpui::transparent_black()),
-            };
-            for bounds in wash_bounds(&lines, wash) {
+            for bounds in wash_bounds(&placed.letter_boxes(range.clone()), wash) {
                 window.paint_quad(quad(
                     bounds,
                     wash.radius,
@@ -791,89 +551,60 @@ impl Inline {
         }
     }
 
-    /// Ferrite: a wash under each occurrence of the enclosing view's find
-    /// needle (`TextFind`), one quad per wrapped line as tall as the glyphs,
-    /// over this inline's slice of its source run (`root`), `offset` into
-    /// the run. Returns the active occurrence's marks.
-    fn paint_find(
+    /// Ferrite: where the enclosing view's find (`TextFind`) marks this text:
+    /// as tall as the glyphs, or the whole of a card.
+    fn find_marks(
         &self,
-        text_layout: &TextLayout,
-        root: &Weak<Mutex<InlineState>>,
-        offset: usize,
-        window: &mut Window,
-        cx: &App,
-    ) -> Vec<Bounds<Pixels>> {
-        let Some(view) = GlobalState::global(cx).text_view_state() else {
-            return Vec::new();
-        };
-        let view = view.read(cx);
+        placed: &PlacedText,
+        cards: &[Bounds<Pixels>],
+        view: &TextViewState,
+        window: &Window,
+    ) -> Vec<Mark> {
         if view.find.is_none() {
             return Vec::new();
         }
-        let source = if std::ptr::eq(root.as_ptr(), Arc::as_ptr(&self.state)) {
-            self.text.clone()
-        } else {
-            let Some(text) = root
-                .upgrade()
-                .and_then(|root| root.try_lock().ok().map(|root| root.text.clone()))
-            else {
-                return Vec::new();
-            };
-            text
-        };
-        let line_height = text_layout.line_height();
-        let glyphs = text_layout
-            .line_layouts()
-            .first()
-            .map_or(line_height, |line| line.unwrapped_layout.ascent + line.unwrapped_layout.descent);
-        let inset = ((line_height - glyphs) / 2.).max(px(0.));
-        super::find::paint_marks(
-            view,
-            root.as_ptr() as usize,
-            &source,
-            offset..offset + self.text.len(),
-            text_layout.bounds(),
-            |range| {
-                code_line_bounds(&self.text, text_layout, range, line_height)
-                    .into_iter()
-                    .map(|line| {
-                        Bounds::from_corners(
-                            point(line.left(), line.top() + inset),
-                            point(line.right(), line.bottom() - inset),
-                        )
-                    })
-                    .collect()
-            },
-            window,
-        )
+        let glyphs = placed
+            .letters()
+            .next()
+            .map_or(placed.line_height(), |(_, line)| line.ascent + line.descent);
+        let inset = ((placed.line_height() - glyphs) / 2.).max(px(0.));
+        let mask = window.content_mask().bounds;
+        self.runs
+            .iter()
+            .flat_map(|(run, state)| {
+                marks(
+                    view,
+                    source_root(state),
+                    &self.text[run.clone()],
+                    placed.bounds,
+                    mask,
+                    |range| {
+                        placed
+                            .boxes(run.start + range.start..run.start + range.end)
+                            .into_iter()
+                            .map(|drawn| {
+                                if cards.contains(&drawn) {
+                                    return drawn;
+                                }
+                                Bounds::from_corners(
+                                    point(drawn.left(), drawn.top() + inset),
+                                    point(drawn.right(), drawn.bottom() - inset),
+                                )
+                            })
+                            .collect()
+                    },
+                )
+            })
+            .collect()
     }
 
-    /// Ferrite: the lines of this inline's slice of its source run (`root`,
-    /// `offset` into it) still arriving (`TextFresh`).
-    fn arriving(
-        &self,
-        text_layout: &TextLayout,
-        root: &Weak<Mutex<InlineState>>,
-        offset: usize,
-        cx: &App,
-    ) -> Option<super::fresh::Arriving> {
-        let view = GlobalState::global(cx).text_view_state()?.read(cx);
-        view.fresh.as_ref()?;
-        let root_len = if std::ptr::eq(root.as_ptr(), Arc::as_ptr(&self.state)) {
-            self.text.len()
-        } else {
-            root.upgrade()
-                .and_then(|root| root.try_lock().ok().map(|root| root.text.len()))?
-        };
-        let line_height = text_layout.line_height();
-        super::fresh::arriving(
-            view,
-            root.as_ptr() as usize,
-            root_len,
-            offset..offset + self.text.len(),
-            |range| code_line_bounds(&self.text, text_layout, range, line_height),
-            cx.background_executor().now(),
-        )
+    fn paint_letters(&self, placed: &PlacedText, window: &mut Window, cx: &mut App) {
+        for (origin, line) in visible_letters(placed, window) {
+            let height = placed.line_height();
+            let align = gpui::TextAlign::Left;
+            let _ = line.paint_background(origin, height, align, None, window, cx);
+            let _ = line.paint(origin, height, align, None, window, cx);
+        }
     }
 
     /// Ferrite: each underline, one stroke per wrapped line, from its first
@@ -881,523 +612,194 @@ impl Inline {
     /// baseline offset gpui's own line painter uses.
     ///
     /// With `hover_only` (`TextViewStyle::with_link_underline_on_hover`),
-    /// only the link under the pointer is underlined; other underlines
-    /// (`<u>`) always are.
-    fn paint_underlines(&self, text_layout: &TextLayout, hover_only: bool, window: &mut Window) {
-        if self.underlines.is_empty() {
-            return;
-        }
-        let hovered = hover_only
-            .then(|| {
-                let index = text_layout.index_for_position(window.mouse_position()).ok()?;
-                self.links
-                    .iter()
-                    .find(|(range, _)| range.contains(&index))
-                    .map(|(range, _)| range.clone())
-            })
-            .flatten();
+    /// only the link under the pointer (`hovered`) is underlined; other
+    /// underlines (`<u>`) always are.
+    fn paint_underlines(
+        &self,
+        placed: &PlacedText,
+        hover_only: bool,
+        hovered: Option<usize>,
+        window: &mut Window,
+    ) {
         let overlaps =
             |a: &Range<usize>, b: &Range<usize>| a.start < b.end && b.start < a.end;
-        let line_height = text_layout.line_height();
         for (range, style) in &self.underlines {
             if hover_only
                 && self.links.iter().any(|(link, _)| overlaps(link, range))
-                && !hovered.as_ref().is_some_and(|link| overlaps(link, range))
+                && !hovered.is_some_and(|link| overlaps(&self.links[link].0, range))
             {
                 continue;
             }
-            let Some(layout) = text_layout.line_layout_for_index(range.start) else {
-                continue;
-            };
-            let metrics = &layout.unwrapped_layout;
-            let baseline = (line_height - metrics.ascent - metrics.descent).half() + metrics.ascent;
-            for (top, start, stop) in underline_spans(
-                &self.text,
-                range.clone(),
-                |index| text_layout.glyph_position(index),
-                |index| text_layout.position_for_index(index),
-            ) {
-                window.paint_underline(
-                    point(start, top + baseline + metrics.descent * 0.618),
-                    stop - start,
-                    style,
-                );
+            let inked = range.start..range.start + self.text[range.clone()].trim_end().len();
+            for (origin, width) in placed.underlines(inked) {
+                window.paint_underline(origin, width, style);
             }
         }
     }
 
-    /// Paint the selection background.
+    /// Selects each source run's part of what the view selects, registers it
+    /// for the selections to come, and paints what is selected.
     fn paint_selection(
-        selection: &Selection,
-        text_layout: &TextLayout,
-        bounds: &Bounds<Pixels>,
-        window: &mut Window,
-        color: gpui::Hsla,
-    ) -> Vec<Bounds<Pixels>> {
-        let rects = Self::selection_rects(selection, text_layout, bounds);
-        for rect in &rects {
-            window.paint_quad(quad(
-                *rect,
-                px(0.),
-                color,
-                Edges::default(),
-                gpui::transparent_black(),
-                BorderStyle::default(),
-            ));
-        }
-        rects
-    }
-
-    /// Ferrite: the rectangles a selection covers, kept for what places
-    /// itself by the selection (`TextSelection::painted_bounds`).
-    fn selection_rects(
-        selection: &Selection,
-        text_layout: &TextLayout,
-        bounds: &Bounds<Pixels>,
-    ) -> Vec<Bounds<Pixels>> {
-        let mut start = selection.start;
-        let mut end = selection.end;
-        if end < start {
-            std::mem::swap(&mut start, &mut end);
-        }
-        let Some(start_position) = text_layout.position_for_index(start) else {
-            return Vec::new();
-        };
-        let Some(end_position) = text_layout.position_for_index(end) else {
-            return Vec::new();
-        };
-
-        let line_height = text_layout.line_height();
-        let mut rects = Vec::new();
-        if start_position.y == end_position.y {
-            rects.push(Bounds::from_corners(
-                start_position,
-                point(end_position.x, end_position.y + line_height),
-            ));
-        } else {
-            rects.push(Bounds::from_corners(
-                start_position,
-                point(bounds.right(), start_position.y + line_height),
-            ));
-            if end_position.y > start_position.y + line_height {
-                rects.push(Bounds::from_corners(
-                    point(bounds.left(), start_position.y + line_height),
-                    point(bounds.right(), end_position.y),
-                ));
-            }
-            rects.push(Bounds::from_corners(
-                point(bounds.left(), end_position.y),
-                point(end_position.x, end_position.y + line_height),
-            ));
-        }
-        rects
-    }
-}
-
-impl IntoElement for Inline {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
-/// Whether a highlight can be shaped as a run after the runs ending at `ix`.
-///
-/// `StyledText::with_runs` panics unless the runs tile the text exactly on
-/// char boundaries. Highlights can be computed against a different revision
-/// of the text than the one parsed (a retained view re-parses off the main
-/// thread), so a range that overlaps its predecessor, runs past the end or
-/// splits a character is dropped rather than trusted into a panic.
-pub(super) fn highlight_fits(text: &str, ix: usize, range: &Range<usize>) -> bool {
-    ix <= range.start
-        && range.start < range.end
-        && text.is_char_boundary(range.start)
-        && text.is_char_boundary(range.end)
-}
-
-/// Ferrite: what a text is shaped as. `Inline` draws it and `InlineFlow`
-/// wraps by it, so a line is as wide drawn as it was wrapped.
-pub(super) struct ShapedRuns {
-    pub(super) runs: Vec<gpui::TextRun>,
-    pub(super) pads: Vec<gpui::RunPadding>,
-    /// Kept off `runs`, which an underline would split: `Inline` paints them
-    /// per line, trimmed of the whitespace a wrap leaves at a line's end.
-    pub(super) underlines: Vec<(Range<usize>, gpui::UnderlineStyle)>,
-}
-
-/// Ferrite: `text` cut into runs by `highlights`, its inline code
-/// (`INLINE_CODE_MARK`) in `code_font` with `code_pad` either side.
-pub(super) fn shaped_runs(
-    text: &str,
-    highlights: &[(Range<usize>, HighlightStyle)],
-    text_style: &gpui::TextStyle,
-    code_font: Option<&SharedString>,
-    code_pad: Pixels,
-) -> ShapedRuns {
-    let mut runs = Vec::new();
-    let mut pads = Vec::new();
-    let mut underlines = Vec::new();
-    let mut ix = 0;
-    for (range, highlight) in highlights {
-        if !highlight_fits(text, ix, range) {
-            continue;
-        }
-        if ix < range.start {
-            runs.push(text_style.to_run(range.start - ix));
-        }
-        let mut run = text_style.clone().highlight(*highlight).to_run(range.len());
-        if highlight.fade_out == INLINE_CODE_MARK {
-            if let Some(family) = code_font {
-                run.font.family = family.clone();
-            }
-            if code_pad > px(0.) {
-                pads.push(gpui::RunPadding {
-                    range: range.clone(),
-                    pad: code_pad,
-                });
-            }
-        }
-        if let Some(underline) = run.underline.take() {
-            underlines.push((
-                range.clone(),
-                gpui::UnderlineStyle {
-                    color: Some(underline.color.unwrap_or(run.color)),
-                    ..underline
-                },
-            ));
-        }
-        runs.push(run);
-        ix = range.end;
-    }
-    if ix < text.len() {
-        runs.push(text_style.to_run(text.len() - ix));
-    }
-    ShapedRuns {
-        runs,
-        pads,
-        underlines,
-    }
-}
-
-impl Element for Inline {
-    type RequestLayoutState = ();
-    type PrepaintState = (Hitbox, Vec<AnyElement>);
-
-    fn id(&self) -> Option<ElementId> {
-        Some(self.id.clone())
-    }
-
-    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
-        None
-    }
-
-    fn request_layout(
-        &mut self,
-        global_element_id: Option<&GlobalElementId>,
-        inspector_id: Option<&InspectorElementId>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> (LayoutId, Self::RequestLayoutState) {
-        let shaped = shaped_runs(
-            &self.text,
-            &self.highlights,
-            &window.text_style(),
-            self.code_font.as_ref(),
-            self.code_wash.map_or(px(0.), |wash| wash.pad),
-        );
-        self.underlines = shaped.underlines;
-        self.styled_text = StyledText::new(self.text.clone())
-            .with_runs(shaped.runs)
-            .with_padding(shaped.pads);
-        let (layout_id, _) =
-            self.styled_text
-                .request_layout(global_element_id, inspector_id, window, cx);
-
-        (layout_id, ())
-    }
-
-    fn prepaint(
-        &mut self,
+        &self,
         id: Option<&GlobalElementId>,
-        inspector_id: Option<&InspectorElementId>,
-        bounds: Bounds<Pixels>,
-        _: &mut Self::RequestLayoutState,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Self::PrepaintState {
-        self.styled_text
-            .prepaint(id, inspector_id, bounds, &mut (), window, cx);
-
-        // Report this element's laid-out extent so an ancestor TextView with
-        // `max_lines` can snap its clip to a whole-line boundary. The state
-        // stack only holds an entry during prepaint when that view set
-        // `max_lines`, so this is a no-op otherwise.
-        if let Some(text_view_state) = GlobalState::global(cx).text_view_state().cloned() {
-            let state = text_view_state.read(cx);
-            if state.max_lines.is_some()
-                && let Ok(mut line_spans) = state.line_spans.lock()
-            {
-                line_spans.push(LineSpan {
-                    top: bounds.top(),
-                    bottom: bounds.bottom(),
-                    line_height: window.line_height(),
-                });
-            }
-        }
-
-        let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
-        let stops = self.link_stops(id, bounds, window, cx);
-        (hitbox, stops)
-    }
-
-    fn paint(
-        &mut self,
-        global_id: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        bounds: Bounds<Pixels>,
-        _: &mut Self::RequestLayoutState,
-        prepaint: &mut Self::PrepaintState,
+        placed: &PlacedText,
         window: &mut Window,
         cx: &mut App,
     ) {
-        let current_view = window.current_view();
-        let (hitbox, stops) = prepaint;
-        let (source_root, source_offset) = InlineState::source_metadata(&self.state);
-        let retained_source = source_root.upgrade().and_then(|root| root.lock().ok().map(|root| root.text.clone())).unwrap_or_else(|| self.text.clone());
-        let Ok(mut state) = self.state.lock() else {
-            return;
-        };
-
-        let text_layout = self.styled_text.layout().clone();
-        // Ferrite: a rounded ground under each inline code run, under the text.
-        if let Some(wash) = self.code_wash {
-            self.paint_code_wash(&text_layout, wash, window);
-        }
-        // Ferrite: a find bar's occurrences, under the text, and the active
-        // one's glyphs drawn again in its ink over its mark.
-        let current = self.paint_find(&text_layout, &source_root, source_offset, window, cx);
-        // Ferrite: streamed words still arriving are the view's `TextFresh`
-        // to paint, over the rest.
-        let arriving = self.arriving(&text_layout, &source_root, source_offset, cx);
-        let styled_text = &mut self.styled_text;
-        let mut paint_text =
-            |window: &mut Window| styled_text.paint(global_id, None, bounds, &mut (), &mut (), window, cx);
-        let arrived = match &arriving {
-            Some(arriving) => window.divert_glyphs(arriving.regions(), paint_text).1,
-            None => {
-                paint_text(window);
-                Vec::new()
-            }
-        };
-        if let Some(ink) = GlobalState::global(cx)
-            .text_view_state()
-            .and_then(|view| view.read(cx).find.as_ref().map(|find| find.active_ink))
-        {
-            for mark in current {
-                window.with_content_mask(Some(ContentMask { bounds: mark }), |window| {
-                    text_layout.paint_inked(ink, window, cx)
-                });
-            }
-        }
-        let hover_only = GlobalState::global(cx)
-            .text_view_state()
-            .is_some_and(|state| state.read(cx).text_view_style.link_underline_on_hover());
-        self.paint_underlines(&text_layout, hover_only, window);
-        if let Some(arriving) = arriving {
-            arriving.paint(&arrived, window);
-        }
-
-        let (document_range, ordinal, source_offset) = GlobalState::global(cx)
-            .text_view_state()
-            .map(|state| {
-                let state = state.read(cx);
-                (
-                    state.selection_adapter.document_range(cx),
-                    state
-                        .selection_adapter
-                        .document_ordinal_for_source(source_root.as_ptr() as usize),
-                    source_offset,
-                )
-            })
-            .unwrap_or((None, 0, 0));
-
-        if let Some(view) = GlobalState::global(cx).text_view_state() {
-            let handle = view.read(cx).selection_adapter.handle();
-            for retained in handle.retained_ranges(cx) {
-                let selected = selection_for_document_range(&self.text, ordinal, source_offset, retained.range.get());
-                let last = selected.as_ref().and_then(|selected| {
-                    Self::selection_rects(selected, &text_layout, &bounds).last().copied()
-                });
-                retained.record(ordinal, source_offset, retained_source.clone(), last);
-            }
-        }
-
-        // layout selections
-        let (is_selectable, is_selection, selection) = self.layout_selections(
-            &text_layout,
-            &bounds,
-            document_range,
-            ordinal,
-            source_offset,
-            window,
-            cx,
-        );
-
-        state.selection = selection;
-
-        if is_selection || is_selectable {
-            window.set_cursor_style(CursorStyle::IBeam, &hitbox);
-        }
-
-        // link cursor pointer
-        let mouse_position = window.mouse_position();
-        if let Some(_) = Self::link_for_position(&text_layout, &self.links, mouse_position) {
-            window.set_cursor_style(CursorStyle::PointingHand, &hitbox);
-        }
-
+        let view = GlobalState::global(cx).text_view_state().cloned();
         let mut painted = Vec::new();
-        if let Some(selection) = &state.selection {
-            let color = GlobalState::global(cx)
-                .text_view_state()
-                .map(|state| state.read(cx).text_view_style.selection())
-                .unwrap_or_else(|| crate::Theme::global(cx).tokens.colors.selection);
-            painted = Self::paint_selection(selection, &text_layout, &bounds, window, color);
-        }
-        if let Some(id) = global_id {
-            crate::TextSelection::note_painted(id, painted, window, cx);
-        }
-
-        // Projection construction reads the same state for its logical source
-        // metadata, so release the paint-time guard first.
-        let hovered_index = state.hovered_index;
-        drop(state);
-
-        for stop in stops.iter_mut() {
-            stop.paint(window, cx);
-        }
-
-        if is_selectable {
-            if let Some(text_view_state) = GlobalState::global(cx).text_view_state().cloned() {
-                let text_bounds = self.text_line_bounds(
-                    &text_layout,
-                    text_layout.line_height(),
-                    window.content_mask().bounds,
-                );
-                let projection = InlineSelectionProjection::new(
-                    self.state.clone(),
-                    self.text.clone(),
-                    text_layout.clone(),
-                    window.line_height(),
-                    bounds,
-                );
-                text_view_state.update(cx, |state, _| {
-                    state.selection_adapter.register_inline(text_bounds);
-                    state.selection_adapter.register_projection(projection);
-                });
-            }
-
-            window.on_mouse_event({
-                let hitbox = hitbox.clone();
-                let text_layout = text_layout.clone();
-                let inline_state = self.state.clone();
-                let text = self.text.clone();
-                let text_view_state = GlobalState::global(cx).text_view_state().cloned();
-                move |event: &MouseDownEvent, phase, window, cx| {
-                    if !phase.bubble()
-                        || !hitbox.is_hovered(window)
-                        || event.button != MouseButton::Left
-                    {
-                        return;
-                    }
-
-                    let kind = match event.click_count {
-                        2 => TextViewMultiClickKind::Word,
-                        3 => TextViewMultiClickKind::Paragraph,
-                        _ => return,
-                    };
-
-                    let Some(range) = selection_for_multi_click(
-                        &text,
-                        &text_layout,
-                        hitbox.bounds,
-                        event.position,
-                        kind,
-                    ) else {
-                        return;
-                    };
-
-                    let selected_text = text[range.clone()].to_string();
-
-                    // This renderer owns multi-click selection. Prevent the
-                    // window selection layer from handling the same press.
-                    GlobalState::suppress_text_selection(cx);
-
-                    if let Ok(mut inline_state) = inline_state.lock() {
-                        inline_state.selection = Some(range.into());
-                    }
-                    if let Some(text_view_state) = &text_view_state {
-                        text_view_state.update(cx, |state, cx| {
-                            state.set_multi_click_selection(
-                                event.position,
-                                kind,
-                                selected_text,
-                                cx,
-                            );
-                        });
-                    }
-                    cx.notify(current_view);
+        if let Some(view) = &view {
+            let state = view.read(cx);
+            let selectable = state.is_selectable();
+            let adapter = &state.selection_adapter;
+            let by_document = adapter.document_range(cx);
+            // One range over every run, or each run's own by the document.
+            let across = if state.is_all_selected() {
+                Some(Some(0..self.text.len()))
+            } else if let Some(click) = state.multi_click_selection() {
+                Some(multi_click_range(&self.text, placed, click.pos, click.kind))
+            } else if by_document.is_none() {
+                Some(
+                    adapter
+                        .selection_points(cx)
+                        .and_then(|(anchor, cursor)| placed.selection_between(anchor, cursor)),
+                )
+            } else {
+                None
+            };
+            let mut selected: Option<Range<usize>> = None;
+            for (run, state) in self.runs.iter() {
+                let text = SharedString::new(&self.text[run.clone()]);
+                let adapter = &view.read(cx).selection_adapter;
+                let ordinal = adapter.document_ordinal_for_source(source_root(state));
+                let in_text = |part: &Selection| run.start + part.start..run.start + part.end;
+                for retained in adapter.handle().retained_ranges(cx) {
+                    let last = selection_for_document_range(&text, ordinal, retained.range.get())
+                        .and_then(|part| placed.selection_rects(in_text(&part)).last().copied());
+                    retained.record(ordinal, text.clone(), last);
                 }
+                let selection = match (&across, by_document) {
+                    _ if !selectable => None,
+                    (Some(across), _) => across.as_ref().and_then(|across| part_of(across, run)),
+                    (None, Some(range)) => selection_for_document_range(&text, ordinal, range),
+                    (None, None) => None,
+                };
+                if let Some(part) = selection.as_ref().map(in_text) {
+                    let start = selected.map_or(part.start, |selected| selected.start);
+                    selected = Some(start..part.end);
+                }
+                if let Ok(mut state) = state.lock() {
+                    state.selection = selection;
+                }
+                if selectable {
+                    let projection = InlineSelectionProjection {
+                        state: state.clone(),
+                        text,
+                        range: run.clone(),
+                        placed: placed.clone(),
+                        document_ordinal: 0,
+                    };
+                    view.update(cx, |view, _| {
+                        view.selection_adapter.register_projection(projection)
+                    });
+                }
+            }
+            if selectable {
+                // Only visible text can start a selection.
+                let mask = window.content_mask().bounds;
+                let shown = placed
+                    .letter_boxes(0..self.text.len())
+                    .into_iter()
+                    .map(|line| line.intersect(&mask))
+                    .filter(|line| !line.is_empty())
+                    .collect();
+                view.update(cx, |view, _| view.selection_adapter.register_inline(shown));
+            }
+            if let Some(selected) = selected {
+                painted = placed.selection_rects(selected);
+                let color = view.read(cx).text_view_style.selection();
+                for rect in &painted {
+                    window.paint_quad(quad(
+                        *rect,
+                        px(0.),
+                        color,
+                        Edges::default(),
+                        gpui::transparent_black(),
+                        BorderStyle::default(),
+                    ));
+                }
+            }
+        }
+        if let Some(id) = id {
+            TextSelection::note_painted(id, painted, window, cx);
+        }
+    }
+
+    fn on_multi_click(
+        &self,
+        view: Entity<TextViewState>,
+        placed: &PlacedText,
+        hitbox: &Hitbox,
+        window: &mut Window,
+    ) {
+        let current_view = window.current_view();
+        let hitbox = hitbox.clone();
+        let placed = placed.clone();
+        let text = self.text.clone();
+        let runs = self.runs.clone();
+        window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+            if !phase.bubble() || !hitbox.is_hovered(window) || event.button != MouseButton::Left {
+                return;
+            }
+            let kind = match event.click_count {
+                2 => TextViewMultiClickKind::Word,
+                3 => TextViewMultiClickKind::Paragraph,
+                _ => return,
+            };
+            let Some(range) = multi_click_range(&text, &placed, event.position, kind) else {
+                return;
+            };
+
+            // This renderer owns multi-click selection. Prevent the
+            // window selection layer from handling the same press.
+            GlobalState::suppress_text_selection(cx);
+
+            let mut selected_text = String::new();
+            for (run, state) in runs.iter() {
+                let selection = part_of(&range, run);
+                if let Some(part) = &selection {
+                    selected_text.push_str(&text[run.clone()][part.start..part.end]);
+                }
+                if let Ok(mut state) = state.lock() {
+                    state.selection = selection;
+                }
+            }
+            view.update(cx, |state, cx| {
+                state.set_multi_click_selection(event.position, kind, selected_text, cx);
             });
-        }
-
-        // mouse move, update hovered link
-        // Ferrite: the hovered link (its ordinal in `links`) is kept in the
-        // inline's state, so the view repaints only when the pointer moves
-        // onto another link or off one — leaving the text included, so a
-        // hover underline goes when the pointer does.
-        window.on_mouse_event({
-            let hitbox = hitbox.clone();
-            let text_layout = text_layout.clone();
-            let links = self.links.clone();
-            let inline_state = self.state.clone();
-            let mut hovered_index = hovered_index;
-            move |event: &MouseMoveEvent, phase, window, cx| {
-                if !phase.bubble() {
-                    return;
-                }
-                let inside = hitbox.is_hovered(window);
-                if !inside && hovered_index.is_none() {
-                    return;
-                }
-
-                let current = hovered_index;
-                let updated = inside
-                    .then(|| text_layout.index_for_position(event.position).ok())
-                    .flatten()
-                    .and_then(|index| links.iter().position(|(range, _)| range.contains(&index)));
-                if current != updated {
-                    hovered_index = updated;
-                    if let Ok(mut state) = inline_state.lock() {
-                        state.hovered_index = updated;
-                    }
-                    cx.notify(current_view);
-                }
-            }
+            cx.notify(current_view);
         });
+    }
 
-        // Ferrite: a link opens on a click, a press and release on the same
-        // link within `LINK_CLICK_SLOP` of each other. The press is what
-        // decides, not whether a selection exists at release: the window
-        // selection begins on every press, so a pixel of wobble was a
-        // "selection" that refused the link, and a link painted under a
-        // highlight registered no release handler at all, so a tap (press
-        // and release with no frame between) on it did nothing. A press that
-        // wanders further is a drag and selects; one that starts elsewhere
-        // and ends on a link selects too.
+    /// Ferrite: a link opens on a click, a press and release on the same
+    /// link within `LINK_CLICK_SLOP` of each other. The press is what
+    /// decides, not whether a selection exists at release: the window
+    /// selection begins on every press, so a pixel of wobble was a
+    /// "selection" that refused the link, and a link painted under a
+    /// highlight registered no release handler at all, so a tap (press
+    /// and release with no frame between) on it did nothing. A press that
+    /// wanders further is a drag and selects; one that starts elsewhere
+    /// and ends on a link selects too.
+    fn on_link_events(
+        &self,
+        placed: &PlacedText,
+        hitbox: &Hitbox,
+        hovered: Option<usize>,
+        window: &mut Window,
+    ) {
         window.on_mouse_event({
             let links = self.links.clone();
-            let text_layout = text_layout.clone();
+            let placed = placed.clone();
             let hitbox = hitbox.clone();
             move |event: &MouseDownEvent, phase, window, cx| {
                 // Every press forgets the last one; the inline under it
@@ -1410,21 +812,44 @@ impl Element for Inline {
                     return;
                 }
                 cx.default_global::<LinkPress>().0 =
-                    Self::link_for_position(&text_layout, &links, event.position).map(|link| {
-                        PressedLink {
-                            url: link.url,
-                            button: event.button,
-                            position: event.position,
-                        }
+                    link_at(&placed, &links, event.position).map(|link| PressedLink {
+                        url: links[link].1.url.clone(),
+                        button: event.button,
+                        position: event.position,
                     });
+            }
+        });
+        if self.links.is_empty() {
+            return;
+        }
+        // The view repaints only when the pointer moves onto another link or
+        // off one, leaving the text included, so a hover underline goes when
+        // the pointer does.
+        window.on_mouse_event({
+            let links = self.links.clone();
+            let placed = placed.clone();
+            let hitbox = hitbox.clone();
+            let current_view = window.current_view();
+            let mut hovered = hovered;
+            move |event: &MouseMoveEvent, phase, window, cx| {
+                if !phase.bubble() {
+                    return;
+                }
+                let now = hitbox
+                    .is_hovered(window)
+                    .then(|| link_at(&placed, &links, event.position))
+                    .flatten();
+                if hovered != now {
+                    hovered = now;
+                    cx.notify(current_view);
+                }
             }
         });
         window.on_mouse_event({
             let links = self.links.clone();
-            let text_layout = text_layout.clone();
+            let placed = placed.clone();
             let hitbox = hitbox.clone();
             let link_click_handler = self.link_click_handler.clone();
-
             move |event: &MouseUpEvent, phase, window, cx| {
                 if !phase.bubble() || !hitbox.is_hovered(window) {
                     return;
@@ -1432,14 +857,13 @@ impl Element for Inline {
                 let Some(pressed) = cx.default_global::<LinkPress>().0.take() else {
                     return;
                 };
-                let Some(link) = Self::link_for_position(&text_layout, &links, event.position)
-                else {
+                let Some(link) = link_at(&placed, &links, event.position) else {
                     return;
                 };
-                if link.url != pressed.url
+                let url = &links[link].1.url;
+                if *url != pressed.url
                     || event.button != pressed.button
-                    || (event.position - pressed.position).magnitude()
-                        > f64::from(LINK_CLICK_SLOP)
+                    || (event.position - pressed.position).magnitude() > f64::from(LINK_CLICK_SLOP)
                 {
                     return;
                 }
@@ -1460,140 +884,338 @@ impl Element for Inline {
                     },
                     up: event.clone(),
                 });
-                handle_link_click(&link_click_handler, link.url, click, window, cx);
+                handle_link_click(&link_click_handler, url.clone(), click, window, cx);
             }
         });
     }
 }
 
-/// Computes selection from the complete laid-out glyph band, regardless of
-/// which portion of the inline was visible while it was painted.
-fn selection_for_points(
-    text: &str,
-    text_layout: &TextLayout,
-    selection_start: Point<Pixels>,
-    selection_end: Point<Pixels>,
-    line_height: Pixels,
-) -> Option<Selection> {
-    // Every glyph in a painted element has a valid position even when an
-    // ancestor clips it. Copy derives from InlineState.selection, so clipping
-    // this walk would drop selected, scrolled-out text.
-    let mut selection: Option<Selection> = None;
-    let mut offset = 0;
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        let Some(pos) = text_layout.position_for_index(offset) else {
-            offset += c.len_utf8();
-            continue;
-        };
-
-        let next_offset = offset + c.len_utf8();
-        let mut char_width = line_height.half();
-        if let Some(next_pos) = text_layout.position_for_index(next_offset) {
-            if next_pos.y == pos.y {
-                char_width = next_pos.x - pos.x;
-            }
-        }
-
-        if point_in_text_selection(pos, char_width, selection_start, selection_end, line_height) {
-            if selection.is_none() {
-                selection = Some((offset..offset).into());
-            }
-
-            if let Some(selection) = selection.as_mut() {
-                selection.end = next_offset;
-            }
-        }
-
-        offset = next_offset;
-    }
-
-    selection
+/// The link at `position`, by its place in `links`.
+fn link_at(
+    placed: &PlacedText,
+    links: &[(Range<usize>, LinkMark)],
+    position: Point<Pixels>,
+) -> Option<usize> {
+    let index = placed.index_at(position).ok()?;
+    links.iter().position(|(range, _)| range.contains(&index))
 }
 
-fn selection_for_multi_click(
+fn multi_click_range(
     text: &str,
-    text_layout: &TextLayout,
-    bounds: Bounds<Pixels>,
-    pos: Point<Pixels>,
+    placed: &PlacedText,
+    position: Point<Pixels>,
     kind: TextViewMultiClickKind,
-) -> Option<std::ops::Range<usize>> {
-    if !bounds.contains(&pos) {
-        return None;
-    }
-
-    let offset = text_layout.index_for_position(pos).ok()?;
-
+) -> Option<Range<usize>> {
+    placed.bounds.contains(&position).then_some(())?;
+    let index = placed.index_at(position).ok()?;
     match kind {
-        TextViewMultiClickKind::Word => word_range_at(text, offset),
-        // Known limitation: a paragraph maps to a single Inline run here. When a
-        // paragraph embeds an inline image it is split into multiple Inline runs,
-        // so triple-click only selects the run on the clicked side of the image.
-        TextViewMultiClickKind::Paragraph => (!text.is_empty()).then_some(0..text.len()),
+        TextViewMultiClickKind::Word => word_range_at(text, index),
+        TextViewMultiClickKind::Paragraph => Some(0..text.len()),
     }
 }
 
-/// Check if a `pos` is within a `bounds`, considering multi-line selections.
-fn point_in_text_selection(
-    pos: Point<Pixels>,
-    char_width: Pixels,
-    selection_start: Point<Pixels>,
-    selection_end: Point<Pixels>,
-    line_height: Pixels,
-) -> bool {
-    let point_in_line = |point: Point<Pixels>| point.y >= pos.y && point.y < pos.y + line_height;
-    let top = selection_start.y.min(selection_end.y);
-    let bottom = selection_start.y.max(selection_end.y);
-    let x = pos.x + char_width.half();
+/// The lines of letters that show through the content mask.
+fn visible_letters<'a>(
+    placed: &'a PlacedText,
+    window: &Window,
+) -> impl Iterator<Item = (Point<Pixels>, &'a gpui::ShapedLine)> + use<'a> {
+    let mask = window.content_mask().bounds;
+    let height = placed.line_height();
+    placed
+        .letters()
+        .filter(move |(origin, _)| origin.y + height > mask.top() && origin.y < mask.bottom())
+}
 
-    // Out of the vertical bounds
-    if pos.y + line_height <= top || pos.y > bottom {
-        return false;
+/// Whether a highlight can be shaped as a run after the runs ending at `ix`.
+///
+/// Shaping panics unless the runs tile the text exactly on char boundaries. Highlights can be computed against a different revision
+/// of the text than the one parsed (a retained view re-parses off the main
+/// thread), so a range that overlaps its predecessor, runs past the end or
+/// splits a character is dropped rather than trusted into a panic.
+pub(super) fn highlight_fits(text: &str, ix: usize, range: &Range<usize>) -> bool {
+    ix <= range.start
+        && range.start < range.end
+        && text.is_char_boundary(range.start)
+        && text.is_char_boundary(range.end)
+}
+
+impl IntoElement for Inline {
+    type Element = Self;
+
+    fn into_element(self) -> Self::Element {
+        self
+    }
+}
+
+/// The last layout measured: the one drawn.
+type Measured = Rc<RefCell<Option<Rc<InlineLayout>>>>;
+
+pub(super) struct InlinePrepaint {
+    placed: PlacedText,
+    hitbox: Hitbox,
+    cards: Vec<Bounds<Pixels>>,
+    /// The atoms and the links' tab stops, in the text's order.
+    children: Vec<AnyElement>,
+}
+
+impl Element for Inline {
+    type RequestLayoutState = Measured;
+    type PrepaintState = Option<InlinePrepaint>;
+
+    fn id(&self) -> Option<ElementId> {
+        Some(self.id.clone())
     }
 
-    // Treat the selection as single-line when both drag points fall within the
-    // same rendered line, even if their y coordinates differ inside that line.
-    if point_in_line(selection_start) && point_in_line(selection_end) {
-        let left = selection_start.x.min(selection_end.x);
-        let right = selection_start.x.max(selection_end.x);
-        return x >= left && x <= right;
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
     }
 
-    let (top_point, bottom_point) = if selection_start.y < selection_end.y {
-        (selection_start, selection_end)
-    } else {
-        (selection_end, selection_start)
-    };
-    let is_top_line = point_in_line(top_point);
-    let is_bottom_line = point_in_line(bottom_point);
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let text_style = window.text_style();
+        let rem_size = window.rem_size();
+        let font_size = text_style.font_size.to_pixels(rem_size);
+        let line_height =
+            window.pixel_snap(text_style.line_height.to_pixels(font_size.into(), rem_size));
+        let atoms = self
+            .atoms
+            .iter()
+            .enumerate()
+            .map(|(ix, (range, atom))| Atom {
+                range: range.clone(),
+                size: match atom {
+                    InlineAtom::Image(image) => image.measure(ix, line_height, window, cx),
+                    InlineAtom::Card(size, _) => *size,
+                },
+                shrinks: matches!(atom, InlineAtom::Card(..)),
+            })
+            .collect();
+        let (spans, underlines) = self.spans(&text_style);
+        self.underlines = underlines;
+        let text = InlineText {
+            text: self.text.clone(),
+            spans,
+            atoms,
+            font_size,
+            line_height,
+            code_pad: self.code_wash.map_or(px(0.), |wash| wash.pad),
+            pretty: self.pretty,
+        };
+        let wraps = text_style.white_space == WhiteSpace::Normal;
+        let measured = Measured::default();
+        let layout_id = window.request_text_layout(Default::default(), {
+            let measured = measured.clone();
+            move |known, available, window, _| {
+                let width = known.width.or(match available.width {
+                    AvailableSpace::Definite(width) => Some(width),
+                    _ => None,
+                });
+                let wrap_width = width.filter(|_| wraps);
+                // One draw asks several times, and an intrinsic size is not
+                // worth shaping a wrapped paragraph as one line for.
+                if let Some(layout) = &*measured.borrow()
+                    && (wrap_width.is_none() || layout.wrap_width == wrap_width)
+                {
+                    return layout.size;
+                }
+                let layout = text.layout(wrap_width, window);
+                let size = layout.size;
+                measured.replace(Some(Rc::new(layout)));
+                size
+            }
+        });
+        (layout_id, measured)
+    }
 
-    if is_top_line {
-        return x >= top_point.x;
-    } else if is_bottom_line {
-        return x <= bottom_point.x;
-    } else {
-        return true;
+    fn prepaint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        measured: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        let layout = measured.borrow().clone()?;
+        let placed = PlacedText::new(layout, bounds, window.text_style().text_align);
+
+        // Report each line's extent so an ancestor TextView with `max_lines`
+        // can snap its clip to a whole-line boundary. The state stack only
+        // holds an entry during prepaint when that view set `max_lines`, so
+        // this is a no-op otherwise.
+        if let Some(text_view_state) = GlobalState::global(cx).text_view_state().cloned() {
+            let state = text_view_state.read(cx);
+            if state.max_lines.is_some()
+                && let Ok(mut line_spans) = state.line_spans.lock()
+            {
+                line_spans.extend(placed.lines().map(|line| LineSpan {
+                    top: line.top(),
+                    bottom: line.bottom(),
+                    line_height: line.size.height,
+                }));
+            }
+        }
+
+        let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+        let mut children = self.link_stops(id, &placed, window, cx);
+        let mut cards = Vec::new();
+        for (ix, drawn) in placed.atoms() {
+            let (range, atom) = &mut self.atoms[ix];
+            let element = match atom {
+                InlineAtom::Image(image) => {
+                    image.element(ix, drawn.size, self.link_click_handler.clone())
+                }
+                InlineAtom::Card(_, element) => {
+                    let Some(element) = element.take() else {
+                        continue;
+                    };
+                    cards.push(drawn);
+                    div()
+                        .id(("inline-link", ix))
+                        .w(drawn.size.width)
+                        .h(drawn.size.height)
+                        .child(element)
+                        .into_any_element()
+                }
+            };
+            children.push((range.start, drawn, element));
+        }
+        children.sort_by_key(|(start, ..)| *start);
+        let children = children
+            .into_iter()
+            .map(|(_, drawn, mut element)| {
+                element.prepaint_as_root(drawn.origin, drawn.size.map(Into::into), window, cx);
+                element
+            })
+            .collect();
+        Some(InlinePrepaint {
+            placed,
+            hitbox,
+            cards,
+            children,
+        })
+    }
+
+    fn paint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut Self::RequestLayoutState,
+        prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let Some(InlinePrepaint {
+            placed,
+            hitbox,
+            cards,
+            children,
+        }) = prepaint
+        else {
+            return;
+        };
+        let hovered = hitbox
+            .is_hovered(window)
+            .then(|| link_at(placed, &self.links, window.mouse_position()))
+            .flatten();
+        let view = GlobalState::global(cx).text_view_state().cloned();
+        let find = view.as_ref().and_then(|view| view.read(cx).find.clone());
+
+        self.paint_code_wash(placed, window);
+        // Ferrite: a find bar's occurrences, under the text and over a card,
+        // which paints its own ground.
+        let marks = view.as_ref().map_or_else(Vec::new, |view| {
+            self.find_marks(placed, cards, view.read(cx), window)
+        });
+        let (over_cards, marks): (Vec<_>, Vec<_>) =
+            marks.into_iter().partition(|mark| cards.contains(&mark.drawn));
+        for mark in &marks {
+            mark.paint(window);
+        }
+        // Ferrite: streamed words still arriving are the view's `TextFresh`
+        // to paint, over the rest.
+        let arriving = view.as_ref().and_then(|view| {
+            let now = cx.background_executor().now();
+            arriving(view.read(cx), &self.runs, |range| placed.boxes(range), now)
+        });
+        let arrived = match &arriving {
+            Some(arriving) => {
+                window
+                    .divert_glyphs(arriving.regions(), |window| {
+                        self.paint_letters(placed, window, cx)
+                    })
+                    .1
+            }
+            None => {
+                self.paint_letters(placed, window, cx);
+                Vec::new()
+            }
+        };
+        // Ferrite: the active occurrence's glyphs, again in its ink.
+        if let Some(find) = &find {
+            for mark in marks.iter().filter(|mark| mark.active) {
+                let mask = ContentMask { bounds: mark.bounds };
+                window.with_content_mask(Some(mask), |window| {
+                    for (origin, line) in visible_letters(placed, window) {
+                        let _ = line.paint_inked(
+                            origin,
+                            placed.line_height(),
+                            find.active_ink,
+                            window,
+                            cx,
+                        );
+                    }
+                });
+            }
+        }
+        let hover_only = view
+            .as_ref()
+            .is_some_and(|view| view.read(cx).text_view_style.link_underline_on_hover());
+        self.paint_underlines(placed, hover_only, hovered, window);
+        if let Some(arriving) = arriving {
+            arriving.paint(&arrived, window);
+        }
+
+        self.paint_selection(id, placed, window, cx);
+        let selectable = view.filter(|view| view.read(cx).is_selectable());
+        if hovered.is_some() {
+            window.set_cursor_style(CursorStyle::PointingHand, hitbox);
+        } else if selectable.is_some() {
+            window.set_cursor_style(CursorStyle::IBeam, hitbox);
+        }
+
+        for child in children {
+            child.paint(window, cx);
+        }
+        for mark in &over_cards {
+            mark.paint(window);
+        }
+
+        if let Some(view) = selectable {
+            self.on_multi_click(view, placed, hitbox, window);
+        }
+        self.on_link_events(placed, hitbox, hovered, window);
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        InlineSelectionProjection, InlineState, highlight_fits, point_in_text_selection,
-        selection_for_document_range, underline_spans,
-    };
-    use crate::{TextSelectionContentKey, text_selection::TextSelectionDocumentRange};
-    use gpui::{Bounds, Pixels, Point, point, px};
-    use std::sync::{Arc, Mutex};
+    use super::*;
+    use crate::TextSelectionContentKey;
 
-    /// "a `code` b" laid out as `apply_padding_to_layout` lays it: each
+    /// "a `code` b" laid out as `RunPadding` lays it: each
     /// glyph 10 wide, the run's glyphs `pad` right, what follows `2 × pad`.
-    /// The run's line box (`code_line_bounds`) runs from its first glyph to
+    /// The run's line box (`PlacedText::letter_boxes`) runs from its first glyph to
     /// the next glyph after it. The wash covers both rooms evenly: `pad`
     /// before the first code glyph, `pad` after the last one's advance.
     #[test]
     fn a_code_wash_insets_its_run_evenly() {
-        use gpui::Pixels;
         let pad = px(5.);
         let advance = px(10.);
         // "a " then the run "code" from index 2, then " b".
@@ -1627,55 +1249,6 @@ mod tests {
     }
 
     #[test]
-    fn a_wrapped_underline_ends_at_its_last_non_space_glyph() {
-        // "ab cd" wrapped after "ab ": a, b, space on line 0 (x 0/5/10, the
-        // line ending at 13), c, d on line 1 at the left edge. An index at
-        // the wrap resolves to the end of the earlier line.
-        let text = "ab cd";
-        let at = |index: usize| -> Option<Point<Pixels>> {
-            Some(match index {
-                0 => point(px(0.), px(0.)),
-                1 => point(px(5.), px(0.)),
-                2 => point(px(10.), px(0.)),
-                3 => point(px(13.), px(0.)),
-                4 => point(px(5.), px(20.)),
-                _ => point(px(10.), px(20.)),
-            })
-        };
-        let glyph = |index| if index == 3 { Some(point(px(0.), px(20.))) } else { at(index) };
-        let spans = underline_spans(text, 0..text.len(), glyph, at);
-        assert_eq!(
-            spans,
-            vec![(px(0.), px(0.), px(10.)), (px(20.), px(0.), px(10.))],
-            "the first line's stroke stops at `b`'s right edge, not the space's"
-        );
-    }
-
-    /// A veil's range is counted against the text an earlier frame painted
-    /// (`FreshTally`), so it can split a character of this frame's. The box
-    /// moves back to that character's start; the paint does not panic.
-    #[test]
-    fn a_range_that_splits_a_character_is_boxed_from_its_start() {
-        // "a→b": `a` at byte 0, `→` at 1..4, `b` at 4; each glyph 10 wide.
-        let text = "a→b";
-        let at = |index: usize| -> Option<Point<Pixels>> {
-            let x = match index {
-                0 => 0.,
-                1 => 10.,
-                4 => 20.,
-                _ => 30.,
-            };
-            Some(point(px(x), px(0.)))
-        };
-        let boxes = |range| super::line_bounds(text, range, px(20.), at, at);
-        let line = |left: f32, right: f32| {
-            Bounds::from_corners(point(px(left), px(0.)), point(px(right), px(20.)))
-        };
-        assert_eq!(boxes(0..2), vec![line(0., 10.)], "the run ends before `→`");
-        assert_eq!(boxes(2..5), vec![line(10., 30.)], "the next takes `→` whole");
-    }
-
-    #[test]
     fn highlights_that_do_not_fit_the_text_are_skipped() {
         // Highlights for "10 tool calls · 2" applied to the previous
         // revision's "9 tool calls · 2": the dot's range splits the `·`.
@@ -1694,307 +1267,19 @@ mod tests {
             Some(TextSelectionContentKey::new(5)),
         );
 
-        // The range is logical byte offsets, so a replacement TextLayout does
+        // The range is logical byte offsets, so a new layout does
         // not affect the selected UTF-8 span.
-        let selection = selection_for_document_range("aébc", 0, 0, range).unwrap();
+        let selection = selection_for_document_range("aébc", 0, range).unwrap();
         assert_eq!(selection.start, 1);
         assert_eq!(selection.end, 5);
-        assert!(selection_for_document_range("aébc", 1, 0, range).is_none());
+        assert!(selection_for_document_range("aébc", 1, range).is_none());
     }
 
     #[test]
-    fn document_range_uses_original_source_offsets_for_wrapped_fragments() {
-        let range = TextSelectionDocumentRange::new(
-            Some(TextSelectionContentKey::new(1)),
-            Some(TextSelectionContentKey::new(4)),
-        );
-
-        // Reflow splits `aébc` after `é`. Each visual fragment keeps its
-        // original byte offset, so both receive their respective selection.
-        let first = selection_for_document_range("aé", 0, 0, range).unwrap();
-        assert_eq!(first.start, 1);
-        assert_eq!(first.end, 3);
-        let second = selection_for_document_range("bc", 0, 3, range).unwrap();
-        assert_eq!(second.start, 0);
-        assert_eq!(second.end, 1);
-    }
-
-    #[test]
-    fn atomic_projection_uses_its_original_source_offset() {
-        let root = Arc::new(Mutex::new(InlineState {
-            text: "before link after".into(),
-            ..Default::default()
-        }));
-        let card = InlineState::fragment(&root, 7..11, "link".into());
-        let projection = InlineSelectionProjection::atomic(
-            card.clone(),
-            Bounds::from_corners(point(px(0.), px(0.)), point(px(100.), px(20.))),
-        );
-        let range = TextSelectionDocumentRange::new(
-            Some(TextSelectionContentKey::new(8)),
-            Some(TextSelectionContentKey::new(10)),
-        );
-
-        projection.project_document_range(0, range);
-        assert_eq!(card.lock().unwrap().selected_range(), Some(1..3));
-    }
-
-    #[test]
-    fn unbounded_document_range_covers_later_source_fragments() {
+    fn unbounded_document_range_covers_later_source_runs() {
         let range = TextSelectionDocumentRange::new(None, None);
-        let selection = selection_for_document_range("later", 3, 64, range).unwrap();
+        let selection = selection_for_document_range("later", 3, range).unwrap();
 
         assert_eq!(selection.start..selection.end, 0..5);
-    }
-
-    #[test]
-    fn test_point_in_text_selection() {
-        let line_height = px(20.);
-        let char_width = px(10.);
-        let start = point(px(50.), px(50.));
-        let end = point(px(150.), px(150.));
-
-        // First line but haft line height, true
-        // | p --------|
-        // | selection |
-        // |-----------|
-        assert!(point_in_text_selection(
-            point(px(50.), px(40.)),
-            char_width,
-            start,
-            end,
-            line_height
-        ));
-
-        // First line in selection, true
-        // | p --------|
-        // | selection |
-        // |-----------|
-        assert!(point_in_text_selection(
-            point(px(50.), px(50.)),
-            char_width,
-            start,
-            end,
-            line_height
-        ));
-        // First line, but left out of selection, false
-        // p |-----------|
-        //   | selection |
-        //   |-----------|
-        assert!(!point_in_text_selection(
-            point(px(40.), px(50.)),
-            char_width,
-            start,
-            end,
-            line_height
-        ));
-        // First line but right out of selection, true
-        // |-----------| p
-        // | selection |
-        // |-----------|
-        assert!(point_in_text_selection(
-            point(px(160.), px(50.)),
-            char_width,
-            start,
-            end,
-            line_height
-        ));
-
-        // Middle line in selection, true
-        // |-----------|
-        // |     p     |
-        // |-----------|
-        assert!(point_in_text_selection(
-            point(px(100.), px(70.)),
-            char_width,
-            start,
-            end,
-            line_height
-        ));
-        // Middle line, but left out of selection, true
-        //   |-----------|
-        // p | selection |
-        //   |-----------|
-        assert!(point_in_text_selection(
-            point(px(40.), px(70.)),
-            char_width,
-            start,
-            end,
-            line_height
-        ));
-        // Middle line, but right out of selection, true
-        // |-----------|
-        // | selection | p
-        // |-----------|
-        assert!(point_in_text_selection(
-            point(px(160.), px(70.)),
-            char_width,
-            start,
-            end,
-            line_height
-        ));
-
-        // Last line in selection, true
-        // |-----------|
-        // | selection |
-        // |------- p -|
-        assert!(point_in_text_selection(
-            point(px(100.), px(140.)),
-            char_width,
-            start,
-            end,
-            line_height
-        ));
-        // Last line, but left out of selection, true
-        //
-        //   |-----------|
-        //   | selection |
-        // p |-----------|
-        assert!(point_in_text_selection(
-            point(px(40.), px(140.)),
-            char_width,
-            start,
-            end,
-            line_height
-        ));
-        // Last line, but right out of selection, false
-        // |-----------|
-        // | selection |
-        // |-----------| p
-        assert!(!point_in_text_selection(
-            point(px(160.), px(140.)),
-            char_width,
-            start,
-            end,
-            line_height
-        ));
-
-        // Out of vertical bounds (top), false
-        //       p
-        // |-----------|
-        // | selection |
-        // |-----------|
-        assert!(!point_in_text_selection(
-            point(px(100.), px(20.)),
-            char_width,
-            start,
-            end,
-            line_height
-        ));
-        // Out of vertical bounds (bottom), false
-        // |-----------|
-        // | selection |
-        // |-----------|
-        //       p
-        assert!(!point_in_text_selection(
-            point(px(100.), px(160.)),
-            char_width,
-            start,
-            end,
-            line_height
-        ));
-    }
-
-    #[test]
-    fn test_point_in_text_selection_reversed_drag_direction() {
-        let line_height = px(20.);
-        let char_width = px(10.);
-
-        // Mouse down on lower line then drag upward to x=150.
-        // Top line should follow current mouse x, bottom line should keep anchor x.
-        let start = point(px(80.), px(150.));
-        let end = point(px(150.), px(50.));
-
-        // On top line, selection starts from top cursor x (150), so x=140 should be excluded.
-        assert!(!point_in_text_selection(
-            point(px(140.), px(50.)),
-            char_width,
-            start,
-            end,
-            line_height
-        ));
-        assert!(point_in_text_selection(
-            point(px(150.), px(50.)),
-            char_width,
-            start,
-            end,
-            line_height
-        ));
-
-        // On bottom line, selection ends at anchor x (80), so x=90 should be excluded.
-        assert!(point_in_text_selection(
-            point(px(75.), px(140.)),
-            char_width,
-            start,
-            end,
-            line_height
-        ));
-        assert!(!point_in_text_selection(
-            point(px(80.), px(140.)),
-            char_width,
-            start,
-            end,
-            line_height
-        ));
-    }
-
-    #[test]
-    fn test_point_in_text_selection_same_visual_line_with_different_y() {
-        let line_height = px(20.);
-        let char_width = px(10.);
-        let start = point(px(100.), px(55.));
-        let end = point(px(60.), px(58.));
-
-        assert!(!point_in_text_selection(
-            point(px(40.), px(50.)),
-            char_width,
-            start,
-            end,
-            line_height
-        ));
-        assert!(point_in_text_selection(
-            point(px(70.), px(50.)),
-            char_width,
-            start,
-            end,
-            line_height
-        ));
-        assert!(!point_in_text_selection(
-            point(px(110.), px(50.)),
-            char_width,
-            start,
-            end,
-            line_height
-        ));
-    }
-
-    #[test]
-    fn test_point_in_text_selection_same_visual_line_with_reversed_y() {
-        let line_height = px(20.);
-        let char_width = px(10.);
-        let start = point(px(60.), px(58.));
-        let end = point(px(100.), px(55.));
-
-        assert!(!point_in_text_selection(
-            point(px(40.), px(50.)),
-            char_width,
-            start,
-            end,
-            line_height
-        ));
-        assert!(point_in_text_selection(
-            point(px(70.), px(50.)),
-            char_width,
-            start,
-            end,
-            line_height
-        ));
-        assert!(!point_in_text_selection(
-            point(px(110.), px(50.)),
-            char_width,
-            start,
-            end,
-            line_height
-        ));
     }
 }

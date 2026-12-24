@@ -36,7 +36,7 @@ pub(crate) struct RetainedPart {
     prefix: String,
     suffix: String,
     sources: RefCell<BTreeMap<usize, SharedString>>,
-    rects: RefCell<BTreeMap<(usize, usize), Bounds<Pixels>>>,
+    rects: RefCell<BTreeMap<usize, Bounds<Pixels>>>,
 }
 
 impl std::fmt::Debug for TextSelectionAnchor {
@@ -90,13 +90,12 @@ impl RetainedPart {
     pub(crate) fn record(
         &self,
         ordinal: usize,
-        offset: usize,
         source: SharedString,
         last: Option<Bounds<Pixels>>,
     ) {
         self.sources.borrow_mut().insert(ordinal, source);
         if let Some(last) = last {
-            self.rects.borrow_mut().insert((ordinal, offset), last);
+            self.rects.borrow_mut().insert(ordinal, last);
         }
     }
 

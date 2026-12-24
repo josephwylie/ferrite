@@ -509,7 +509,8 @@ fn a_chip_in_a_narrow_column_holds_its_words() {
 #[test]
 fn a_code_chip_has_its_room_on_every_line() {
     let code = 0.6 * 1.5 * theme::T_MD;
-    let file = 0.6 * 1.5 * theme::tx_scaled(theme::T_SM, theme::T_MD);
+    // A file chip's letters, which are smaller, as wide as they are drawn.
+    let file = (0.6 * 1.5 * theme::tx_scaled(theme::T_SM, theme::T_MD)).round();
     let mut out = Vec::new();
     for source in [
         "Run `cargo nextest run -p pane` and then `cargo check --workspace --all-targets` once; so `rendered_window` hands `Vec<Block>` over once and `sync_members` reads only what moved.",
@@ -603,12 +604,12 @@ const WRAPPED: [(&str, &str); 3] = [
         "Run cargo check --workspace and then read what the compiler says about the rows that moved, one after another.",
     ),
     (
-        "Run `cargo check --workspace` on [plan.md](plan.md) and read what it says about the rows that moved, one after another.",
-        "Run cargo check --workspace on plan.md and read what it says about the rows that moved, one after another.",
+        "Run `cargo check` on [plan.md](plan.md) and read what it says about the rows that moved, one after another.",
+        "Run cargo check on plan.md and read what it says about the rows that moved, one after another.",
     ),
     (
-        "Read [the long list of the rows that moved in the last pass](https://example.com/a) beside [plan.md](plan.md), then [the rest](https://example.com/b) of them.",
-        "Read the long list of the rows that moved in the last pass beside plan.md, then the rest of them.",
+        "Read [the long list of the rows that moved in the last pass](https://example.com/a) and [the rest](https://example.com/b) beside [plan.md](plan.md), one after another.",
+        "Read the long list of the rows that moved in the last pass and the rest beside plan.md, one after another.",
     ),
 ];
 
@@ -629,7 +630,7 @@ fn a_triple_click_selects_the_whole_paragraph(cx: &mut TestAppContext) {
         let bounds = cx.update(|_, cx| testing::bounds("file-link-fixture", 0, cx).unwrap());
         assert!(bounds.size.height > px(60.), "it wraps: {bounds:?}");
         for down in [0.2, 0.5, 0.8] {
-            let position = gpui::point(px(6.), bounds.top() + bounds.size.height * down);
+            let position = gpui::point(px(150.), bounds.top() + bounds.size.height * down);
             cx.simulate_event(gpui::MouseDownEvent {
                 position,
                 modifiers: Modifiers::default(),

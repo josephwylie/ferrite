@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use gpui::{
-    FontWeight, HighlightStyle, Hsla, Pixels, Rems, SharedString, StyleRefinement, TextWrap, px,
+    FontWeight, HighlightStyle, Hsla, Pixels, Rems, SharedString, StyleRefinement, px,
     rems,
 };
 
@@ -43,7 +43,7 @@ pub struct TextViewStyle {
     list_bullet: StyleRefinement,
     list_ordinal: StyleRefinement,
     prose_max_width: Option<Pixels>,
-    prose_wrap: Option<TextWrap>,
+    pretty_prose: bool,
     list_hang: Option<ListHang>,
     list_item_gap: Pixels,
     link_underline_on_hover: bool,
@@ -124,7 +124,7 @@ impl PartialEq for TextViewStyle {
             && self.list_bullet == other.list_bullet
             && self.list_ordinal == other.list_ordinal
             && self.prose_max_width == other.prose_max_width
-            && self.prose_wrap == other.prose_wrap
+            && self.pretty_prose == other.pretty_prose
             && self.list_hang == other.list_hang
             && self.list_item_gap == other.list_item_gap
             && self.link_underline_on_hover == other.link_underline_on_hover
@@ -191,7 +191,7 @@ impl TextViewStyle {
             list_bullet: StyleRefinement::default(),
             list_ordinal: StyleRefinement::default(),
             prose_max_width: None,
-            prose_wrap: None,
+            pretty_prose: false,
             list_hang: None,
             list_item_gap: px(0.),
             link_underline_on_hover: false,
@@ -436,11 +436,11 @@ impl TextViewStyle {
         self
     }
 
-    /// Ferrite: where paragraphs and list items break their lines
-    /// (`TextWrap`); headings, code blocks and tables keep the inherited
-    /// wrap. `None` (the default) leaves prose on the inherited wrap too.
-    pub fn with_prose_wrap(mut self, wrap: Option<TextWrap>) -> Self {
-        self.prose_wrap = wrap;
+    /// Ferrite: a paragraph's or list item's last line of one word takes the
+    /// word before it along, if the two fit (CSS `text-wrap: pretty`).
+    /// Headings, code blocks and tables break where they are full.
+    pub fn with_pretty_prose(mut self, pretty: bool) -> Self {
+        self.pretty_prose = pretty;
         self
     }
 
@@ -468,9 +468,9 @@ impl TextViewStyle {
         self.prose_max_width
     }
 
-    /// Where prose breaks its lines, when set.
-    pub fn prose_wrap(&self) -> Option<TextWrap> {
-        self.prose_wrap
+    /// Whether prose keeps a last line from holding one word.
+    pub fn pretty_prose(&self) -> bool {
+        self.pretty_prose
     }
 
     /// The fixed list hang, when set.

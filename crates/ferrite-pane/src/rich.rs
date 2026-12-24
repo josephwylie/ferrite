@@ -518,7 +518,7 @@ impl gpui::RenderOnce for Markdown {
             text_style
         };
         let text_style =
-            text_style.with_prose_wrap(self.pretty.then_some(gpui::TextWrap::Pretty));
+            text_style.with_pretty_prose(self.pretty);
         let actions_namespace = self.id.clone();
         let (cwd, preview) = self.cache.1.borrow().clone();
         let scope = self.cache.path_scope();

@@ -619,19 +619,6 @@ impl TextViewState {
         });
     }
 
-    /// Return the window selection (anchor, cursor) in window coordinates if
-    /// this view participates in it.
-    ///
-    /// Single-view fast path: when both endpoints are anchored inside one
-    /// TextView, only that view participates (identical to the previous
-    /// per-view behavior).
-    pub(crate) fn selection_points(&self, cx: &App) -> Option<(Point<Pixels>, Point<Pixels>)> {
-        if !self.selectable {
-            return None;
-        }
-        self.selection_adapter.selection_points(cx)
-    }
-
     pub(super) fn on_action_select_all(
         &mut self,
         _: &SelectAll,
