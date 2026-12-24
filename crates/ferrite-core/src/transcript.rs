@@ -1425,11 +1425,10 @@ impl Transcript {
         Self::with_capacity(highlighter, DEFAULT_CAPACITY)
     }
 
-    /// Name the Blocks still to come from `first` on.
-    pub(crate) fn number_from(&mut self, first: Option<BlockId>) {
-        if let Some(BlockId(first)) = first {
-            self.last_id = first - 1;
-        }
+    /// Name the Blocks still to come as `replaced` named its own: from its
+    /// first on, or on from its last when it holds none.
+    pub(crate) fn number_from(&mut self, replaced: &Self) {
+        self.last_id = replaced.blocks.first().map_or(replaced.last_id, |block| block.id.0 - 1);
     }
 
     pub fn with_capacity(highlighter: Arc<dyn Highlighter>, capacity: usize) -> Self {
