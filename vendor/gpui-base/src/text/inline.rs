@@ -1026,6 +1026,70 @@ pub(super) fn highlight_fits(text: &str, ix: usize, range: &Range<usize>) -> boo
         && text.is_char_boundary(range.end)
 }
 
+/// Ferrite: what a text is shaped as. `Inline` draws it and `InlineFlow`
+/// wraps by it, so a line is as wide drawn as it was wrapped.
+pub(super) struct ShapedRuns {
+    pub(super) runs: Vec<gpui::TextRun>,
+    pub(super) pads: Vec<gpui::RunPadding>,
+    /// Kept off `runs`, which an underline would split: `Inline` paints them
+    /// per line, trimmed of the whitespace a wrap leaves at a line's end.
+    pub(super) underlines: Vec<(Range<usize>, gpui::UnderlineStyle)>,
+}
+
+/// Ferrite: `text` cut into runs by `highlights`, its inline code
+/// (`INLINE_CODE_MARK`) in `code_font` with `code_pad` either side.
+pub(super) fn shaped_runs(
+    text: &str,
+    highlights: &[(Range<usize>, HighlightStyle)],
+    text_style: &gpui::TextStyle,
+    code_font: Option<&SharedString>,
+    code_pad: Pixels,
+) -> ShapedRuns {
+    let mut runs = Vec::new();
+    let mut pads = Vec::new();
+    let mut underlines = Vec::new();
+    let mut ix = 0;
+    for (range, highlight) in highlights {
+        if !highlight_fits(text, ix, range) {
+            continue;
+        }
+        if ix < range.start {
+            runs.push(text_style.to_run(range.start - ix));
+        }
+        let mut run = text_style.clone().highlight(*highlight).to_run(range.len());
+        if highlight.fade_out == INLINE_CODE_MARK {
+            if let Some(family) = code_font {
+                run.font.family = family.clone();
+            }
+            if code_pad > px(0.) {
+                pads.push(gpui::RunPadding {
+                    range: range.clone(),
+                    pad: code_pad,
+                });
+            }
+        }
+        if let Some(underline) = run.underline.take() {
+            underlines.push((
+                range.clone(),
+                gpui::UnderlineStyle {
+                    color: Some(underline.color.unwrap_or(run.color)),
+                    ..underline
+                },
+            ));
+        }
+        runs.push(run);
+        ix = range.end;
+    }
+    if ix < text.len() {
+        runs.push(text_style.to_run(text.len() - ix));
+    }
+    ShapedRuns {
+        runs,
+        pads,
+        underlines,
+    }
+}
+
 impl Element for Inline {
     type RequestLayoutState = ();
     type PrepaintState = (Hitbox, Vec<AnyElement>);
@@ -1045,58 +1109,17 @@ impl Element for Inline {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
-        let text_style = window.text_style();
-        // Ferrite: inline code may be shaped in its own family.
-        let code_font = self.code_font.clone();
-
-        let mut runs = Vec::new();
-        // Ferrite: a padded wash lays its room out either side of each code
-        // run (`RunPadding`).
-        let pad = self.code_wash.map_or(px(0.), |wash| wash.pad);
-        let mut pads = Vec::new();
-        let mut ix = 0;
-        self.underlines.clear();
-        for (range, highlight) in self.highlights.iter() {
-            if !highlight_fits(&self.text, ix, range) {
-                continue;
-            }
-            if ix < range.start {
-                runs.push(text_style.clone().to_run(range.start - ix));
-            }
-            let mut run = text_style.clone().highlight(*highlight).to_run(range.len());
-            if let Some(family) = code_font
-                .as_ref()
-                .filter(|_| highlight.fade_out == INLINE_CODE_MARK)
-            {
-                run.font.family = family.clone();
-            }
-            if pad > px(0.) && highlight.fade_out == INLINE_CODE_MARK {
-                pads.push(gpui::RunPadding {
-                    range: range.clone(),
-                    pad,
-                });
-            }
-            // Ferrite: the underline is painted per line by `paint`, trimmed
-            // of the whitespace a wrap leaves at a line's end.
-            if let Some(underline) = run.underline.take() {
-                self.underlines.push((
-                    range.clone(),
-                    gpui::UnderlineStyle {
-                        color: Some(underline.color.unwrap_or(run.color)),
-                        ..underline
-                    },
-                ));
-            }
-            runs.push(run);
-            ix = range.end;
-        }
-        if ix < self.text.len() {
-            runs.push(text_style.to_run(self.text.len() - ix));
-        }
-
+        let shaped = shaped_runs(
+            &self.text,
+            &self.highlights,
+            &window.text_style(),
+            self.code_font.as_ref(),
+            self.code_wash.map_or(px(0.), |wash| wash.pad),
+        );
+        self.underlines = shaped.underlines;
         self.styled_text = StyledText::new(self.text.clone())
-            .with_runs(runs)
-            .with_padding(pads);
+            .with_runs(shaped.runs)
+            .with_padding(shaped.pads);
         let (layout_id, _) =
             self.styled_text
                 .request_layout(global_element_id, inspector_id, window, cx);
