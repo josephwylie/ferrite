@@ -205,9 +205,10 @@ impl<'a> ThreadView<'a> {
     }
 
     /// The rows a Pane draws of `subject`: its last, none between them
-    /// missing.
+    /// missing. Until its history is here nothing says that it starts there.
     pub fn last(&self, subject: &Subject) -> Last<'a> {
-        self.history.reader().last(subject, DRAWN_ROWS)
+        let last = self.history.reader().last(subject, DRAWN_ROWS);
+        Last { starts: last.starts && self.history_loaded(), ..last }
     }
 
     /// Every row of `subject`'s history that says something, whether this

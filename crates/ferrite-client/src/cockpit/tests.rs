@@ -3213,6 +3213,37 @@ fn a_session_file_imports_through_the_cockpits_own_door() {
     );
 }
 
+/// A Thread whose history is still on its way is not known to be blank: a
+/// session imported into its Pane leaves it.
+#[test]
+fn an_import_leaves_a_thread_that_is_still_loading() {
+    let time = ferrite_core::clock::ThreadFixture::install(ferrite_core::clock::now());
+    let (mut cockpit, fake) = cockpit("import-loading");
+    let machine = cockpit.first_machine();
+    let thread = cockpit.open(machine, Provider::Claude, main_choice()).unwrap();
+    fake.streams.borrow()[0].send(text("an answer from before")).unwrap();
+    fake.streams.borrow()[0].send(ended()).unwrap();
+    cockpit.pump();
+    // Its Pane was away for a while.
+    cockpit.draws_transcripts([]);
+    cockpit.pump();
+    time.advance(std::time::Duration::from_secs(120));
+    cockpit.pump();
+    let open = cockpit.thread(thread).unwrap();
+    assert!(!open.history_loaded(), "the premise");
+
+    let dir = scratch("import-loading-file");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("adopted.jsonl");
+    std::fs::write(&path, r#"{"type":"user","sessionId":"s","cwd":"/w","message":{"role":"user","content":"hi"}}"#)
+        .unwrap();
+    let adopted = cockpit.adopt_into(machine, Some(PaneIdentity::Thread(thread)), &path).unwrap();
+    assert!(adopted.blank_kept.is_none());
+    assert!(cockpit.threads().contains(&thread), "it was deleted");
+    let open = cockpit.thread(thread).unwrap();
+    assert!(!open.history_loaded() && !open.is_blank());
+}
+
 /// A file that is not a session file is refused by the import module —
 /// through this door, with the same readable error and no Thread.
 #[test]
