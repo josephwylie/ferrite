@@ -4,11 +4,15 @@
 
 use super::*;
 use ferrite_core::activity::{
-    Activity, ActivityEvent, ActivityLimits, AgentInfo, AgentKey, ExecutionEvent, Subject,
+    Activity, ActivityEvent, ActivityLimits, AgentInfo, AgentKey, ExecutionEvent, Look, Subject,
     TranscriptCoverage, DRAWN,
 };
 use ferrite_core::disk::slow;
 use ferrite_core::{ToolResult, TurnOutcome};
+
+/// What a long Subagent says far from its end, and last.
+const FAR_BACK: &str = "text 100.";
+const LAST: &str = "text 999.";
 
 struct Scene {
     harness: Harness,
@@ -53,6 +57,42 @@ impl Scene {
     fn child(&self, event: ExecutionEvent) {
         let id = Some(format!("{event:?}"));
         self.says(SessionEvent::Activity(ActivityEvent::Content { key: child(), id, event }));
+    }
+
+    /// A window that read a long Subagent back from `LAST` to `FAR_BACK`.
+    fn read_far_back(name: &str) -> (Self, Subject) {
+        let mut scene = Self::new(name);
+        let mut info = AgentInfo::new(child());
+        info.parent = Some(Subject::Main);
+        info.coverage = TranscriptCoverage::Live;
+        scene.says(SessionEvent::Activity(ActivityEvent::Discovered(info)));
+        let subject = Subject::Subagent(child());
+        let thread = scene.thread;
+        for said in 0..10 * DRAWN {
+            scene.child(ExecutionEvent::Text { text: format!("text {said}.\n\n") });
+        }
+        scene.window.watch(thread);
+        scene.window.until(|window| {
+            let view = window.mirrors.view(thread);
+            view.is_some_and(|view| view.activity().subject(&subject).is_some())
+        });
+        scene.window.mirrors.show(thread, &subject);
+        scene.window.say();
+        scene.window.until(|window| heard(window, thread, &subject, LAST));
+        while !heard(&scene.window, thread, &subject, FAR_BACK) {
+            let first = |window: &Window| {
+                let view = window.mirrors.view(thread).unwrap();
+                let drawn = view.drawn(&subject).unwrap();
+                let id = drawn.rows().next().unwrap().id;
+                id
+            };
+            let was = first(&scene.window);
+            scene.window.mirrors.look(thread, &subject, Look::Rows(was..=was));
+            scene.window.say();
+            scene.window.until(|window| first(window) != was);
+        }
+        assert!(!heard(&scene.window, thread, &subject, LAST));
+        (scene, subject)
     }
 
     /// End the turn, and hold what the window shows of `subject` to a replay.
@@ -256,45 +296,28 @@ fn a_subagent_shows_while_it_talks() {
 /// last, not at its end.
 #[test]
 fn a_subagent_read_far_back_shows_there_again() {
-    use ferrite_core::activity::Look;
-    let mut scene = Scene::new("page-subagent-again");
-    let mut info = AgentInfo::new(child());
-    info.parent = Some(Subject::Main);
-    info.coverage = TranscriptCoverage::Live;
-    scene.says(SessionEvent::Activity(ActivityEvent::Discovered(info)));
-    let subject = Subject::Subagent(child());
+    let (mut scene, subject) = Scene::read_far_back("page-subagent-again");
     let thread = scene.thread;
-    for said in 0..10 * DRAWN {
-        scene.child(ExecutionEvent::Text { text: format!("text {said}.\n\n") });
-    }
-    scene.window.watch(thread);
-    scene.window.until(|window| {
-        let view = window.mirrors.view(thread);
-        view.is_some_and(|view| view.activity().subject(&subject).is_some())
-    });
-    scene.window.mirrors.show(thread, &subject);
-    scene.window.say();
-    scene.window.until(|window| heard(window, thread, &subject, "text 999."));
-    let read = "text 100.";
-    while !heard(&scene.window, thread, &subject, read) {
-        let first = |window: &Window| {
-            let view = window.mirrors.view(thread).unwrap();
-            let drawn = view.drawn(&subject).unwrap();
-            let id = drawn.rows().next().unwrap().id;
-            id
-        };
-        let was = first(&scene.window);
-        scene.window.mirrors.look(thread, &subject, Look::Rows(was..=was));
-        scene.window.say();
-        scene.window.until(|window| first(window) != was);
-    }
-    assert!(!heard(&scene.window, thread, &subject, "text 999."));
-
     scene.window.unwatch();
     scene.window.watch(thread);
     scene.window.until(|window| window.openings == 2);
-    scene.window.until(|window| heard(window, thread, &subject, read));
-    assert!(!heard(&scene.window, thread, &subject, "text 999."));
+    scene.window.until(|window| heard(window, thread, &subject, FAR_BACK));
+    assert!(!heard(&scene.window, thread, &subject, LAST));
+}
+
+/// A Server that was started again, on a boot of its own, sends the Thread
+/// whole. Its rows have the names they had, so the window reads on where it
+/// was.
+#[test]
+fn a_server_started_again_leaves_the_window_where_it_read() {
+    let (mut scene, subject) = Scene::read_far_back("page-another-boot");
+    let thread = scene.thread;
+    let left = std::mem::replace(&mut scene.window, attach(&scene.harness.address));
+    scene.window.boot_id = "another boot".into();
+    scene.window.go_on(left);
+    scene.window.until(|window| window.openings == 1);
+    scene.window.until(|window| heard(window, thread, &subject, FAR_BACK));
+    assert!(!heard(&scene.window, thread, &subject, LAST));
 }
 
 /// What began when, and how long it took, is what the Server says, by a

@@ -59,12 +59,18 @@ pub struct Mirrors {
 impl Mirrors {
     /// Attached to a Server on `boot_id`: on the boot the mirrors count in,
     /// a restart that handed the boot on included, they carry on; on any
-    /// other they start over.
+    /// other they start over, but for where each is read.
     pub fn attached_to(&mut self, boot_id: &str) {
         self.unwatched.clear();
         if self.boot.as_deref() != Some(boot_id) {
+            let mut threads = std::mem::take(&mut self.threads);
+            for mirror in threads.values_mut() {
+                mirror.follower.unwatch();
+                (mirror.facts, mirror.digest) = (None, None);
+            }
             *self = Self {
                 boot: Some(boot_id.to_owned()),
+                threads,
                 ..Self::default()
             };
         }
