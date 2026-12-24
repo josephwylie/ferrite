@@ -65,7 +65,12 @@ whole machine: P-cores, unthrottled disk.
   USER_INITIATED: the pump's work is replies the operator waits for, not
   frames. A thread does not inherit its creator's QoS there, so each of
   these threads asks for its own. On Windows the threads run at
-  `THREAD_PRIORITY_ABOVE_NORMAL`. On Linux an unprivileged process cannot
+  `THREAD_PRIORITY_ABOVE_NORMAL` and opt out of power throttling
+  (`ThreadPowerThrottling`, amended 2026-12-24): Windows moves a process
+  with no window to the efficiency cores within seconds of its start, on
+  mains power and with fast cores free. The threads opt out, not the
+  process, so the Server's other work stays where Windows puts it, and no
+  affinity is set. On Linux an unprivileged process cannot
   raise itself, and the agents' nice does the work.
 - **The LaunchAgent's `ProcessType` is `Interactive`** (ADR 0025 amended).
   The man page reserves it for a job an app's responsiveness depends on;
