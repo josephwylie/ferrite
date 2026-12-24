@@ -100,6 +100,11 @@ impl Store {
 mod tests {
     use std::fs;
     use std::path::PathBuf;
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+    use std::sync::{mpsc, Arc};
+    use std::time::Duration;
+
+    use ferrite_core::thread_log::page::Place;
 
     use super::*;
     use crate::store::compat_tests::scratch;
@@ -149,5 +154,68 @@ mod tests {
         drop(making);
         deleted.wait().unwrap();
         assert!(!folder.exists());
+    }
+
+    /// Have whoever is about to write an index of `store` call `told`.
+    fn on_index(store: &Store, told: impl Fn() + Send + Sync + 'static) {
+        *lock(&store.faults().on_index) = Some(Arc::new(told));
+    }
+
+    /// The desk of a Thread that was parked may still save.
+    #[test]
+    fn a_thread_is_deleted_once_nobody_writes_its_index() {
+        let (store, threads) = unindexed("indexing-saved", 1);
+        let folder = store.dir().join(threads[0].to_string());
+        let (written, saves) = mpsc::channel();
+        let (go_on, waits) = mpsc::channel::<()>();
+        let waits = Mutex::new(waits);
+        on_index(&store, move || {
+            written.send(()).unwrap();
+            let _ = lock(&waits).recv();
+        });
+        let mut pages = store.pages(threads[0], Weak::new());
+        let desk = std::thread::spawn(move || pages.save_to(Place::at(2_000)));
+        saves.recv().unwrap();
+        let deleted = store.begin_delete(threads[0], Vec::new()).unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        let waited = deleted.poll().is_none() && folder.exists();
+        drop(go_on);
+        desk.join().unwrap();
+        deleted.wait().unwrap();
+        assert!(waited && !folder.exists());
+    }
+
+    #[test]
+    fn a_log_whose_index_panics_leaves_the_others_theirs() {
+        let (store, threads) = unindexed("indexing-panics", 3);
+        let first = AtomicBool::new(true);
+        on_index(&store, move || assert!(!first.swap(false, Relaxed), "injected panic"));
+        store.index_each();
+        let made = threads.iter().filter(|id| index_of(&store, **id).exists());
+        assert_eq!(made.count(), 2);
+        for id in threads {
+            store.delete(id).unwrap();
+        }
+    }
+
+    /// `lock` panics where a thread takes one while it gives way.
+    #[test]
+    fn the_sweep_holds_no_lock_while_it_gives_way() {
+        let (store, threads) = unindexed("indexing-gives-way", 2);
+        store.index_logs().join().expect("it takes none");
+        assert!(threads.iter().all(|id| index_of(&store, *id).exists()));
+    }
+
+    /// Nobody may open the Thread again, so the sweep clears it away.
+    #[test]
+    fn what_a_crash_left_of_an_index_goes_and_what_is_being_written_stays() {
+        let (store, threads) = unindexed("indexing-left", 1);
+        let beside = |of: u32| index_of(&store, threads[0]).with_file_name(format!("log.index.tmp-{of}-0"));
+        let [left, written] = [beside(0), beside(std::process::id())];
+        for file in [&left, &written] {
+            fs::write(file, "half").unwrap();
+        }
+        store.index_each();
+        assert!(!left.exists() && written.exists());
     }
 }

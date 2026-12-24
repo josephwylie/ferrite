@@ -254,6 +254,36 @@ mod tests {
         assert_eq!(covers(), Some(end.offset()));
     }
 
+    /// To make one reads all of the log. The pump asks on every pass.
+    #[test]
+    fn an_index_whose_making_panics_is_made_again_once_the_log_has_grown() {
+        const STEP: u64 = 20_000;
+        let dir = std::env::temp_dir().join("ferrite-engine-desk-panics");
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Store::open(&dir).unwrap().indexed_every(STEP);
+        let binding = WorkspaceBinding::Main { checkout: dir.clone() };
+        let (id, mut writer) = store.create(Provider::Claude, None, binding).unwrap();
+        let tried = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let tries = tried.clone();
+        *crate::store::worker_lock(&store.faults().on_index) = Some(Arc::new(move || {
+            tries.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            panic!("injected panic");
+        }));
+        let desk = Desk::new(store.log_pages(id, &writer));
+        let mut passes = |said: usize| {
+            writer.record_prompt(&"word ".repeat(said));
+            writer.write_now().unwrap();
+            for _ in 0..5 {
+                desk.keep_up(writer.on_disk().unwrap());
+                desk.ask(|_| ()).recv().unwrap();
+            }
+            tried.load(std::sync::atomic::Ordering::Relaxed)
+        };
+        assert_eq!(passes(STEP as usize / 4), 1);
+        assert_eq!(passes(1), 1);
+        assert_eq!(passes(STEP as usize / 4), 2);
+    }
+
     /// A Thread that says something and is read back, again and again, with
     /// logs that stay open unused for longer than a test lasts.
     fn read_back(name: &str) -> (Store, PathBuf, ThreadWriter, Desk, impl FnMut(&mut ThreadWriter, &Desk)) {

@@ -19,6 +19,7 @@ use ferrite_core::thread_log::page::Place;
 use ferrite_core::thread_log::Record;
 use ferrite_core::transcript::{Block, BlockId, Body};
 
+use super::saved::IndexFile;
 use super::track::Piece;
 use super::{LogPages, Run, CUTS, END};
 use crate::store::LogFile;
@@ -484,7 +485,10 @@ pub fn index(log: &Path) -> Result<(LogPages, Duration), LoadError> {
 /// `log`, opened by the index beside it, which is made if there is none that is
 /// good. How long it took to be read and to be written, if it was, and its size.
 pub fn kept(log: &Path) -> Result<(LogPages, [Duration; 2], u64), LoadError> {
-    let open = || LogPages::of(LogFile::at(log), Weak::new(), CUTS).kept(log, 1);
+    let open = || LogPages {
+        file: Some(IndexFile::beside(log, 1, None)),
+        ..LogPages::of(LogFile::at(log), Weak::new(), CUTS)
+    };
     let mut history = open();
     history.read_on(END)?;
     let began = Instant::now();

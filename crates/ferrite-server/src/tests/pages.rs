@@ -9,6 +9,7 @@ use ferrite_core::activity::{
 };
 use ferrite_core::disk::slow;
 use ferrite_core::pane_update::DRAWN_ROWS;
+use ferrite_core::thread_log::SCHEMA_VERSION;
 use ferrite_core::{ToolResult, TurnOutcome};
 
 struct Scene {
@@ -349,8 +350,10 @@ fn a_window_of_another_version_is_refused_before_it_sees_anything() {
         let hello = ClientMessage::Hello { generation: 1, client, capabilities, history };
         Client::attach(&harness.address, hello)
     };
-    let another = serde_json::from_value(serde_json::json!({ "pages": 0, "log": 1 })).unwrap();
-    for history in [None, Some(another)] {
+    // The second counted each place from the start of the log's file.
+    let others = [serde_json::json!({ "pages": 0, "log": 1 }), serde_json::json!({ "pages": 1, "log": SCHEMA_VERSION })];
+    let others = others.map(|other| Some(serde_json::from_value(other).unwrap()));
+    for history in [None].into_iter().chain(others) {
         let refused = says(history, vec![Capability::ParkedThreads]).err().expect("it is let go");
         assert_eq!(refused.kind(), io::ErrorKind::Unsupported);
         assert!(refused.to_string().contains("different versions"), "{refused}");

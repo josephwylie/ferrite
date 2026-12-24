@@ -2,6 +2,7 @@
 //! provider CLIs, without the identity of whatever launched Ferrite and a
 //! class below the Server's (ADR 0034).
 
+use std::cell::Cell;
 use std::ffi::OsStr;
 use std::io;
 use std::path::PathBuf;
@@ -201,9 +202,20 @@ pub fn serve_the_operator() {
     }
 }
 
+thread_local! {
+    static GIVES_WAY: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether the calling thread runs in the time that all else leaves
+/// (`give_way`).
+pub fn gives_way() -> bool {
+    GIVES_WAY.get()
+}
+
 /// Marks the current thread as doing what nobody waits for: it runs in the
 /// time that all else leaves.
 pub fn give_way() {
+    GIVES_WAY.set(true);
     #[cfg(target_os = "macos")]
     // SAFETY: the call takes plain values and affects only this thread.
     unsafe {

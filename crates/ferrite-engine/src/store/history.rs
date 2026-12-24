@@ -11,7 +11,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io;
 use std::ops::{Range, RangeInclusive};
-use std::path::Path;
 use std::sync::Weak;
 use std::time::Duration;
 
@@ -21,6 +20,7 @@ use ferrite_core::thread_log::page::{
     Answer, Held, Lacked, Older, Opening, Page, Place, Question, Rows, Span,
 };
 use ferrite_core::transcript::BlockId;
+use ferrite_core::ThreadId;
 use serde::{Deserialize, Serialize};
 
 use index::Index;
@@ -29,7 +29,7 @@ use saved::IndexFile;
 use track::Track;
 
 use super::waiting::Unwritten;
-use super::{log::Log as Writer, LogFile};
+use super::{log::Log as Writer, LogFile, Store};
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod check;
@@ -153,10 +153,11 @@ impl LogPages {
         }
     }
 
-    /// These, with their index kept beside the log, which is at `log`, and
-    /// saved each time that has grown by `step`.
-    pub(super) fn kept(self, log: &Path, step: u64) -> Self {
-        Self { file: Some(IndexFile::beside(log, step)), ..self }
+    /// These, with their index kept beside the log, which is that of `thread`,
+    /// and saved each time that has grown by `step`.
+    pub(super) fn kept(self, store: &Store, thread: ThreadId, step: u64) -> Self {
+        let whose = Some((store.shared.clone(), thread));
+        Self { file: Some(IndexFile::beside(&store.log_path(thread), step, whose)), ..self }
     }
 
     /// Where the log has to end before its index is to be saved (`save`).

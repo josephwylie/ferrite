@@ -2,6 +2,7 @@
 //! whichever line it was saved at, and whatever became of either file.
 
 use std::fs;
+use std::sync::atomic::Ordering::Relaxed;
 
 use ferrite_core::checkout::WorkspaceBinding;
 use ferrite_core::clock::ThreadFixture;
@@ -9,12 +10,12 @@ use ferrite_core::provider::Provider;
 use ferrite_core::ThreadId;
 use serde_json::Value;
 
-use super::saved::{hash, FOLD};
+use super::saved::FOLD;
 use super::tests::read;
 use super::world::World;
 use super::*;
-use crate::store::compat_tests::{plant, scratch, FIXTURES};
-use crate::store::Store;
+use crate::store::compat_tests::{amend, plant, scratch, FIXTURES};
+use crate::store::{worker_lock as store_lock, Store};
 
 /// All that `pages` would save.
 fn saved(pages: &LogPages) -> String {
@@ -107,7 +108,7 @@ const CUT: Cuts = Cuts { page: 2_000, piece: 300 };
 
 /// The log of `id` with its index beside it, saved whenever that grew.
 fn kept(store: &Store, id: ThreadId) -> LogPages {
-    LogPages::of(store.log_file(id), Weak::new(), CUT).kept(&store.log_path(id), 1)
+    LogPages::of(store.log_file(id), Weak::new(), CUT).kept(store, id, 1)
 }
 
 /// Read all of the log and save its index.
@@ -193,6 +194,7 @@ fn an_index_is_used_only_of_the_log_it_was_made_of() {
         ("another fold", false, |_, index| {
             rewrite(index, &format!("\"fold\":{FOLD}"), &format!("\"fold\":{}", FOLD - 1));
         }),
+        ("another build's fold", false, |_, index| rewrite(index, env!("FERRITE_FOLDS_AS"), "another")),
         ("longer pieces", false, |_, index| rewrite(index, "\"piece\":300", "\"piece\":301")),
         ("a log cut short", false, |log, _| log.truncate(half(log))),
         ("a log a byte short", false, |log, _| log.truncate(log.len() - 1)),
@@ -279,7 +281,7 @@ fn a_line_damaged_in_the_middle_of_a_log_has_it_read_whole_again() {
 }
 
 /// What a crash leaves of an index that is written, however much that is, is
-/// not taken for one, and is written over.
+/// not taken for one.
 #[test]
 fn a_crash_while_an_index_is_written_leaves_the_one_before() {
     let _still = ThreadFixture::install(chrono::Local::now());
@@ -287,17 +289,15 @@ fn a_crash_while_an_index_is_written_leaves_the_one_before() {
     let id = World::write(&store, 6, 8);
     keep(&store, id);
     let index = fs::read(index_of(&store, id)).unwrap();
-    let unnamed = index_of(&store, id).with_extension("index.tmp");
+    let left = index_of(&store, id).with_file_name("log.index.tmp-0-0");
     for part in 0..=16 {
-        fs::write(&unnamed, &index[..index.len() * part / 16]).unwrap();
+        fs::write(&left, &index[..index.len() * part / 16]).unwrap();
         let mut pages = kept(&store, id);
         pages.read_on(END).unwrap();
         assert!(pages.from_file, "{part} sixteenths were written");
     }
-    fs::remove_file(index_of(&store, id)).unwrap();
-    keep(&store, id);
-    assert!(fs::read(index_of(&store, id)).unwrap() == index);
-    assert!(!unnamed.exists());
+    drop(store.writer(id).unwrap());
+    assert_eq!(unnamed(&store, id), [""; 0], "whoever opens the Thread clears it away");
 }
 
 /// A line that waits for the disk may yet be refused, and say nothing there.
@@ -308,7 +308,7 @@ fn an_index_covers_no_line_that_is_still_to_be_written() {
     let (id, mut writer) = store.create(Provider::Claude, None, binding).unwrap();
     writer.stick(true);
     writer.record_prompt("not there yet");
-    let mut pages = store.log_pages_cut(id, &writer, CUT).kept(&store.log_path(id), 1);
+    let mut pages = store.log_pages_cut(id, &writer, CUT).kept(&store, id, 1);
     pages.save_to(writer.end());
     assert!(!index_of(&store, id).exists());
     writer.stick(false);
@@ -318,31 +318,108 @@ fn an_index_covers_no_line_that_is_still_to_be_written() {
     assert!(index_of(&store, id).exists());
 }
 
-/// The index of one log, cut anywhere, is the bytes it always was, or the fold
-/// has another number (`FOLD`). Where this fails, the number goes up by one and
-/// both are written down here: an index that an earlier Ferrite left must not
-/// be taken for one of this fold.
+/// How far the index beside the log of `id` covers it.
+fn covers(store: &Store, id: ThreadId) -> u64 {
+    let index = fs::read_to_string(index_of(store, id)).unwrap();
+    let head: Value = serde_json::from_str(index.lines().next().unwrap()).unwrap();
+    head["end"].as_u64().unwrap()
+}
+
+/// What is beside the log of `id` and was to become an index.
+fn unnamed(store: &Store, id: ThreadId) -> Vec<String> {
+    let files = fs::read_dir(store.log_path(id).parent().unwrap()).unwrap();
+    let names = files.map(|file| file.unwrap().file_name().into_string().unwrap());
+    names.filter(|name| name.starts_with("log.index.")).collect()
+}
+
+/// The desk of a Thread that was parked may still save as the next one does,
+/// and so may the sweep.
 #[test]
-fn the_fold_has_its_number() {
-    let at = chrono::DateTime::from_timestamp(1_800_000_000, 0).unwrap();
-    let _still = ThreadFixture::install(at.into());
-    // Six made-up Threads, one after another, with every kind of line.
-    let log = include_str!("../../../tests/fixtures/folded.jsonl").replace('\r', "");
-    let store = Store::open(scratch("kept-fold")).unwrap();
-    let id = ThreadId::new(5);
-    let mut indexes = Vec::new();
-    for piece in [1, 2_000] {
-        plant(store.dir(), 5, &log);
-        let mut pages = LogPages::of(store.log_file(id), Weak::new(), Cuts { page: 1, piece });
-        let ends = log.split_inclusive('\n').skip(1).scan(Place::FIRST.offset(), |end, line| {
-            *end += line.len() as u64;
-            Some(*end)
+fn an_index_that_several_write_at_once_is_good() {
+    let _still = ThreadFixture::install(chrono::Local::now());
+    let store = Store::open(scratch("kept-several")).unwrap();
+    let id = World::write(&store, 6, 12);
+    keep(&store, id);
+    let whole = covers(&store, id);
+    for round in 0..40 {
+        fs::remove_file(index_of(&store, id)).unwrap();
+        let read = [1, 2, 3, 4].map(|quarters| {
+            let mut pages = kept(&store, id);
+            pages.read_on(Place::at(whole * quarters / 4)).unwrap();
+            pages
         });
-        for end in ends.collect::<Vec<_>>().into_iter().rev().step_by(25).rev() {
-            pages.read_on(Place::at(end)).unwrap();
-            indexes.push(saved(&pages));
-        }
+        std::thread::scope(|scope| {
+            for mut pages in read {
+                scope.spawn(move || pages.save());
+            }
+        });
+        let mut pages = kept(&store, id);
+        pages.read_on(END).unwrap();
+        assert!(pages.from_file, "round {round}");
+        assert_eq!(covers(&store, id), whole, "round {round}");
+        assert_eq!(unnamed(&store, id), [""; 0], "round {round}");
     }
-    let indexes: Vec<_> = indexes.iter().map(String::as_bytes).collect();
-    assert_eq!((FOLD, hash(&indexes).as_str()), (1, "1c92ea027713a0bce866906d275d33cc4f1b3f970afb6dba295d5a1f7eb95f4f"));
+}
+
+#[test]
+fn an_index_that_cannot_be_put_in_its_place_is_taken_off_the_disk() {
+    let _still = ThreadFixture::install(chrono::Local::now());
+    let store = Store::open(scratch("kept-refused")).unwrap();
+    let id = World::write(&store, 6, 8);
+    fs::create_dir(index_of(&store, id)).unwrap();
+    keep(&store, id);
+    assert_eq!(unnamed(&store, id), [""; 0]);
+}
+
+/// The next line of the log needs that room more.
+#[test]
+fn an_index_is_not_written_where_little_room_is_left() {
+    let _still = ThreadFixture::install(chrono::Local::now());
+    let store = Store::open(scratch("kept-full")).unwrap();
+    let id = World::write(&store, 6, 8);
+    *store_lock(&store.faults().free) = Some(1_000_000);
+    keep(&store, id);
+    assert!(!index_of(&store, id).exists());
+    *store_lock(&store.faults().free) = None;
+    keep(&store, id);
+    assert!(index_of(&store, id).exists());
+}
+
+/// Whoever comes last may have read less of the log.
+#[test]
+fn an_index_does_not_take_the_place_of_one_that_covers_more() {
+    let _still = ThreadFixture::install(chrono::Local::now());
+    let store = Store::open(scratch("kept-more")).unwrap();
+    let id = World::write(&store, 6, 12);
+    let mut early = kept(&store, id);
+    early.read_on(Place::at(2_000)).unwrap();
+    keep(&store, id);
+    let whole = covers(&store, id);
+    early.save();
+    assert_eq!(covers(&store, id), whole);
+    // Unless that is of a log that is there no more.
+    let log = fs::read(store.log_path(id)).unwrap();
+    fs::write(store.log_path(id), &log[..half(&log)]).unwrap();
+    keep(&store, id);
+    assert!(covers(&store, id) < whole);
+}
+
+/// A line that was read and then refused has all that was read let go.
+#[test]
+fn a_change_the_disk_refused_leaves_the_index_there_was() {
+    let store = Store::open(scratch("kept-taken-back")).unwrap();
+    let binding = WorkspaceBinding::Main { checkout: "/fixture/repo".into() };
+    let (id, mut writer) = store.create(Provider::Claude, None, binding).unwrap();
+    let mut pages = store.log_pages_cut(id, &writer, CUT).kept(&store, id, 1);
+    writer.record_prompt("said");
+    writer.write_fully().unwrap();
+    pages.save_to(writer.end());
+    let before = covers(&store, id);
+    writer.record_prompt(&"and said ".repeat(5_000));
+    writer.write_fully().unwrap();
+    pages.read_on(writer.end()).unwrap();
+    store.faults().fail_commit.store(true, Relaxed);
+    amend(&mut writer, |facts| facts.title = Some("refused".into())).unwrap_err();
+    pages.save();
+    assert!(covers(&store, id) >= before);
 }

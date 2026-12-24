@@ -236,27 +236,19 @@ mod tests {
         assert_eq!(quotes(&loaded, &here(1)), Some(vec!["here".to_string()]));
     }
 
+    /// Such a file names a row by another count, and would lead to a wrong one.
     #[test]
-    fn a_file_saved_before_machines_reads_as_this_computers() {
-        let dir = scratch("v1");
+    fn a_file_from_before_rows_were_named_as_now_is_no_sources() {
+        let dir = scratch("earlier");
         fs::create_dir_all(&dir).unwrap();
-        fs::write(
-            dir.join(CitedSources::FILE),
+        for earlier in [
             r#"{"version":1,"threads":{"3":{"first":7}}}"#,
-        )
-        .unwrap();
-        let loaded = CitedSources::load(&dir);
-        loaded.save(&dir).unwrap();
-        let rewritten = fs::read_to_string(dir.join(CitedSources::FILE)).unwrap();
-        let _ = fs::remove_dir_all(&dir);
-        assert_eq!(
-            loaded.of(&here(3)).and_then(|kept| kept.get("first")),
-            Some(&block(7))
-        );
-        assert_eq!(
-            rewritten,
-            r#"{"version":2,"threads":[{"machine":null,"thread":3,"sources":{"first":7}}]}"#
-        );
+            r#"{"version":2,"threads":[{"machine":null,"thread":3,"sources":{"first":[7000,0]}}]}"#,
+        ] {
+            fs::write(dir.join(CitedSources::FILE), earlier).unwrap();
+            assert_eq!(CitedSources::load(&dir).of(&here(3)), None, "{earlier}");
+        }
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

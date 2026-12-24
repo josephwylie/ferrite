@@ -15,10 +15,12 @@ use std::fs;
 use std::io;
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use ferrite_core::activity::Roster;
 use ferrite_core::disk::{pump, rename_over};
 use ferrite_core::thread_log::page::{Page, Place};
+use ferrite_core::ThreadId;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
@@ -28,6 +30,7 @@ use super::log::Log;
 use super::track::Track;
 use super::Run;
 use crate::store::resumption::Resumption;
+use crate::store::Shared;
 
 /// Which fold made an index. Another number wherever the same log would give
 /// another one: how it is folded, parted into pieces, or written down.
@@ -120,6 +123,8 @@ impl<'de> Deserialize<'de> for Filed {
 /// The file that has the index of one log, or will.
 pub(super) struct IndexFile {
     path: PathBuf,
+    /// The Store it is in, and whose it is. `None`: a log by itself has one.
+    whose: Option<(Arc<Shared>, ThreadId)>,
     /// How far a log grows, at least, before its index is saved again.
     step: u64,
     /// How far the log goes, at least, before this is written.
@@ -129,9 +134,10 @@ pub(super) struct IndexFile {
 }
 
 impl IndexFile {
-    pub fn beside(log: &Path, step: u64) -> Self {
+    pub fn beside(log: &Path, step: u64, whose: Option<(Arc<Shared>, ThreadId)>) -> Self {
         Self {
             path: log.with_file_name("log.index"),
+            whose,
             step,
             due: step,
             bad: false,
@@ -197,6 +203,10 @@ impl IndexFile {
         saved: &Saved<&Tracks, &Resumption>,
     ) -> io::Result<()> {
         pump::waits();
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some((shared, _)) = &self.whose {
+            shared.faults.index_begun();
+        }
         let rest = serde_json::to_vec(saved)?;
         let head = Head {
             fold: FOLD,

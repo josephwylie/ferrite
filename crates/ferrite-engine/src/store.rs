@@ -327,7 +327,14 @@ pub struct Faults {
     pub panic_writer: std::sync::atomic::AtomicBool,
     /// Panic whoever syncs one.
     pub panic_sync: std::sync::atomic::AtomicBool,
+    /// Called as each index is about to be written.
+    pub on_index: std::sync::Mutex<Option<OnIndex>>,
+    /// What the disk has left, as whoever writes an index is told.
+    pub free: std::sync::Mutex<Option<u64>>,
 }
+
+#[cfg(any(test, feature = "test-support"))]
+pub type OnIndex = std::sync::Arc<dyn Fn() + Send + Sync>;
 
 /// The steps of putting a rewritten log in place, for fault injection.
 #[cfg(any(test, feature = "test-support"))]
@@ -347,6 +354,13 @@ pub enum ReplaceStep {
 impl Faults {
     fn panic_if(&self, set: &std::sync::atomic::AtomicBool) {
         assert!(!set.load(std::sync::atomic::Ordering::Relaxed), "injected panic");
+    }
+
+    fn index_begun(&self) {
+        let told = worker::lock(&self.on_index).clone();
+        if let Some(told) = told {
+            told();
+        }
     }
 
     pub fn fail_replace_at(&self, step: Option<ReplaceStep>) {
@@ -2224,7 +2238,7 @@ impl Store {
     fn pages(&self, id: ThreadId, writer: std::sync::Weak<Log>) -> LogPages {
         // One that may not write here reads the index another keeps.
         let step = self.writable().map_or(u64::MAX, |()| self.index_step);
-        LogPages::of(self.log_file(id), writer, self.cuts).kept(&self.log_path(id), step)
+        LogPages::of(self.log_file(id), writer, self.cuts).kept(self, id, step)
     }
 
     /// Thread `id`'s log, to be opened for reading when it is read.

@@ -244,7 +244,7 @@ mod tests {
     use crate::draft_content::MarkedImage;
     use crate::project::ProjectId;
     use crate::provider::{Provider, ProviderChoice};
-    use crate::replies::Reply;
+    use crate::replies::{Reply, Source};
 
     fn scratch(name: &str) -> std::path::PathBuf {
         std::env::temp_dir().join(format!("ferrite-drafts-{name}-{}", std::process::id()))
@@ -444,6 +444,34 @@ mod tests {
         let drafts = Drafts::load(&dir);
         assert_eq!(drafts.thread(&here(3)), Some(&words("left here")));
         assert_eq!(drafts.thread(&on_box(3)), None);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The third version names the row a passage was cited from by another
+    /// count, which would lead to a wrong one. The words stay.
+    #[test]
+    fn a_draft_from_before_rows_were_named_as_now_cites_no_row() {
+        let dir = scratch("version3");
+        let cited = |text: &str| DraftContent {
+            replies: vec![Reply::new("quoted", "why").cited_from(Source {
+                thread: ThreadId::new(3),
+                block: serde_json::from_str("[7000,0]").unwrap(),
+            })],
+            ..words(text)
+        };
+        let mut drafts = Drafts::default();
+        drafts.keep_thread(here(3), cited("left here"));
+        drafts.save(&dir).unwrap();
+        assert_eq!(Drafts::load(&dir), drafts);
+
+        let file = dir.join(Drafts::FILE);
+        let saved = fs::read_to_string(&file).unwrap();
+        let version = format!("\"version\":{}", Drafts::VERSION);
+        fs::write(&file, saved.replacen(&version, "\"version\":3", 1)).unwrap();
+        let kept = Drafts::load(&dir);
+        let content = kept.thread(&here(3)).unwrap();
+        assert_eq!(content.text, "left here");
+        assert_eq!(content.replies, [Reply::new("quoted", "why")]);
         fs::remove_dir_all(&dir).unwrap();
     }
 
