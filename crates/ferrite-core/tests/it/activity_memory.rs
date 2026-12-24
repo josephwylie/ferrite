@@ -424,3 +424,39 @@ fn a_thought_streamed_between_progress_reports_trims_without_rebuilding() {
         .count();
     assert!(thoughts > 0, "the newest thoughts are retained");
 }
+
+/// The minute passes, or a server reports, while an answer streams. The
+/// finished answer says the same words again, and must not have the history
+/// made anew: every row would be drawn afresh under the reader.
+#[test]
+fn an_answer_streamed_past_a_minute_ends_without_rebuilding() {
+    use ferrite_core::transcript::Input;
+    use ferrite_core::SessionEvent;
+    let main = |input| ActivityInput::Main { input, at: Instant::now() };
+    for between in [
+        Input::ClockObservation { at: "2026-12-24T07:59:00+10:30".into() },
+        Input::Event(SessionEvent::McpServers { servers: Vec::new() }),
+    ] {
+        let mut activity = Activity::new(ActivityLimits::default());
+        activity.apply(ActivityInput::Connect { generation: 1 });
+        let say = |event| ActivityInput::Observe {
+            generation: 1,
+            event: ActivityEvent::MainContent { id: Some("answer".into()), event },
+            at: Instant::now(),
+        };
+        let words = |activity: &Activity| -> String {
+            let view = activity.view();
+            let blocks = view.main().transcript().blocks();
+            blocks.iter().filter_map(|block| block.markdown.clone()).collect()
+        };
+        activity.apply(say(ExecutionEvent::TextDelta { text: "Tides ".into() }));
+        activity.apply(main(between.clone()));
+        activity.apply(say(ExecutionEvent::TextDelta { text: "turn.".into() }));
+        let revision = activity.view().main().revision();
+        activity.apply(say(ExecutionEvent::TextSnapshot { text: "Tides turn.".into() }));
+        assert_eq!(activity.view().main().revision(), revision, "the same words, past {between:?}");
+        assert_eq!(words(&activity), "Tides turn.");
+        activity.apply(say(ExecutionEvent::TextSnapshot { text: "Tides turned.".into() }));
+        assert_eq!(words(&activity), "Tides turned.", "other words replace them");
+    }
+}
