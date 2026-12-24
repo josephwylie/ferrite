@@ -660,3 +660,23 @@ fn a_thread_whose_first_words_are_a_notice_has_a_live_transcript() {
         .then([Step::Attach(3)])
         .lives();
 }
+
+#[test]
+fn a_message_after_what_is_told_of_before_starts_its_own_paragraph() {
+    let says = |text: &str| ExecutionEvent::TextDelta { text: text.into() };
+    let whole = ExecutionEvent::TextSnapshot {
+        text: "\nand this".into(),
+    };
+    Story::new()
+        .then([Step::Open, Step::Connect])
+        .agent(Some("found"), says("found"))
+        .agent(None, started("call"))
+        .activity(ActivityEvent::HistoryContent {
+            key: named("agent"),
+            id: Some("before".into()),
+            event: ExecutionEvent::Text { text: "was".into() },
+        })
+        .agent(Some("next"), whole)
+        .agent(None, started("next call"))
+        .lives();
+}

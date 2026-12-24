@@ -482,6 +482,7 @@ impl Activity {
         if goes_on {
             state.status = standing.status;
             state.last_status = standing.last_status;
+            state.last_item.clone_from(&standing.last_item);
             state.transcript.set_unseen();
             state.transcript.go_on_from(standing.transcript.clone());
             state.start = Some(Start {
