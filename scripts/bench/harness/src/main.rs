@@ -94,6 +94,21 @@ const METRICS: &[Metric] = &[
                 what: "into one answer that already holds 40 KB of Markdown prose",
                 run: || scenarios::stream(Transcript::LongAnswer, 0),
             },
+            Case {
+                name: "tail1k",
+                what: "into one paragraph that already holds 1 KB after its only file chip",
+                run: || scenarios::stream(Transcript::Tail(1_000), 0),
+            },
+            Case {
+                name: "tail2k",
+                what: "the same, 2 KB",
+                run: || scenarios::stream(Transcript::Tail(2_000), 0),
+            },
+            Case {
+                name: "tail4k",
+                what: "the same, 4 KB",
+                run: || scenarios::stream(Transcript::Tail(4_000), 0),
+            },
         ],
     },
     Metric {

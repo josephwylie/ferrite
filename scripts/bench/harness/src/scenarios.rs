@@ -24,6 +24,9 @@ pub enum Transcript {
     Easy,
     /// `LONG_ANSWER` bytes of prose already in the streamed answer.
     LongAnswer,
+    /// One paragraph: a file chip, then this many bytes of prose and inline
+    /// code already in the streamed answer.
+    Tail(usize),
 }
 
 const LONG_ANSWER: usize = 40_000;
@@ -97,6 +100,18 @@ pub fn stream(transcript: Transcript, parked: usize) -> Sample {
                 text: "Looking at the reconcile path now.\n\n".into(),
             },
         )),
+        Transcript::Tail(bytes) => {
+            let mut text = format!("The change in `{}` moves one row.", fixture::checkout_files()[0]);
+            let mut call = 0;
+            while text.len() < bytes {
+                text.push_str(&format!(
+                    " Then `reconcile_{call}` hands `Vec<Block>` over once, and `sync_members` reads it only when the row moved."
+                ));
+                call += 1;
+            }
+            text.push(' ');
+            events.push(fixture::main_content(STREAMED_ID, ExecutionEvent::TextDelta { text }));
+        }
         Transcript::LongAnswer => {
             let mut prose = String::new();
             for paragraph in 0.. {
@@ -138,7 +153,10 @@ pub fn stream(transcript: Transcript, parked: usize) -> Sample {
     for delta in 0..DELTAS {
         let word = format!("w{delta:04}");
         let sent = Instant::now();
-        let text = format!(" {word}");
+        let text = match transcript {
+            Transcript::Tail(_) if delta % 4 == 0 => format!(" `{word}`"),
+            _ => format!(" {word}"),
+        };
         Served::feed(&feeds, thread, fixture::main_content(STREAMED_ID, ExecutionEvent::TextDelta { text }));
         let mut busy = Duration::ZERO;
         loop {
@@ -201,6 +219,7 @@ pub fn stream(transcript: Transcript, parked: usize) -> Sample {
             Transcript::Heavy => "200 Blocks",
             Transcript::Easy => "2 Blocks",
             Transcript::LongAnswer => "one answer of over 40 KB",
+            Transcript::Tail(_) => "one paragraph, its file chip first",
         },
     );
     sample

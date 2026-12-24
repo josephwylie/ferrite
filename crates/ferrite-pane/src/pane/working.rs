@@ -645,7 +645,7 @@ mod tests {
                     .child(counting_clock(now, "wide-clock", |_| "48s".to_owned()))
             }
         }
-        let mut cx = gpui::HeadlessAppContext::new(Arc::new(crate::rich::WideCode));
+        let mut cx = gpui::HeadlessAppContext::new(Arc::new(crate::rich::WideCode::default()));
         cx.update(crate::pane::init_components);
         let window = cx
             .open_window(gpui::size(px(400.), px(100.)), |_, cx| cx.new(|_| Two))
