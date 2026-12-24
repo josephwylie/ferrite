@@ -149,7 +149,7 @@ impl Roster {
     }
 
     /// Know what this says, in an Activity that knows nothing yet.
-    fn seat(self, activity: &mut Activity) {
+    pub(super) fn seat(self, activity: &mut Activity) {
         for (now, given_up) in &self.names {
             let aliases = given_up.iter().map(|name| (name.clone(), now.clone()));
             activity.aliases.extend(aliases);

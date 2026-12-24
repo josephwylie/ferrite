@@ -201,6 +201,29 @@ pub fn serve_the_operator() {
     }
 }
 
+/// Marks the current thread as doing what nobody waits for: it runs in the
+/// time that all else leaves.
+pub fn give_way() {
+    #[cfg(target_os = "macos")]
+    // SAFETY: the call takes plain values and affects only this thread.
+    unsafe {
+        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0);
+    }
+    #[cfg(target_os = "linux")]
+    // SAFETY: as above. Linux has 0 mean this thread, not its process.
+    unsafe {
+        libc::setpriority(libc::PRIO_PROCESS, 0, 10);
+    }
+    #[cfg(windows)]
+    // SAFETY: GetCurrentThread's pseudo-handle is always valid here.
+    unsafe {
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_LOWEST,
+        };
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+    }
+}
+
 /// Markers a Ferrite started from inside an agent or a terminal inherits
 /// and must not hand on: they say "you are a child of that agent Session"
 /// or "you are in that terminal pane", and a Session Ferrite starts is
