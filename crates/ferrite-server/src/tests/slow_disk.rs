@@ -180,7 +180,8 @@ fn a_keystroke_is_answered_while_a_slow_log_opens() {
 /// what is asked of the log meanwhile is answered.
 #[test]
 fn a_keystroke_is_answered_while_a_log_that_was_read_closes() {
-    let waited = measure("disk-typing-closes", Duration::ZERO, |mut stage| {
+    let at_once = Tuning { linger: Some(Duration::ZERO), ..Tuning::default() };
+    let waited = measure_tuned("disk-typing-closes", Duration::ZERO, at_once, |mut stage| {
         stage.end_turn();
         stage.go();
         let store = stage.harness.dir.join("threads");
@@ -403,10 +404,14 @@ struct Waited {
 }
 
 fn measure(name: &str, delay: Duration, act: fn(Stage)) -> Waited {
+    measure_tuned(name, delay, Tuning::default(), act)
+}
+
+fn measure_tuned(name: &str, delay: Duration, tuning: Tuning, act: fn(Stage)) -> Waited {
     let (ready, staged) = mpsc::channel();
     let (probing, probed) = mpsc::channel();
     let name = name.to_string();
-    let acting = std::thread::spawn(move || act(Stage::set(&name, delay, ready, probed)));
+    let acting = std::thread::spawn(move || act(Stage::set(&name, delay, tuning, ready, probed)));
     let (address, pump, beside) = staged.recv_timeout(PATIENCE).unwrap();
     let mut other = attach(&address);
     let mut keystroke = 0;
@@ -456,12 +461,13 @@ impl Stage {
     fn set(
         name: &str,
         delay: Duration,
+        tuning: Tuning,
         ready: Sender<(PathBuf, std::thread::ThreadId, ThreadId)>,
         probed: Receiver<()>,
     ) -> Self {
         // No row restarts it: what it would start is gone.
         let gone = Box::new(|server: &mut Server| server.info.executable = "gone".into());
-        let harness = serve_configured(scratch(name), None, Tuning::default(), gone);
+        let harness = serve_configured(scratch(name), None, tuning, gone);
         let mut window = attach(&harness.address);
         let (beside, _) = open(&mut window, &harness);
         let (thread, provider) = open(&mut window, &harness);
@@ -959,7 +965,7 @@ fn a_slow_disk_holds_a_launch_and_a_stop() {
 
         let (ready, _staged) = mpsc::channel();
         let (_probing, probed) = mpsc::channel();
-        let mut stage = Stage::set(&format!("disk-stop-{}", delay.as_millis()), delay, ready, probed);
+        let mut stage = Stage::set(&format!("disk-stop-{}", delay.as_millis()), delay, Tuning::default(), ready, probed);
         stage.rest();
         slow::delay(delay);
         stage.end_turn();

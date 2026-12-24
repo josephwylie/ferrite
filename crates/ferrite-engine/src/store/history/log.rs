@@ -2,6 +2,7 @@
 //! on the disk, so that reading it writes nothing.
 
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
+use std::time::Duration;
 
 use ferrite_core::header::LoadError;
 use ferrite_core::thread_log::page::{Line, Place};
@@ -9,15 +10,15 @@ use ferrite_core::thread_log::{Header, LogRecord, SCHEMA_VERSION};
 use serde::de::DeserializeOwned;
 
 use super::Run;
-use crate::store::{LogFile, LogRead};
+use crate::store::{open, LogFile, LogRead};
 
 /// How much is read of a log at a time as it is read on.
 const READ: u64 = 256 * 1024;
 
 pub(super) struct Log {
-    on_disk: LogFile,
-    /// `None` while nobody reads it, for an open file is one Windows may not
-    /// delete, and while there is none.
+    pub on_disk: LogFile,
+    /// `None` once nobody read it for a while (`open`), and while there is
+    /// none.
     pub file: Option<LogRead>,
     /// How long its header is, which no place counts (`Place`).
     header: u64,
@@ -46,6 +47,15 @@ impl Log {
             self.file = Some(file);
         }
         Ok(())
+    }
+
+    /// How long its file stays open if nobody reads it: no longer once a read
+    /// of it failed.
+    pub fn lingers(&self) -> Duration {
+        match &self.file {
+            Some(file) if !file.failed.get() => open::lingers(self.on_disk.linger),
+            _ => Duration::ZERO,
+        }
     }
 
     pub fn close(&mut self) {

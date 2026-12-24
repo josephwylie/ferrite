@@ -488,12 +488,15 @@ fn serve(name: &str, gate: Option<Arc<Mutex<Receiver<()>>>>) -> Harness {
 struct Tuning {
     /// How far a window may fall behind ([`link::LAGGED_BYTES`]).
     lag_bytes: usize,
+    /// How long a log's files stay open unused (`Store::lingering`).
+    linger: Option<Duration>,
 }
 
 impl Default for Tuning {
     fn default() -> Self {
         Self {
             lag_bytes: link::LAGGED_BYTES,
+            linger: None,
         }
     }
 }
@@ -554,6 +557,10 @@ fn launch(
     let server = std::thread::spawn(move || {
         let id = server_id::open(&store).unwrap();
         let store = Store::open(&store).unwrap();
+        let store = match tuning.linger {
+            Some(linger) => store.lingering(linger),
+            None => store,
+        };
         let given = crate::subagents::given(Arc::clone(&server_peers));
         let (engine, reopen, carried) =
             handoff::start(store, Box::new(spawn), given, taken).unwrap();
@@ -1367,7 +1374,7 @@ fn a_decision_closes_for_every_window_with_why() {
 /// connection's own thread and crosses in pieces that never count as lag.
 #[test]
 fn a_history_larger_than_the_lag_limit_still_arrives() {
-    let tuning = Tuning { lag_bytes: 1 << 20 };
+    let tuning = Tuning { lag_bytes: 1 << 20, ..Tuning::default() };
     let harness = serve_tuned(scratch("large"), None, tuning);
     let mut steady = attach(&harness.address);
     let (thread, provider) = open(&mut steady, &harness);
