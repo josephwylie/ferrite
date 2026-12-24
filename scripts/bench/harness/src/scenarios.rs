@@ -506,8 +506,11 @@ pub enum Before {
     /// Another client had the Server revive the Thread, which holds it for
     /// 60 s: the click finds it in memory.
     Revived,
-    /// The Server has listed the Thread as parked and read no more of it.
+    /// The Server has listed the Thread as parked and read no more of it. One
+    /// before it left the index beside the log.
     Parked,
+    /// The same, and there is no index.
+    Unindexed,
 }
 
 /// A window beside `kept`'s long Thread, which it does not show yet.
@@ -527,6 +530,9 @@ fn beside(kept: &Path, before: Before) -> Beside {
     let dir = fixture::scratch("switch");
     let store = dir.join("threads");
     fixture::copy_dir(&kept.join("threads"), &store);
+    if before == Before::Parked {
+        fixture::index(&store);
+    }
     let checkout = fixture::checkout();
     let server = ServerProcess::start(&store);
     let (_, witness) = window_welcome(&store, Instant::now()).expect("the Server never answered");
@@ -543,7 +549,7 @@ fn beside(kept: &Path, before: Before) -> Beside {
     core.focus_thread(shown);
     let mut window = Window::open(core);
     window.run_for(Duration::from_millis(1_500));
-    if before == Before::Parked {
+    if before != Before::Revived {
         window.click("nav-shelf-parked");
         window.run_for(Duration::from_millis(1_000));
     }
@@ -603,7 +609,7 @@ pub fn switch(kept: PathBuf, before: Before) -> Sample {
     }
     window.shot("switch-before");
     let this = std::process::id();
-    let opened = (before == Before::Parked).then(|| {
+    let opened = (before != Before::Revived).then(|| {
         let load = threads::Load::of(server.id());
         std::thread::spawn(move || (first_open(witness, long), load.busiest_ms()))
     });
@@ -888,6 +894,7 @@ pub fn server_start(kept: PathBuf) -> Sample {
     let dir = fixture::scratch("server");
     let store = dir.join("threads");
     fixture::copy_dir(&kept.join("threads"), &store);
+    fixture::index(&store);
     let ferrited = std::env::current_exe()
         .expect("the bench's own path")
         .with_file_name("ferrited.exe");
@@ -948,6 +955,7 @@ pub fn server_start(kept: PathBuf) -> Sample {
     let parts = fixture::scratch("server-parts");
     let store = parts.join("threads");
     fixture::copy_dir(&kept.join("threads"), &store);
+    fixture::index(&store);
     let open = Instant::now();
     let opened = ferrite_engine::store::Store::open(&store).expect("open the Store");
     let reopen = opened.open_threads().unwrap_or_default();
