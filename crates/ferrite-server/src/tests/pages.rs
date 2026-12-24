@@ -168,6 +168,27 @@ fn a_line_that_is_lost_opens_the_thread_again() {
     assert!(heard(&window, thread, &Subject::Main, "THE LOST LINE"));
 }
 
+/// A Thread the window stops watching while its opening crosses shows nothing,
+/// and one that closes then stays closed. Asked for again it opens.
+#[test]
+fn an_opening_that_crosses_a_window_that_left_shows_nothing() {
+    let mut scene = Scene::new("page-left");
+    scene.worked(1);
+    let thread = scene.thread;
+    scene.window.watch(thread);
+    scene.window.mirrors.watch_only(&[]);
+    scene.window.command(1, Op::Composing { thread, unsent: false });
+    let view = scene.window.mirrors.view(thread).unwrap();
+    assert!(!view.history_loaded() && view.last(&Subject::Main).rows.is_empty());
+
+    scene.window.watch(thread);
+    scene.window.command(2, Op::Park { thread });
+    scene.window.until(|window| window.mirrors.view(thread).is_none());
+    scene.window.command(3, Op::Revive { thread });
+    scene.window.watch(thread);
+    scene.window.until(|window| heard(window, thread, &Subject::Main, "after 0"));
+}
+
 /// A page asked for while the log's last line is not on disk waits for that,
 /// as an opening does: it could say what the disk then refuses.
 #[test]

@@ -219,7 +219,6 @@ pub enum Unfreezable {
     Rewinding,
     /// It is being started from a Draft's first prompt.
     Bootstrapping,
-    /// A Subagent's history is being read back from its log.
     /// A control or a file search waits for its Session: neither can be
     /// written down.
     Asking,
