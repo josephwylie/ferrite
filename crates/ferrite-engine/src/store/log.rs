@@ -14,7 +14,7 @@ use super::waiting::{Entry, Line, Next, Settled, Unwritten, Waiting};
 use super::worker::lock;
 use super::{Shared, Store, SyncLevel, Tail, OPEN_MARKER, OPEN_STATE_MARKER};
 use ferrite_core::activity::{ActivityInput, ActivityUpdate};
-use ferrite_core::disk::pump;
+use ferrite_core::disk::{once_let_go, pump};
 use ferrite_core::thread_log::heard::{self, Heard};
 use ferrite_core::thread_log::page::Place;
 use ferrite_core::thread_log::{handover_notice, Facts, Handed, LogRecord, Record, Summary};
@@ -1315,7 +1315,7 @@ impl Disk {
                 how = OpenOptions::new();
                 how.read(true);
             }
-            self.file = Some(how.open(&self.path)?);
+            self.file = Some(once_let_go(|| how.open(&self.path))?);
         }
         Ok(self.file.as_mut().expect("it was opened"))
     }
@@ -1327,10 +1327,10 @@ impl Disk {
         }
     }
 
-    /// The log, opened a second time for one sync. On Windows a write waits for
-    /// a running sync through its own handle or a clone of it, and so does
-    /// opening the file; NTFS runs one through another handle beside it. So it
-    /// is open to write to as well, before the sync begins.
+    /// The log, opened a second time for one sync. On Windows a write waits
+    /// for all of a running sync through its own handle or a clone of it, and
+    /// often for less through another. Opening the file waits for one too, so
+    /// it is open to write to as well before the sync begins.
     fn sync_through(&mut self) -> io::Result<File> {
         pump::waits();
         self.file()?;
