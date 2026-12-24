@@ -985,6 +985,7 @@ impl Server {
                 self.engine.ready(*thread).or_else(|| self.engine.untold(*thread))
             }
             ClientMessage::Unwatch { thread } => self.engine.waits_for(*thread),
+            ClientMessage::ReadHistory { thread, .. } => self.engine.untold(*thread),
             ClientMessage::Command(command) => self.engine.ready_for(&command.op),
             _ => None,
         };

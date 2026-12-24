@@ -7,6 +7,7 @@ use ferrite_core::activity::{
     Activity, ActivityEvent, ActivityLimits, AgentInfo, AgentKey, ExecutionEvent, Subject,
     TranscriptCoverage,
 };
+use ferrite_core::disk::slow;
 use ferrite_core::pane_update::DRAWN_ROWS;
 use ferrite_core::{ToolResult, TurnOutcome};
 
@@ -165,6 +166,38 @@ fn a_line_that_is_lost_opens_the_thread_again() {
     let window = scene.shows_the_log(&Subject::Main);
     assert_eq!(window.openings, 2);
     assert!(heard(&window, thread, &Subject::Main, "THE LOST LINE"));
+}
+
+/// A page asked for while the log's last line is not on disk waits for that,
+/// as an opening does: it could say what the disk then refuses.
+#[test]
+fn a_page_waits_for_what_is_not_saved_yet() {
+    const PROMPT: &str = "0f8e2c1a-5b7d-4e3f-9a10-2c4b6d8e0f12";
+    let mut scene = Scene::new("page-unsaved");
+    let thread = scene.thread;
+    scene.worked(300);
+    let sent = Op::Send { thread, text: "not this".into(), prompt_id: Some(PROMPT.into()) };
+    scene.window.command(1, sent);
+    scene.says(turn_ended());
+
+    let mut late = attach(&scene.harness.address);
+    late.watched.push(thread);
+    late.mirrors.watch_only(&late.watched);
+    late.say();
+    while late.openings == 0 {
+        let message = late.client.messages.recv_timeout(PATIENCE).unwrap();
+        late.receive(message);
+    }
+    // Its question is made and not sent. A cut is written meanwhile.
+    let delay = Duration::from_secs(2);
+    slow::delay(delay);
+    let cut = Op::Rewind { thread, prompt: PROMPT.into(), files: false, edit: false };
+    scene.window.command(2, cut);
+    let asked = Instant::now();
+    late.say();
+    late.until(|window| window.answers > 0);
+    assert!(asked.elapsed() > delay / 2, "it was answered after {:?}", asked.elapsed());
+    slow::delay(Duration::ZERO);
 }
 
 /// A Subagent is read from its own newest page once it shows, and goes on
