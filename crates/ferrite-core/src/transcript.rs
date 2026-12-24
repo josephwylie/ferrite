@@ -1425,6 +1425,13 @@ impl Transcript {
         Self::with_capacity(highlighter, DEFAULT_CAPACITY)
     }
 
+    /// Name the Blocks still to come from `first` on.
+    pub(crate) fn number_from(&mut self, first: Option<BlockId>) {
+        if let Some(BlockId(first)) = first {
+            self.last_id = first - 1;
+        }
+    }
+
     pub fn with_capacity(highlighter: Arc<dyn Highlighter>, capacity: usize) -> Self {
         Self {
             blocks: Vec::new(),

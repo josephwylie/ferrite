@@ -43,7 +43,7 @@ const THERE: Pixels = px(0.5);
 /// or shorter keeps the same passage under the reader's eye instead of the
 /// same pixel depth.
 #[derive(Clone, Debug)]
-struct ReadingPlace {
+pub(crate) struct ReadingPlace {
     row: RowId,
     along: f32,
     /// The same point in pixels from the row's top, which a row that grows
@@ -51,9 +51,9 @@ struct ReadingPlace {
     depth: Pixels,
     line: Pixels,
     width: Pixels,
-    /// The view was brought to it, not sampled where the reader stood: it is
-    /// kept there until they move, whatever grows above it (a long answer is
-    /// parsed off the window, and drawn some frames after its row).
+    /// The view was brought to it, or its rows are drawn afresh: it is kept
+    /// there until the reader moves, whatever grows above it (a long answer
+    /// is parsed off the window, and drawn some frames after its row).
     kept: bool,
     /// How far off its line the last move toward it began, and how far the
     /// rows then scrolled. A layout measures only the rows near the viewport,
@@ -327,6 +327,17 @@ impl TranscriptScroll {
     /// layout samples one.
     pub(crate) fn release_reading_place(&self) {
         self.reading.take();
+    }
+
+    /// The passage the reader stands at, if they are not at the end.
+    pub(crate) fn reading_place(&self) -> Option<ReadingPlace> {
+        self.reading.borrow().clone()
+    }
+
+    /// Keep the reader at `place` until they move: the rows are all drawn
+    /// afresh, the long ones some frames later.
+    pub(crate) fn keep_at(&self, place: ReadingPlace) {
+        self.reading.replace(Some(ReadingPlace { kept: true, ..place }));
     }
 
     /// How far below the viewport's top a passage is read.

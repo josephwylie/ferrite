@@ -90,123 +90,15 @@ jobs:
           esac
           python scripts/ci_scope.py "${args[@]}" --github-output "$GITHUB_OUTPUT"
 
-  # The macOS work is three jobs that run at once, so it takes as long as the
-  # longest one. Each compiles on its own runner, and rust-cache keys each
-  # job's cache by its job id, so no job overwrites another's. Each runs only
-  # when the scope job succeeded and selected it.
-  macos-tests:
-    name: macOS tests
+  # All the macOS work, on one runner: GitHub is short of them and drops a job
+  # that waits too long, so a PR asks for one. Each group of steps runs only
+  # when the scope job selected it, cheapest first, and whether or not an
+  # earlier group failed: one run reports everything, so a second failure
+  # never costs another runner.
+  macos-work:
+    name: macOS checks and tests
     needs: scope
-    if: ${{ needs.scope.outputs.packages != '' }}
-    runs-on: macos-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: mozilla-actions/sccache-action@v0.0.11
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-          cache-on-failure: true
-      - name: Install nextest
-        uses: taiki-e/install-action@nextest
-      # Default features exercise the synthetic engine. The CEF builds are
-      # checked below; browser-window.yml runs the packaged engine.
-      - name: Test affected workspace packages (synthetic engine)
-        env:
-          PACKAGES: ${{ needs.scope.outputs.packages }}
-        run: |
-          args=()
-          for package in $PACKAGES; do args+=(-p "$package"); done
-          quarantined=$(python3 scripts/quarantine.py)
-          # A handful of tests fail about one run in two on a loaded runner.
-          # A test that passes on a retry is listed as flaky and does not
-          # fail the job; one that fails three times does.
-          cargo nextest run "${args[@]}" --profile ci -E "not ($quarantined)" --locked --no-fail-fast --retries 2 --status-level all --final-status-level flaky
-      - name: Test the quarantined tests, which never fail the job
-        if: ${{ !cancelled() }}
-        continue-on-error: true
-        env:
-          PACKAGES: ${{ needs.scope.outputs.packages }}
-        run: |
-          # With no -p, nextest would build the default members.
-          if [ -z "$PACKAGES" ]; then echo 'No package selected.'; exit 0; fi
-          quarantined=$(python3 scripts/quarantine.py)
-          if [ "$quarantined" = 'none()' ]; then echo 'No test is quarantined.'; exit 0; fi
-          args=()
-          for package in $PACKAGES; do args+=(-p "$package"); done
-          cargo nextest run "${args[@]}" --profile quarantine -E "$quarantined" --locked --no-fail-fast --no-tests=pass
-      # A test program's temporary files live in /tmp/ferrite-tests/<pid>,
-      # removed as it exits (crates/ferrite-core/src/test_temp.rs). One here
-      # was written outside it: a test program without that file.
-      - name: Tests leave nothing in the temporary folder
-        run: |
-          left=$(ls -d "$TMPDIR"/ferrite-* /tmp/ferrite-* 2>/dev/null | grep -vx /tmp/ferrite-tests || true)
-          if [ -n "$left" ]; then echo "$left"; exit 1; fi
-      # The failed, flaky and slowest tests, in the run's summary. Each run
-      # attempt keeps its own reports, so a rerun does not replace the first.
-      - name: Summarize the test reports
-        if: ${{ !cancelled() }}
-        run: python3 scripts/junit_summary.py target/nextest/*/junit.xml >> "$GITHUB_STEP_SUMMARY"
-      - name: Upload the test reports
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: junit-macos-tests-${{ github.run_attempt }}
-          path: target/nextest/*/junit.xml
-
-  # Its own run: gpui-pre-macos's tests need its test-support feature named
-  # for them. The app's tests get it through the headless platform. Only
-  # vendored code and what builds it select it (ci_scope.py).
-  macos-vendored:
-    name: macOS vendored tests
-    needs: scope
-    if: ${{ needs.scope.outputs.vendored != '' }}
-    runs-on: macos-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: mozilla-actions/sccache-action@v0.0.11
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-          cache-on-failure: true
-      - name: Install nextest
-        uses: taiki-e/install-action@nextest
-      - name: Test vendored framework crates
-        env:
-          VENDORED: ${{ needs.scope.outputs.vendored }}
-        run: |
-          args=()
-          for package in $VENDORED; do args+=(-p "$package"); done
-          quarantined=$(python3 scripts/quarantine.py)
-          cargo nextest run "${args[@]}" --features gpui-pre-macos/test-support --profile ci -E "not ($quarantined)" --locked --no-fail-fast --retries 2 --final-status-level flaky
-      - name: Test the quarantined tests, which never fail the job
-        if: ${{ !cancelled() }}
-        continue-on-error: true
-        env:
-          VENDORED: ${{ needs.scope.outputs.vendored }}
-        run: |
-          quarantined=$(python3 scripts/quarantine.py)
-          if [ "$quarantined" = 'none()' ]; then echo 'No test is quarantined.'; exit 0; fi
-          args=()
-          for package in $VENDORED; do args+=(-p "$package"); done
-          cargo nextest run "${args[@]}" --features gpui-pre-macos/test-support --profile quarantine -E "$quarantined" --locked --no-fail-fast --no-tests=pass
-      - name: Summarize the test reports
-        if: ${{ !cancelled() }}
-        run: python3 scripts/junit_summary.py target/nextest/*/junit.xml >> "$GITHUB_STEP_SUMMARY"
-      - name: Upload the test reports
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: junit-macos-vendored-${{ github.run_attempt }}
-          path: target/nextest/*/junit.xml
-
-  macos-checks:
-    name: macOS checks
-    needs: scope
-    if: ${{ needs.scope.outputs.checks == 'true' }}
+    if: ${{ needs.scope.outputs.checks == 'true' || needs.scope.outputs.packages != '' || needs.scope.outputs.vendored != '' }}
     runs-on: macos-latest
     timeout-minutes: 60
     steps:
@@ -219,22 +111,45 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: true
+      - name: Install nextest
+        uses: taiki-e/install-action@nextest
+
+      # The checks. The untangling's guards take seconds and build nothing.
+      - name: Hold the root view's tangle to the baseline
+        if: ${{ !cancelled() && needs.scope.outputs.checks == 'true' }}
+        run: python3 scripts/check_tangle.py
+      - name: Hold design values outside the theme to the baseline
+        if: ${{ !cancelled() && needs.scope.outputs.checks == 'true' }}
+        run: python3 scripts/check_look_census.py
+      - name: Keep feature crates off the shell on Cargo's resolved graph
+        if: ${{ !cancelled() && needs.scope.outputs.checks == 'true' }}
+        run: python3 scripts/check_crate_graph.py
+      # Each build below needs the one before it, so a broken app is reported
+      # once here.
       - name: Build app
+        id: build
+        if: ${{ !cancelled() && needs.scope.outputs.checks == 'true' }}
         run: cargo build -p ferrite --locked
       # Nothing else builds the scene fixtures behind this feature, so a
       # change to what they call broke them unseen.
       # The perf harness builds on the same headless window, so checking it in
       # the same command compiles only the harness itself.
       - name: Check the visual-reference build and the perf harness
+        id: visual-reference
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: cargo check -p ferrite -p ferrite-bench --locked --features ferrite/visual-reference
       # Nothing else on most PRs compiles the code behind these features: the
       # packaged browser run starts only for Browser changes (ci_scope.py).
       # The CEF download is the slow part of the check, and Cargo.lock pins it.
       - uses: actions/cache@v4
+        id: cef-cache
+        if: ${{ !cancelled() && steps.visual-reference.outcome == 'success' }}
         with:
           path: ${{ runner.temp }}/cef
           key: cef-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/Cargo.lock') }}
       - name: Check the CEF builds
+        id: cef
+        if: ${{ !cancelled() && steps.cef-cache.outcome == 'success' }}
         env:
           CEF_PATH: ${{ runner.temp }}/cef
         run: |
@@ -244,56 +159,125 @@ jobs:
       # keeps the vendored crates' own deny attributes from stopping clippy;
       # bash's pipefail fails the step if clippy errors (docs/adr/0044).
       - name: Hold feature code's raw presses to the baseline
+        if: ${{ !cancelled() && steps.cef.outcome == 'success' }}
         shell: bash
         run: |
           cargo clippy --locked -p ferrite -p ferrite-cockpit -p ferrite-frame -p ferrite-pane -p ferrite-review -p ferrite-factory -p ferrite-tools -p ferrite-nav -p ferrite-settings -p ferrite-prs -p ferrite-terminal \
             --message-format=json -- --cap-lints warn -A clippy::all -W clippy::disallowed_methods \
             | python3 scripts/check_raw_presses.py
-      # The untangling's guards take seconds and build nothing, so they report
-      # whatever the steps above did.
-      - name: Hold the root view's tangle to the baseline
-        if: ${{ !cancelled() }}
-        run: python3 scripts/check_tangle.py
-      - name: Hold design values outside the theme to the baseline
-        if: ${{ !cancelled() }}
-        run: python3 scripts/check_look_census.py
-      - name: Keep feature crates off the shell on Cargo's resolved graph
-        if: ${{ !cancelled() }}
-        run: python3 scripts/check_crate_graph.py
 
-  # The required check for the macOS jobs. A skipped required check passes,
-  # so this one also runs after the scope job or a job it needs failed or
+      # The workspace tests. Default features exercise the synthetic engine.
+      # The CEF builds are checked above; browser-window.yml runs the packaged
+      # engine.
+      - name: Test affected workspace packages (synthetic engine)
+        id: tests
+        if: ${{ !cancelled() && needs.scope.outputs.packages != '' }}
+        env:
+          PACKAGES: ${{ needs.scope.outputs.packages }}
+        run: |
+          args=()
+          for package in $PACKAGES; do args+=(-p "$package"); done
+          quarantined=$(python3 scripts/quarantine.py)
+          # A handful of tests fail about one run in two on a loaded runner.
+          # A test that passes on a retry is listed as flaky and does not
+          # fail the job; one that fails three times does.
+          cargo nextest run "${args[@]}" --profile ci -E "not ($quarantined)" --locked --no-fail-fast --retries 2 --status-level all --final-status-level flaky
+      - name: Test the quarantined tests, which never fail the job
+        if: ${{ !cancelled() && needs.scope.outputs.packages != '' }}
+        continue-on-error: true
+        env:
+          PACKAGES: ${{ needs.scope.outputs.packages }}
+        run: |
+          quarantined=$(python3 scripts/quarantine.py)
+          if [ "$quarantined" = 'none()' ]; then echo 'No test is quarantined.'; exit 0; fi
+          args=()
+          for package in $PACKAGES; do args+=(-p "$package"); done
+          cargo nextest run "${args[@]}" --profile quarantine -E "$quarantined" --locked --no-fail-fast --no-tests=pass
+      # A test program's temporary files live in /tmp/ferrite-tests/<pid>,
+      # removed as it exits (crates/ferrite-core/src/test_temp.rs). One here
+      # was written outside it: a test program without that file.
+      - name: Tests leave nothing in the temporary folder
+        if: ${{ !cancelled() && steps.tests.outcome == 'success' }}
+        run: |
+          left=$(ls -d "$TMPDIR"/ferrite-* /tmp/ferrite-* 2>/dev/null | grep -vx /tmp/ferrite-tests || true)
+          if [ -n "$left" ]; then echo "$left"; exit 1; fi
+      # The failed, flaky and slowest tests, in the run's summary. Each run
+      # attempt keeps its own reports, so a rerun does not replace the first.
+      - name: Summarize the test reports
+        if: ${{ !cancelled() && needs.scope.outputs.packages != '' }}
+        run: python3 scripts/junit_summary.py target/nextest/*/junit.xml >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload the test reports
+        if: ${{ !cancelled() && needs.scope.outputs.packages != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: junit-macos-tests-${{ github.run_attempt }}
+          path: target/nextest/*/junit.xml
+
+      # The vendored tests, in their own run: gpui-pre-macos's tests need its
+      # test-support feature named for them. The app's tests get it through the
+      # headless platform. Only vendored code and what builds it select it
+      # (ci_scope.py).
+      - name: Test vendored framework crates
+        if: ${{ !cancelled() && needs.scope.outputs.vendored != '' }}
+        env:
+          VENDORED: ${{ needs.scope.outputs.vendored }}
+        run: |
+          # The workspace tests' reports, uploaded above, have the same paths.
+          rm -rf target/nextest
+          args=()
+          for package in $VENDORED; do args+=(-p "$package"); done
+          quarantined=$(python3 scripts/quarantine.py)
+          cargo nextest run "${args[@]}" --features gpui-pre-macos/test-support --profile ci -E "not ($quarantined)" --locked --no-fail-fast --retries 2 --final-status-level flaky
+      - name: Test the quarantined vendored tests, which never fail the job
+        if: ${{ !cancelled() && needs.scope.outputs.vendored != '' }}
+        continue-on-error: true
+        env:
+          VENDORED: ${{ needs.scope.outputs.vendored }}
+        run: |
+          quarantined=$(python3 scripts/quarantine.py)
+          if [ "$quarantined" = 'none()' ]; then echo 'No test is quarantined.'; exit 0; fi
+          args=()
+          for package in $VENDORED; do args+=(-p "$package"); done
+          cargo nextest run "${args[@]}" --features gpui-pre-macos/test-support --profile quarantine -E "$quarantined" --locked --no-fail-fast --no-tests=pass
+      - name: Summarize the vendored test reports
+        if: ${{ !cancelled() && needs.scope.outputs.vendored != '' }}
+        run: python3 scripts/junit_summary.py target/nextest/*/junit.xml >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload the vendored test reports
+        if: ${{ !cancelled() && needs.scope.outputs.vendored != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: junit-macos-vendored-${{ github.run_attempt }}
+          path: target/nextest/*/junit.xml
+
+  # The required check for the macOS job. A skipped required check passes,
+  # so this one also runs after the scope job or the macOS job failed or
   # timed out, and fails then. It is skipped only when the scope job
   # succeeded and selected nothing, and cancelling the run cancels it.
   macos:
     name: macOS (Metal)
-    needs: [scope, macos-tests, macos-vendored, macos-checks]
+    needs: [scope, macos-work]
     if: ${{ !cancelled() && !(needs.scope.result == 'success' && needs.scope.outputs.code == 'false') }}
     runs-on: ubuntu-latest
     steps:
-      - name: Require the selected macOS jobs
+      - name: Require the selected macOS work
         env:
           SCOPE: ${{ needs.scope.result }}
-          PACKAGES: ${{ needs.scope.outputs.packages }}
           CHECKS: ${{ needs.scope.outputs.checks }}
+          PACKAGES: ${{ needs.scope.outputs.packages }}
           VENDORED: ${{ needs.scope.outputs.vendored }}
-          TESTS_RESULT: ${{ needs.macos-tests.result }}
-          CHECKS_RESULT: ${{ needs.macos-checks.result }}
-          VENDORED_RESULT: ${{ needs.macos-vendored.result }}
+          RESULT: ${{ needs.macos-work.result }}
         run: |
           test "$SCOPE" = success
-          # A selected job must succeed, and one not selected must be skipped.
-          require() {
-            if [ -n "$2" ] && [ "$2" != false ]; then
-              test "$3" = success
-            else
-              test "$3" = skipped
-              echo "$1: not selected, intentionally skipped."
-            fi
-          }
-          require 'macOS tests' "$PACKAGES" "$TESTS_RESULT"
-          require 'macOS checks' "$CHECKS" "$CHECKS_RESULT"
-          require 'Vendored tests' "$VENDORED" "$VENDORED_RESULT"
+          if [ "$CHECKS" = false ]; then echo 'macOS checks: not selected, intentionally skipped.'; fi
+          if [ -z "$PACKAGES" ]; then echo 'macOS tests: not selected, intentionally skipped.'; fi
+          if [ -z "$VENDORED" ]; then echo 'Vendored tests: not selected, intentionally skipped.'; fi
+          # The job must succeed when anything selected it, and be skipped
+          # when nothing did.
+          if [ "$CHECKS" = false ] && [ -z "$PACKAGES$VENDORED" ]; then
+            test "$RESULT" = skipped
+          else
+            test "$RESULT" = success
+          fi
 
   # The Windows work is three jobs that run at once: the tests in two halves,
   # and the builds. Windows runners are not the scarce ones (the account
