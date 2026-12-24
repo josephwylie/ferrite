@@ -867,6 +867,10 @@ fn opening_with_a_worktree_choice_creates_it_and_spawns_the_session_inside() {
 #[test]
 fn opening_a_project_exposes_its_additional_directories_without_changing_cwd() {
     let root = scratch("project-extra-roots");
+    std::fs::create_dir_all(&root).unwrap();
+    // As the disk spells it, which a Mac's temporary folder is not: past a
+    // link, the spawner tells which directory the cwd is in.
+    let root = dunce::canonicalize(root).unwrap();
     let primary = root.join("primary");
     let extra = root.join("extra");
     std::fs::create_dir_all(&primary).unwrap();
@@ -893,7 +897,7 @@ fn opening_a_project_exposes_its_additional_directories_without_changing_cwd() {
     );
     assert_eq!(
         fake.additional_directories.borrow().last().unwrap(),
-        &[dunce::canonicalize(&extra).unwrap()]
+        &[extra]
     );
 }
 
