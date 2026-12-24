@@ -15,6 +15,8 @@ mod view;
 pub use view::ThreadView;
 use view::{Facts, HeldDigest};
 
+/// One whose Thread is not open has neither facts nor digest, and only says
+/// where the Thread was read, for when it opens again.
 #[derive(Default)]
 struct Mirror {
     /// Empty while this window does not stream the Thread (ADR 0032).
@@ -25,6 +27,17 @@ struct Mirror {
 }
 
 impl Mirror {
+    /// Its Thread is not open: closed, or not opened yet by a Server that was
+    /// started again.
+    fn close(&mut self) {
+        self.follower.unwatch();
+        (self.facts, self.digest) = (None, None);
+    }
+
+    fn is_open(&self) -> bool {
+        self.facts.is_some() || self.digest.is_some()
+    }
+
     /// What the Server holds of the Thread, its PR watches (ADR 0046) and
     /// its Delegates (ADR 0047), comes with its digest, never with its
     /// inputs.
@@ -64,10 +77,7 @@ impl Mirrors {
         self.unwatched.clear();
         if self.boot.as_deref() != Some(boot_id) {
             let mut threads = std::mem::take(&mut self.threads);
-            for mirror in threads.values_mut() {
-                mirror.follower.unwatch();
-                (mirror.facts, mirror.digest) = (None, None);
-            }
+            threads.values_mut().for_each(Mirror::close);
             *self = Self {
                 boot: Some(boot_id.to_owned()),
                 threads,
@@ -106,8 +116,7 @@ impl Mirrors {
                 updated(&mut self.updates, thread).activity_changed = true;
             }
             ServerMessage::Roster { roster, .. } => {
-                self.threads
-                    .retain(|thread, _| roster.open.contains(thread));
+                self.retain(&roster.open);
             }
             _ => {}
         }
@@ -240,13 +249,16 @@ impl Mirrors {
         }
     }
 
-    /// Only these Threads are open: the rest go.
+    /// Only these Threads are open.
     pub(crate) fn retain(&mut self, open: &[ThreadId]) {
-        self.threads.retain(|thread, _| open.contains(thread));
+        let closed = self.threads.iter_mut().filter(|(thread, _)| !open.contains(thread));
+        closed.for_each(|(_, mirror)| mirror.close());
     }
 
+    /// The open ones.
     pub(crate) fn threads(&self) -> Vec<ThreadId> {
-        self.threads.keys().copied().collect()
+        let open = self.threads.iter().filter(|(_, mirror)| mirror.is_open());
+        open.map(|(&thread, _)| thread).collect()
     }
 
     /// Whether a Draft's first send is starting this Thread.

@@ -542,7 +542,7 @@ impl gpui::RenderOnce for Markdown {
         let cell = theme::tx_cell(f32::from(base));
         let image_ctx = crate::markdown_image::ImageContext {
             id_salt: self.id.clone(),
-            state: state.clone(),
+            text: state.downgrade(),
             cwd: cwd.clone(),
             preview: preview.clone(),
             frame_w: theme::IMAGE_CELLS * cell,
@@ -1279,14 +1279,13 @@ pub mod testing {
     use super::*;
     use std::collections::HashMap;
 
+    /// Each text by its id, held by its cache alone.
     #[derive(Default)]
-    pub(super) struct Views(
-        pub(super) HashMap<SharedString, (Entity<TextViewState>, gpui::TextStyle)>,
-    );
+    struct Views(HashMap<SharedString, (gpui::WeakEntity<TextViewState>, gpui::TextStyle)>);
     impl gpui::Global for Views {}
 
     #[derive(Default)]
-    struct Outputs(HashMap<SharedString, Entity<TextareaState>>);
+    struct Outputs(HashMap<SharedString, gpui::WeakEntity<TextareaState>>);
     impl gpui::Global for Outputs {}
 
     /// Native text wrapper renders, keyed by the stable text identity. Kept
@@ -1344,57 +1343,52 @@ pub mod testing {
             cx.set_global(Outputs::default());
         }
         record_render(&id, cx);
-        cx.global_mut::<Outputs>().0.insert(id, state);
+        cx.global_mut::<Outputs>().0.insert(id, state.downgrade());
     }
 
     pub fn output(id: &str, cx: &App) -> Option<Entity<TextareaState>> {
-        cx.try_global::<Outputs>()?.0.get(id).cloned()
+        cx.try_global::<Outputs>()?.0.get(id)?.upgrade()
+    }
+
+    pub(super) fn view(id: &str, cx: &App) -> Option<Entity<TextViewState>> {
+        cx.global::<Views>().0.get(id)?.0.upgrade()
+    }
+
+    fn first<'a>(prefix: &str, cx: &'a App) -> Option<(Entity<TextViewState>, &'a gpui::TextStyle)> {
+        let mut views = cx.global::<Views>().0.iter();
+        views.find_map(|(id, (state, style))| {
+            id.starts_with(prefix).then(|| state.upgrade()).flatten().map(|state| (state, style))
+        })
+    }
+
+    /// Every text that still stands.
+    pub(super) fn views(cx: &App) -> Vec<Entity<TextViewState>> {
+        cx.global::<Views>().0.values().filter_map(|(state, _)| state.upgrade()).collect()
     }
 
     pub fn first_entity(prefix: &str, cx: &App) -> Option<gpui::EntityId> {
-        cx.global::<Views>()
-            .0
-            .iter()
-            .find(|(id, _)| id.starts_with(prefix))
-            .map(|(_, (state, _))| state.entity_id())
+        first(prefix, cx).map(|(state, _)| state.entity_id())
     }
 
     /// Read the native parser's actual output after a fixture has settled.
     pub fn full_text(prefix: &str, cx: &mut App) -> Option<String> {
-        let state = cx
-            .global::<Views>()
-            .0
-            .iter()
-            .find(|(id, _)| id.starts_with(prefix))
-            .map(|(_, (state, _))| state.clone())?;
+        let (state, _) = first(prefix, cx)?;
         state.update(cx, |state, cx| state.select_all(cx));
         Some(state.read(cx).selected_text())
     }
 
     pub fn selected_text(prefix: &str, cx: &App) -> Option<String> {
-        cx.global::<Views>()
-            .0
-            .iter()
-            .find(|(id, _)| id.starts_with(prefix))
-            .map(|(_, (state, _))| state.read(cx).selected_text())
+        first(prefix, cx).map(|(state, _)| state.read(cx).selected_text())
     }
 
     /// The face a recorded text view was laid out in (its inherited family,
     /// or a Markdown view's prose face).
     pub fn font_family(prefix: &str, cx: &App) -> Option<SharedString> {
-        cx.global::<Views>()
-            .0
-            .iter()
-            .find(|(id, _)| id.starts_with(prefix))
-            .map(|(_, (_, style))| style.font_family.clone())
+        first(prefix, cx).map(|(_, style)| style.font_family.clone())
     }
 
     pub fn font_size(prefix: &str, cx: &App) -> Option<gpui::Pixels> {
-        cx.global::<Views>()
-            .0
-            .iter()
-            .find(|(id, _)| id.starts_with(prefix))
-            .map(|(_, (_, style))| style.font_size.to_pixels(px(theme::T_MD)))
+        first(prefix, cx).map(|(_, style)| style.font_size.to_pixels(px(theme::T_MD)))
     }
 
     pub fn record(
@@ -1407,30 +1401,17 @@ pub mod testing {
             cx.set_global(Views::default());
         }
         record_render(&id, cx);
-        cx.global_mut::<Views>().0.insert(id, (state, style));
+        cx.global_mut::<Views>().0.insert(id, (state.downgrade(), style));
     }
 
     pub fn bounds(id: &str, item: usize, cx: &App) -> Option<gpui::Bounds<gpui::Pixels>> {
-        cx.global::<Views>()
-            .0
-            .get(id)?
-            .0
-            .read(cx)
-            .list_state()
-            .bounds_for_item(item)
-            .or_else(|| {
-                (item == 0).then(|| cx.global::<Views>().0.get(id).unwrap().0.read(cx).bounds())
-            })
+        let state = view(id, cx)?;
+        let state = state.read(cx);
+        state.list_state().bounds_for_item(item).or_else(|| (item == 0).then(|| state.bounds()))
     }
 
     pub fn select_all(cx: &mut App) {
-        let views: Vec<_> = cx
-            .global::<Views>()
-            .0
-            .values()
-            .map(|(state, _)| state.clone())
-            .collect();
-        for state in views {
+        for state in views(cx) {
             state.update(cx, |state, cx| state.select_all(cx));
         }
     }
@@ -1446,7 +1427,7 @@ pub mod testing {
         cx: &App,
     ) -> Option<gpui::Point<gpui::Pixels>> {
         let (state, style) = cx.global::<Views>().0.get(id)?;
-        let mut bounds = state.read(cx).bounds();
+        let mut bounds = state.upgrade()?.read(cx).bounds();
         let size = style.font_size.to_pixels(window.rem_size());
         let gap = px(theme::tx_scaled(theme::S5, f32::from(size)));
         let stride = (bounds.size.height + gap) / paragraphs.max(1) as f32;
@@ -1479,7 +1460,7 @@ pub mod testing {
         cx: &App,
     ) -> Option<gpui::Point<gpui::Pixels>> {
         let (state, style) = cx.global::<Views>().0.get(id)?;
-        let bounds = state.read(cx).bounds();
+        let bounds = state.upgrade()?.read(cx).bounds();
         // A paragraph wraps at the prose measure (`MEASURE_CH` cells at its
         // size) inside a wider view.
         let font_size = style.font_size.to_pixels(window.rem_size());
@@ -2138,13 +2119,7 @@ let count = 2;
         assert!(card(cx, "notes.txt").top() > wide.bottom());
         assert!(card(cx, "data.csv").top() > card(cx, "notes.txt").bottom());
         cx.update(|_, cx| {
-            let state = cx
-                .global::<super::testing::Views>()
-                .0
-                .get("file-link-fixture")
-                .unwrap()
-                .0
-                .clone();
+            let state = super::testing::view("file-link-fixture", cx).unwrap();
             state.update(cx, |state, cx| state.select_all(cx));
             let selected = state.read(cx).selected_text();
             assert!(selected.contains("Before report after."), "{selected}");
@@ -2826,12 +2801,7 @@ let count = 2;
         cx.simulate_mouse_up(end, gpui::MouseButton::Left, Modifiers::default());
         cx.run_until_parked();
         cx.update(|_, cx| {
-            let state = &cx
-                .global::<super::testing::Views>()
-                .0
-                .get("file-link-fixture")
-                .unwrap()
-                .0;
+            let state = super::testing::view("file-link-fixture", cx).unwrap();
             assert_eq!(
                 state.read(cx).selected_text().trim_end(),
                 "Before report after."
@@ -3723,6 +3693,31 @@ mod cache_cost_tests {
             assert_eq!(cache.cached_ids().len(), 12, "frame {frame}");
         }
     }
+}
+
+/// A text its cache let go of is gone, whatever was drawn of it.
+#[cfg(test)]
+#[gpui::test]
+fn a_text_goes_with_its_place_in_the_cache(cx: &mut gpui::TestAppContext) {
+    struct Reads(TextCache, usize);
+    impl gpui::Render for Reads {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            let source = "Words, `code`, [a link](https://example.com).\n\n![a picture](gone.png)";
+            Markdown::new(format!("markdown-run{}-", self.1), source.to_string(), self.0.clone())
+        }
+    }
+    cx.update(crate::pane::init_components);
+    let (view, cx) = cx.add_window_view(|_, _| Reads(TextCache::default(), 0));
+    for run in 1..5 {
+        view.update(cx, |view, cx| {
+            view.0.forget_namespace(&format!("run{}", view.1));
+            view.1 = run;
+            cx.notify();
+        });
+        cx.run_until_parked();
+    }
+    let stand = cx.update(|_, cx| testing::views(cx).len());
+    assert!(stand <= 2, "{stand} texts stand: the one drawn, and that of the frame before");
 }
 
 #[cfg(test)]

@@ -415,12 +415,7 @@ fn row_bounds(
     let mut top = origin.y;
     for (ix, line) in lines.iter().enumerate() {
         let wraps = &line.wrap_boundaries;
-        let start = |row: usize| match row.checked_sub(1) {
-            Some(wrap) => {
-                line.unwrapped_layout.runs[wraps[wrap].run_ix].glyphs[wraps[wrap].glyph_ix].position.x
-            }
-            None => px(0.),
-        };
+        let start = |row: usize| row.checked_sub(1).map_or(px(0.), |wrap| wraps[wrap].x);
         let rows = wraps.len() + 1;
         let first = ((mask.top() - top) / line_height).max(0.) as usize;
         let last = ((mask.bottom() - top) / line_height).ceil().max(0.) as usize;
@@ -1572,8 +1567,7 @@ mod tests {
     };
     use crate::{TextSelectionContentKey, text_selection::TextSelectionDocumentRange};
     use gpui::{
-        Bounds, FontId, GlyphId, LineLayout, Pixels, Point, ShapedGlyph, ShapedRun, WrapBoundary,
-        WrappedLineLayout, point, px,
+        Bounds, LineLayout, Pixels, Point, WrapBoundary, WrappedLineLayout, point, px,
     };
     use std::sync::{Arc, Mutex};
 
@@ -1644,23 +1638,13 @@ mod tests {
 
     /// Two lines, the first of `glyphs` glyphs 10 wide wrapped every 4.
     fn wrapped(glyphs: usize) -> [Arc<WrappedLineLayout>; 2] {
+        let x = |glyphs: usize| px(10. * glyphs as f32);
         let line = |len: usize| {
-            let glyphs = (0..len).map(|index| ShapedGlyph {
-                id: GlyphId(0),
-                position: point(px(10. * index as f32), px(0.)),
-                index,
-                is_emoji: false,
-            });
             Arc::new(WrappedLineLayout {
-                unwrapped_layout: Arc::new(LineLayout {
-                    width: px(10. * len as f32),
-                    len,
-                    runs: vec![ShapedRun { font_id: FontId(0), glyphs: glyphs.collect() }],
-                    ..Default::default()
-                }),
+                unwrapped_layout: Arc::new(LineLayout { width: x(len), len, ..Default::default() }),
                 wrap_boundaries: (4..len)
                     .step_by(4)
-                    .map(|glyph_ix| WrapBoundary { run_ix: 0, glyph_ix })
+                    .map(|glyph_ix| WrapBoundary { run_ix: 0, glyph_ix, x: x(glyph_ix) })
                     .collect(),
                 wrap_width: Some(px(40.)),
             })

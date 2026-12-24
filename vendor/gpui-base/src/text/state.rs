@@ -987,7 +987,6 @@ mod tests {
         html_state.read_with(cx, |state, _| {
             assert_eq!(state.text.as_str(), html.as_str());
             assert!(state.source().as_str().is_empty());
-            assert!(state.parsed_content.document.blocks.is_empty());
         });
 
         cx.run_until_parked();

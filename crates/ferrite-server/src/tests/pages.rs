@@ -305,16 +305,22 @@ fn a_subagent_read_far_back_shows_there_again() {
     assert!(!heard(&scene.window, thread, &subject, LAST));
 }
 
-/// A Server that was started again, on a boot of its own, sends the Thread
-/// whole. Its rows have the names they had, so the window reads on where it
-/// was.
+/// A Server that was started again is on a boot of its own, and opens its
+/// Threads one by one while windows attach. The rows have the names they had,
+/// so the window reads on where it was.
 #[test]
 fn a_server_started_again_leaves_the_window_where_it_read() {
     let (mut scene, subject) = Scene::read_far_back("page-another-boot");
     let thread = scene.thread;
-    let left = std::mem::replace(&mut scene.window, attach(&scene.harness.address));
+    let mut left = std::mem::replace(&mut scene.window, attach(&scene.harness.address));
     scene.window.boot_id = "another boot".into();
+    scene.window.command(1, Op::Park { thread });
+    // It watches no Thread that is not open.
+    left.watched.clear();
     scene.window.go_on(left);
+    scene.window.command(2, Op::Revive { thread });
+    scene.window.until(|window| window.mirrors.view(thread).is_some());
+    scene.window.watch(thread);
     scene.window.until(|window| window.openings == 1);
     scene.window.until(|window| heard(window, thread, &subject, FAR_BACK));
     assert!(!heard(&scene.window, thread, &subject, LAST));
