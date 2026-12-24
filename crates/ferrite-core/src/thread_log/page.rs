@@ -3,6 +3,8 @@
 //! log and a `Reader` folds them, on either side of a link; nothing between
 //! the two looks inside one.
 
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 
 use crate::activity::{Gone, Live, Roster, Standing, Subject};
@@ -238,48 +240,66 @@ impl Stretch {
     /// Drop the reports that draw nothing and join each run of deltas into
     /// one line. The page folds to the same Blocks and the same state.
     fn compact(&mut self) {
-        let newest_report = self
-            .lines
-            .iter()
-            .rposition(|line| line.record.0.quiet_phase());
+        let repeats = self.repeats();
         let mut kept: Vec<Line> = Vec::with_capacity(self.lines.len());
-        let mut reports = Reports::Matter;
         for (at, line) in std::mem::take(&mut self.lines).into_iter().enumerate() {
-            let record = &line.record.0;
-            if record.quiet_phase() {
-                if reports == Reports::Repeat && newest_report != Some(at) {
-                    continue;
-                }
-                if reports == Reports::Matter {
-                    reports = Reports::Repeat;
-                }
-            } else {
-                reports = reports.after(record);
-            }
-            if kept
-                .last_mut()
-                .is_some_and(|last| last.record.0.join(record))
-            {
+            if repeats.contains(&at) {
                 continue;
             }
-            kept.push(line);
+            let last = kept.last_mut();
+            if !last.is_some_and(|last| last.record.0.join(&line.record.0)) {
+                kept.push(line);
+            }
         }
         self.lines = kept;
+    }
+
+    /// Which lines are reports that draw nothing. Before two Subagents turned
+    /// out to be one, each has its own.
+    fn repeats(&self) -> BTreeSet<usize> {
+        let mut repeats = BTreeSet::new();
+        let mut reports = Reports::default();
+        for (at, line) in self.lines.iter().enumerate() {
+            let record = &line.record.0;
+            if !record.quiet_phase() {
+                reports = reports.after(record);
+            } else if let Reports::Said(said) = &mut reports {
+                if !said.insert(record.speaker()) {
+                    repeats.insert(at);
+                }
+            }
+        }
+        // The last each says is how it goes on, and which of two names spoke
+        // last tells how they join.
+        let mut later = BTreeSet::new();
+        for (at, line) in self.lines.iter().enumerate().rev() {
+            let record = &line.record.0;
+            if record.joins_names() {
+                later.clear();
+            } else if record.quiet_phase() && later.insert(record.speaker()) {
+                repeats.remove(&at);
+            }
+        }
+        repeats
     }
 }
 
 /// What a quiet report (working, thinking, answering) would do next.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Reports {
-    /// It starts the turn or ends a wait.
-    Matter,
-    /// It says again what the one before it said.
-    Repeat,
+enum Reports<'a> {
+    /// It says again what the one before it said, of those that said it. Of
+    /// another it starts the turn or ends a wait.
+    Said(BTreeSet<Option<&'a str>>),
     /// Any of them may settle the compaction that runs.
     Compacting,
 }
 
-impl Reports {
+impl Default for Reports<'_> {
+    fn default() -> Self {
+        Self::Said(BTreeSet::new())
+    }
+}
+
+impl Reports<'_> {
     fn after(self, record: &Record) -> Self {
         let progress = match record {
             Record::Progress { event } => Some(event),
@@ -303,12 +323,12 @@ impl Reports {
                 ..
             }) => return Self::Compacting,
             Some(PersistedProgress::Phase { .. } | PersistedProgress::Compacted { .. }) => {
-                return Self::Matter
+                return Self::default()
             }
             _ => {}
         }
         // The end of a turn leaves it running.
-        if self == Self::Compacting {
+        if matches!(self, Self::Compacting) {
             return self;
         }
         match record {
@@ -317,7 +337,7 @@ impl Reports {
             | Record::RunState { .. }
             | Record::Rewind { .. }
             | Record::ContentBoundary { over: Some(_), .. }
-            | Record::ConversationReset { .. } => Self::Matter,
+            | Record::ConversationReset { .. } => Self::default(),
             Record::Activity { observation, .. } => match observation {
                 PersistedActivity::BackgroundTurnEnded { .. }
                 | PersistedActivity::Status { .. }
@@ -331,7 +351,7 @@ impl Reports {
                 | PersistedActivity::Content {
                     event: Execution::TurnEnded { .. } | Execution::Retract { .. },
                     ..
-                } => Self::Matter,
+                } => Self::default(),
                 _ => self,
             },
             _ => self,
@@ -364,6 +384,21 @@ impl Record {
                 detail,
             } if detail.is_empty()
         )
+    }
+
+    /// The Subagent it is of, by the name it uses. `None` for Main.
+    fn speaker(&self) -> Option<&str> {
+        match self {
+            Record::Activity { observation, .. } => observation.children().next(),
+            _ => None,
+        }
+    }
+
+    fn joins_names(&self) -> bool {
+        let Record::Activity { observation, .. } = self else {
+            return false;
+        };
+        matches!(observation, PersistedActivity::Alias { .. })
     }
 
     fn join(&mut self, next: &Record) -> bool {
@@ -444,6 +479,23 @@ mod tests {
             THINKING,
         ];
         assert_eq!(compacted(&lines).len(), lines.len());
+    }
+
+    #[test]
+    fn each_name_has_its_own_reports_until_they_are_one() {
+        let of = |key: &str, event: &str| {
+            format!(
+                r#"{{"type":"activity","observation":{{"kind":"content","key":"{key}","id":null,"event":{event}}}}}"#
+            )
+        };
+        let thinks = r#"{"kind":"progress","event":{"kind":"phase","phase":"thinking","detail":""}}"#;
+        let (a, b) = (of("a", thinks), of("b", thinks));
+        let said = of("b", r#"{"kind":"notice","text":"b spoke"}"#);
+        let alias = r#"{"type":"activity","observation":{"kind":"alias","from":"a","to":"b"}}"#;
+        assert_eq!(
+            compacted(&[&a, &b, &a, &b, &said, &a, alias, &b, &b, &a, &b]),
+            [&a, &b, &b, &said, &a, alias, &b, &a, &b]
+        );
     }
 
     #[test]
