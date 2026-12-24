@@ -1039,6 +1039,7 @@ impl SubjectState {
 
     fn rebuild(&mut self, limits: ActivityLimits) -> transcript::Update {
         let runtime = self.transcript.runtime();
+        let first = self.transcript.blocks().first().map(|block| block.id);
         let evicted = self
             .transcript
             .blocks()
@@ -1047,6 +1048,8 @@ impl SubjectState {
             .collect();
         let (lexer, highlights) = Lexer::new();
         self.transcript = Transcript::with_capacity(Arc::new(lexer), limits.blocks_per_subject);
+        // Blocks trimmed off the front leave the rest their names.
+        self.transcript.number_from(first);
         self.highlights = highlights; // drops answers for the old content revision
         self.authors.clear();
         for at in 0..self.records.len() {
@@ -1104,6 +1107,27 @@ impl SubjectState {
         }
     }
 
+    /// Whether the item `identity`, whose first record is `first`, already
+    /// shows what its snapshot `whole` says. A record that came while it
+    /// streamed (the minute, a server's status) parts its words in two
+    /// records and leaves them whole on screen, if it wrote no row and did
+    /// not end their Block.
+    fn said_already(&self, first: usize, identity: &(String, bool), whole: &Input) -> bool {
+        let mut said = self.records[first].input.clone();
+        let mut between = false;
+        for record in self.records.iter().skip(first + 1) {
+            if record.stream.as_ref() == Some(identity) {
+                if between || !append_delta(&mut said, &record.input) {
+                    return false;
+                }
+            } else {
+                between |= record.reach.is_some()
+                    || matches!(record.input, Input::Event(SessionEvent::ContentBoundary));
+            }
+        }
+        said == *whole
+    }
+
     fn snapshot(
         &mut self,
         id: Option<String>,
@@ -1131,15 +1155,7 @@ impl SubjectState {
                 .position(|record| record.stream.as_ref() == Some(identity))
             {
                 let old_sequence = self.records[first].sequence;
-                let old_input = &self.records[first].input;
-                if old_input == &input
-                    && self
-                        .records
-                        .iter()
-                        .filter(|record| record.stream.as_ref() == Some(identity))
-                        .count()
-                        == 1
-                {
+                if self.said_already(first, identity, &input) {
                     return transcript::Update::default();
                 }
                 let bytes = input_bytes(&input);

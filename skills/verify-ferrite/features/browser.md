@@ -45,6 +45,9 @@ Preconditions:
 - **Zoom.** `ctrl-=`: `fv text browser-zoom` is `110%`. Click it: gone.
 - **New tab.** `ctrl-t`: `browser-recent-0` is the page last shown. Its × shows under the
   pointer and forgets it. `ctrl-w` closes the new tab, then the page, then the Browser.
+- **Close at once.** On the only page, `fv key ctrl-t ctrl-w ctrl-w`: `browser-start` is there and
+  `browser-notice` is not. The page's report crosses its close only now and then, so repeat it
+  with the machine busy.
 - **Focus.** Type a draft first, then give a page the keyboard. `ctrl-=`, `ctrl-l`, `tab` to
   `browser-zoom`, `enter`: `fv focus` says `browser-page`. The same after `enter` on
   `browser-cancel-new-tab` and on a `browser-close-tab-<n>`, and after a click on

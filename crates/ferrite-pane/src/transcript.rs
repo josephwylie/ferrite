@@ -714,8 +714,9 @@ impl TranscriptView {
         let after = &input.presentation;
         let namespace_changed = before.namespace != after.namespace;
         // An agent's standing is its call's: it changes the blocks.
+        let thread_changed = before.thread != after.thread;
         let content_changed = namespace_changed
-            || before.thread != after.thread
+            || thread_changed
             || before.content_revision != after.content_revision
             || before.agents != after.agents
             || before.skills != after.skills;
@@ -794,9 +795,13 @@ impl TranscriptView {
             }
             let send_pending = std::mem::take(&mut self.jump_to_new_prompt);
             // What was moving the old history's viewport has nothing to
-            // move in the new one.
+            // move in the new one. The same Thread's reader stays put.
             if namespace_changed {
+                let place = self.scroll.reading_place().filter(|_| !thread_changed);
                 self.revoke_automatic_movement();
+                if let Some(place) = place {
+                    self.scroll.keep_at(place);
+                }
             }
             if send_pending {
                 self.navigate(Navigate::Prompt { eased: true }, cx);
@@ -1964,6 +1969,52 @@ pub(crate) mod tests {
         transcript.apply(Input::Event(SessionEvent::ThinkingDelta { text: "Let me see.".into() }));
         unread(Vec::new(), 4, &transcript, cx);
         assert!(view.read_with(cx, |view, _| view.is_following_tail()), "its work is followed");
+    }
+
+    /// The agent takes back something it said, which makes the history anew
+    /// and draws every answer afresh, a long one some frames after its row.
+    /// A reader who had scrolled up stays at what they were reading.
+    #[gpui::test]
+    fn a_reader_stays_put_when_the_history_is_made_anew(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = linking_view("reader-1", cx);
+        cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(700.)));
+        let mut transcript = Transcript::default();
+        for answer in 0..3 {
+            transcript.apply(Input::Prompt(format!("question {answer}")));
+            for line in 0..100 {
+                say(&mut transcript, &format!("Paragraph {line} about tides, harbours and ropes, which pads it out.\n\n"));
+            }
+        }
+        show(&view, &transcript, 1, None, cx);
+        settle(cx);
+        let scroll = view.read_with(cx, |view, _| view.scroll.clone());
+        cx.simulate_event(gpui::ScrollWheelEvent {
+            position: scroll.bounds().center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(900.))),
+            ..Default::default()
+        });
+        settle(cx);
+        assert!(!scroll.is_following_tail(), "the premise: scrolled up");
+        let reading = scroll.list_state().logical_scroll_top();
+
+        view.update(cx, |view, cx| {
+            let presentation = super::TranscriptPresentation {
+                namespace: "reader-2".into(),
+                ..view.input.presentation.clone()
+            };
+            let body = super::TranscriptBody {
+                pages: vec![transcript.blocks().into()],
+                preview: view.input.preview.clone(),
+                expanded: Default::default(),
+                target: None,
+            };
+            view.reconcile(presentation, || body, crate::select::TranscriptText::default(), cx);
+        });
+        settle(cx);
+        assert!(!scroll.is_following_tail(), "not taken to the end");
+        let now = scroll.list_state().logical_scroll_top();
+        assert_eq!(now.item_ix, reading.item_ix);
+        assert!((now.offset_in_item - reading.offset_in_item).abs() < gpui::px(1.), "{reading:?} -> {now:?}");
     }
 
     /// A turn's end folds its work away: the call on screen stays, shutting
