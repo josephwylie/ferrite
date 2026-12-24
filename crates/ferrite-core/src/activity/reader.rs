@@ -354,15 +354,17 @@ impl Reader {
     }
 
     /// Show `subject`, from its newest page once that comes. The update that
-    /// comes with it has every row.
+    /// comes with it has every row. One it shows already is not asked for again.
     pub fn show(&mut self, subject: &Subject) {
         let subject = self.now(subject);
         if self.activity.is_stale(&subject) {
             // What is on its way may be of one nobody reads.
             self.void();
         }
-        self.shown.entry(subject).or_default();
-        self.due = true;
+        if !self.shown.contains_key(&subject) {
+            self.shown.insert(subject, Shown::default());
+            self.due = true;
+        }
     }
 
     /// Let go of every row of `subject`, a Subagent.

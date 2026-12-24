@@ -580,8 +580,9 @@ fn a_subagent_says_it_is_read_until_its_rows_come(cx: &mut TestAppContext) {
     agents.say(0, SessionEvent::TextDelta { text: "main goes on\n\n".into() });
     until(cx, |cx| shows(&view, theirs, "main goes on", cx));
 
+    let subject = Subject::Subagent(key);
     let held = hold_box_once(settings_dir("subagent-waits"));
-    view.update(cx, |view, cx| view.open_subagent(theirs, Subject::Subagent(key), cx));
+    view.update(cx, |view, cx| view.open_subagent(theirs, subject.clone(), cx));
     until(cx, |cx| cx.debug_bounds("pane-reading").is_some());
     // What was open there before its rows went stays so until they are back.
     let opened = ferrite_pane::pane::DisclosureId::Tool("look".into());
@@ -598,4 +599,27 @@ fn a_subagent_says_it_is_read_until_its_rows_come(cx: &mut TestAppContext) {
     tick(cx);
     assert!(cx.debug_bounds("pane-reading").is_none());
     assert!(pane.read_with(cx, |pane, _| pane.tool_expanded(&opened)));
+
+    // A Pane that comes back to it draws what it drew, and what was open there
+    // is, while the rows this window let go are read again.
+    let held = hold_box_once(settings_dir("subagent-waits"));
+    view.update(cx, |view, cx| view.open_subagent(theirs, Subject::Main, cx));
+    tick(cx);
+    view.update(cx, |view, cx| view.open_subagent(theirs, subject.clone(), cx));
+    tick(cx);
+    let awaits = |cx: &mut gpui::VisualTestContext| {
+        view.read_with(cx, |view, cx| view.cockpit.read(cx).thread(theirs).unwrap().awaits(&subject))
+    };
+    let kept = |cx: &mut gpui::VisualTestContext| {
+        pane.read_with(cx, |pane, cx| {
+            let draws = pane.transcript().is_some_and(|transcript| transcript.read(cx).draws_rows());
+            draws && pane.tool_expanded(&opened)
+        })
+    };
+    assert!(awaits(cx), "the premise: this window has to ask for them");
+    assert!(kept(cx));
+    held.let_go();
+    until(cx, |cx| !awaits(cx));
+    tick(cx);
+    assert!(kept(cx));
 }

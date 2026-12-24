@@ -1079,6 +1079,12 @@ fn a_child_that_is_shown_has_what_it_said_before_and_since_and_runs_as_it_did() 
     assert_eq!(view.decisions()[0].handle, handle);
     assert!(h.control.sent(0).is_empty(), "viewing cannot send a prompt");
 
+    let drawn = |h: &Harness| h.cockpit.thread(h.thread).unwrap().presentation_revision(&subject);
+    let before = drawn(&h);
+    h.show(&key);
+    h.cockpit.pump();
+    assert_eq!(drawn(&h), before, "rows that are here are not read and drawn again");
+
     h.show(&other);
     assert_eq!(h.said_by(&other).as_deref(), Some("PREFIX OF second"));
     assert_eq!(h.said_by(&key), None, "the Pane left it");
