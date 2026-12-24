@@ -5862,7 +5862,14 @@ fn a_thread_read_back_stays_held_a_minute() {
 fn a_revived_thread_is_still_held_when_its_window_watches_it() {
     let (mut engine, thread, _, clock, _providers) = let_go("revive-then-watch");
     engine.park(thread).unwrap();
-    engine.take_messages();
+    // Its row in the list of parked Threads is read off the pump: not in what
+    // is counted below.
+    let deadline = Instant::now() + PATIENCE;
+    let listed = |message: &ServerMessage| matches!(message, ServerMessage::Parked { threads, .. } if !threads.is_empty());
+    while !engine.take_messages().iter().any(listed) {
+        assert!(Instant::now() < deadline, "its row never came");
+        engine.pump();
+    }
 
     let start = engine.log_bytes_read();
     engine.saved(|why| why, |engine| engine.revive(thread, None).map_err(|error| error.to_string())).unwrap();
