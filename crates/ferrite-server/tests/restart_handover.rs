@@ -88,12 +88,12 @@ fn a_restarted_server_hands_its_running_turn_to_its_successor() {
     back.until(|back| back.counted() == PACED && back.said_kind("turn_ended"));
     let first = back.numbers().into_iter().min().unwrap();
     println!(
-        "after the restart: counted on from {first} to {}, with {} history messages, and the turn ended",
+        "after the restart: counted on from {first} to {}, with {} openings, and the turn ended",
         back.counted(),
-        back.histories
+        back.openings
     );
     assert_eq!(first, held + 1, "no delta lost or repeated");
-    assert_eq!(back.histories, 0, "resumed from the ring");
+    assert_eq!(back.openings, 0, "resumed from the ring");
 
     back.command(Op::Send {
         thread,
@@ -682,7 +682,7 @@ struct Window {
     seq: u64,
     /// Every input it was sent, as the wire spells it.
     inputs: Vec<String>,
-    histories: usize,
+    openings: usize,
     restarting: bool,
 }
 
@@ -702,6 +702,7 @@ impl Window {
                     version: "0".into(),
                 },
                 capabilities: Vec::new(),
+                history: None,
             };
             match Client::attach_within(address, hello, Duration::from_secs(5)) {
                 Ok(attached) => break attached,
@@ -719,20 +720,19 @@ impl Window {
             next: 0,
             seq: 0,
             inputs: Vec::new(),
-            histories: 0,
+            openings: 0,
             restarting: false,
         })
     }
 
     fn receive(&mut self, message: ServerMessage) -> Option<ServerMessage> {
         match &message {
-            ServerMessage::Input { seq, .. } => {
-                self.seq = *seq;
+            ServerMessage::Input { heard, .. } => {
+                self.seq = heard.last();
                 self.inputs.push(serde_json::to_string(&message).unwrap());
             }
-            ServerMessage::History { .. } => self.histories += 1,
-            ServerMessage::HistoryEnd { seq, .. } => {
-                self.histories += 1;
+            ServerMessage::Opening { seq, .. } => {
+                self.openings += 1;
                 self.seq = *seq;
             }
             ServerMessage::Restarting { .. } => self.restarting = true,

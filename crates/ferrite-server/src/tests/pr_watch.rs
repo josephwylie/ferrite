@@ -179,7 +179,7 @@ fn world_with(name: &str, more: Configure) -> World {
     );
     let mut window = attach(&harness.address);
     let (thread, agent) = open(&mut window, &harness);
-    window.watch(thread, None);
+    window.watch(thread);
     World {
         harness,
         window,
@@ -344,7 +344,7 @@ fn a_reloaded_store_repeats_nothing() {
         configured(&clock, &forge),
     );
     let mut window = attach(&successor.address);
-    window.watch(thread, None);
+    window.watch(thread);
     let deadline = Instant::now() + PATIENCE;
     while forge.looks() <= looked {
         assert!(Instant::now() < deadline, "the successor never swept");

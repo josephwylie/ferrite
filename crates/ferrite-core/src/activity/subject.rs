@@ -326,19 +326,6 @@ impl SubjectState {
         })
     }
 
-    /// The calls that run at `at`, and for how long each has.
-    pub(super) fn running_calls(&self, at: Instant) -> HashMap<String, Duration> {
-        self.transcript
-            .running_tools()
-            .filter_map(|tool| match self.timings.get(&tool.call)? {
-                ToolTiming::Running(since) => {
-                    Some((tool.call.clone(), at.saturating_duration_since(*since)))
-                }
-                ToolTiming::Done(_) => None,
-            })
-            .collect()
-    }
-
     /// Whether `call` launched background work that has not reported back.
     pub(super) fn in_background(&self, call: &str) -> bool {
         self.transcript.running_in_background(call)
@@ -561,7 +548,7 @@ impl SubjectState {
 
     pub(super) fn retract(&mut self, ids: &[String], limits: ActivityLimits) -> transcript::Update {
         for id in ids {
-            self.retracted.insert(id, limits.dedup_ids_per_subject);
+            self.retracted.insert(id.as_str(), limits.dedup_ids_per_subject);
         }
         self.gone.retract(ids);
         let before = self.records.len();
@@ -668,7 +655,7 @@ impl SubjectState {
                     .rposition(|record| matches!(record.input, Input::Prompt(_) | Input::Wake(_)))
             })
             .unwrap_or(0);
-        self.gone.rewind(&prompt, &self.transcript);
+        self.gone.rewind(&prompt, &self.transcript, &self.timings);
         let input = Input::Rewind { prompt, dropped };
         self.begin(sequence);
         let update = self.transcript.apply(input.clone());
@@ -1023,7 +1010,7 @@ impl SubjectState {
     }
 }
 
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct RuntimeState {
     pub(super) transcript: transcript::Runtime,
     pub(super) status: AgentStatus,
@@ -1037,7 +1024,7 @@ pub(super) struct RuntimeState {
 }
 
 /// `SubjectState`'s fields of these names.
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Last {
     covered: Option<AgentStatus>,
     last_status: Option<AgentStatus>,

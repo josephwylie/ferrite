@@ -56,7 +56,7 @@ impl Scene {
     fn on(harness: Harness, provider: Provider) -> Self {
         let mut window = attach(&harness.address);
         let (thread, provider) = open_on(&mut window, &harness, provider);
-        window.watch(thread, None);
+        window.watch(thread);
         let mut scene = Self { harness, window, thread, provider, started: 0, asked: 10 };
         scene.command(Op::Send { thread, text: "go".into(), prompt_id: None });
         scene.say(EARLIER);
@@ -153,7 +153,7 @@ fn crash_at_every_step(name: &str, act: Act) {
         let again = serve_in(after, None);
         let mut window = attach(&again.address);
         let thread = scene.thread;
-        window.watch(thread, None);
+        window.watch(thread);
         window.until(|window| window.said(thread).iter().any(|block| block.contains(EARLIER)));
         let kept = (act.kept)(&again, &mut window);
         println!("CRASH {name} step {steps}: told {told}, kept {kept}");
@@ -397,7 +397,7 @@ fn what_is_asked_of_an_opening_thread_waits_in_order() {
         scene.window.client.send(&ClientMessage::Command(Command { id, op })).unwrap();
     }
     scene.window.until(|window| window.replies.len() == 4);
-    scene.window.watch(thread, None);
+    scene.window.watch(thread);
     slow::delay(Duration::ZERO);
     let answered = |id| {
         scene.window.replies.iter().position(

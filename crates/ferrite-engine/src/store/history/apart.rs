@@ -54,7 +54,7 @@ fn a_window_opens_on_all_that_runs() {
         .main(None, started("call"))
         .agent(None, started("its call"))
         .says("words")
-        .then([Step::Running, Step::Hear(Input::Event(draft))])
+        .then([Step::Wait, Step::Hear(Input::Event(draft))])
         .then(attach())
         .main(None, settled("call", false))
         .agent(None, settled("its call", false))

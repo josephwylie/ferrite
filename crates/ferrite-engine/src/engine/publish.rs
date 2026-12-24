@@ -173,53 +173,14 @@ impl Engine {
                 // The reset takes a `seq` of its own, so a client that saw
                 // it is told apart from one that did not.
                 published.seq += 1;
-                self.outbox.push(ServerMessage::History {
-                    thread: id,
-                    after: 0,
-                    inputs: Vec::new(),
-                });
-                self.outbox.push(ServerMessage::HistoryEnd {
-                    thread: id,
-                    seq: published.seq,
-                    live: Vec::new(),
-                });
+                self.outbox.push(ServerMessage::Reset { thread: id, seq: published.seq });
             }
             let applied = std::mem::take(&mut thread.activity.applied);
             published.digest_owed |= !applied.is_empty();
             // Taken, not drained: a revive's replay grows the journal to its
             // whole history, and a drained Vec keeps that capacity for good.
             for heard in applied {
-                let input = heard.into_input();
-                let at_ms = match &input {
-                    ActivityInput::Main { at, .. }
-                    | ActivityInput::Observe { at, .. }
-                    | ActivityInput::Connect { at, .. }
-                    | ActivityInput::Disconnect { at }
-                    | ActivityInput::Answered { at, .. } => protocol::ms_since(*at, self.boot),
-                    _ => now,
-                };
-                match protocol::outgoing(&input, None) {
-                    Outgoing::Input(input) => {
-                        published.seq += 1;
-                        self.outbox.push(ServerMessage::Input {
-                            thread: id,
-                            seq: published.seq,
-                            at_ms,
-                            input,
-                        });
-                    }
-                    Outgoing::ToolDraft {
-                        id: tool,
-                        name,
-                        input,
-                    } => self.outbox.push(ServerMessage::ToolDraft {
-                        thread: id,
-                        id: tool,
-                        name,
-                        input,
-                    }),
-                    Outgoing::Local => {}
-                }
+                self.outbox.extend(tell(id, heard, &mut published.seq, self.boot, now));
             }
         }
         self.title_first_prompts();
@@ -415,5 +376,38 @@ impl Engine {
                 threads,
             });
         }
+    }
+}
+
+/// What a window is told of what `thread` heard, if anything: an input takes
+/// the next `seq`. `now`: milliseconds since `boot`, for what has no time of
+/// its own.
+pub(crate) fn tell(
+    thread: ThreadId,
+    heard: Heard,
+    seq: &mut u64,
+    boot: Instant,
+    now: u64,
+) -> Option<ServerMessage> {
+    let place = heard.place();
+    let input = heard.into_input();
+    let at_ms = match &input {
+        ActivityInput::Main { at, .. }
+        | ActivityInput::Observe { at, .. }
+        | ActivityInput::Connect { at, .. }
+        | ActivityInput::Disconnect { at }
+        | ActivityInput::Answered { at, .. } => protocol::ms_since(*at, boot),
+        _ => now,
+    };
+    match protocol::outgoing(&input, None) {
+        Outgoing::Input(input) => {
+            *seq += 1;
+            let heard = protocol::WireHeard::new(*seq, at_ms, place, input);
+            Some(ServerMessage::Input { thread, heard })
+        }
+        Outgoing::ToolDraft { id, name, input } => {
+            Some(ServerMessage::ToolDraft { thread, id, name, input })
+        }
+        Outgoing::Local => None,
     }
 }

@@ -4,7 +4,6 @@
 
 use super::compat_tests::{plant, scratch};
 use super::*;
-use ferrite_core::activity::ActivityLimits;
 use ferrite_core::thread_log::{Handed, HeldPrompt, Went};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -93,13 +92,7 @@ fn a_held_prompt_is_synced_as_soon_as_it_is_written() {
 /// said. A prompt held before all of it is still the operator's.
 #[test]
 fn a_held_prompt_outlives_its_page_a_rewind_and_a_reset() {
-    let limits = ActivityLimits {
-        max_children: 3,
-        blocks_per_subject: 40,
-        content_bytes_per_subject: 4096,
-        dedup_ids_per_subject: 256,
-    };
-    let store = Store::open(scratch("held-outlives")).unwrap().scaled(64 * 1024, limits);
+    let store = Store::open(scratch("held-outlives")).unwrap().scaled(64 * 1024);
     let (id, mut writer) = store.create(Provider::Claude, None, main()).unwrap();
     writer.record_prompt("cut");
     writer.record_prompt_observation("7:31 pm", Some("cut"));

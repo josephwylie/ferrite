@@ -2,9 +2,13 @@
 //! changes what a Pane shows. The Engine makes them for a window in its
 //! own process; a window's mirror of a Server's Thread makes the same.
 
-use crate::activity::{ActivityEvent, ActivityUpdate, AgentKey, Subject};
-use crate::transcript::BlockId;
+use crate::activity::{ActivityEvent, ActivityInput, ActivityUpdate, AgentKey, ExecutionEvent, Subject};
+use crate::transcript::{BlockId, Input};
 use crate::{SessionEvent, ThreadId};
+
+/// The most rows a Pane draws of a Subject: its last. Laying out a Transcript
+/// costs with what it draws, and nobody reads as far back while it runs.
+pub const DRAWN_ROWS: usize = 200;
 
 /// What one frame changed for one Pane. Threads that produced nothing are
 /// absent: a quiet Pane costs the renderer nothing. The Engine names its
@@ -84,21 +88,35 @@ impl<T> PaneUpdate<T> {
     }
 }
 
-pub fn event_changes_content(event: &SessionEvent) -> bool {
-    use crate::activity::ExecutionEvent;
+/// Whether what a Thread heard may change what a Pane shows of it.
+pub fn input_changes_content(input: &ActivityInput) -> bool {
+    match input {
+        ActivityInput::Main { input: Input::Event(event), .. } => event_changes_content(event),
+        ActivityInput::Observe { event, .. } => activity_changes_content(event),
+        ActivityInput::Main { .. } | ActivityInput::Replay(_) | ActivityInput::ReplayEvent(_) => true,
+        _ => false,
+    }
+}
+
+fn activity_changes_content(event: &ActivityEvent) -> bool {
     match event {
-        SessionEvent::Activity(
-            ActivityEvent::Content { event, .. }
-            | ActivityEvent::HistoryContent { event, .. }
-            | ActivityEvent::MainContent { event, .. },
-        ) => !matches!(event, ExecutionEvent::TokenUsage { .. }),
-        SessionEvent::Activity(ActivityEvent::Status { .. }) => true,
+        ActivityEvent::Content { event, .. }
+        | ActivityEvent::HistoryContent { event, .. }
+        | ActivityEvent::MainContent { event, .. } => {
+            !matches!(event, ExecutionEvent::TokenUsage { .. })
+        }
+        event => matches!(event, ActivityEvent::Status { .. }),
+    }
+}
+
+pub fn event_changes_content(event: &SessionEvent) -> bool {
+    match event {
+        SessionEvent::Activity(event) => activity_changes_content(event),
         SessionEvent::ControlRefused {
             control: crate::SessionControl::SetPermissionMode { .. },
             ..
         } => true,
-        SessionEvent::Activity(_)
-        | SessionEvent::TokenUsage { .. }
+        SessionEvent::TokenUsage { .. }
         | SessionEvent::Commands { .. }
         | SessionEvent::Models { .. }
         | SessionEvent::PermissionMode { .. }

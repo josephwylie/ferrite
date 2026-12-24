@@ -1162,7 +1162,6 @@ impl CockpitView {
                 for (from, to) in &update.redirects {
                     self.panes[index].redirect_subject(from, to, cx);
                 }
-                self.release_evicted_transcripts(index, &update.subjects, cx);
                 let mut selected = self.panes[index].read(cx).selected.clone();
                 let resolves = self
                     .cockpit
@@ -1181,7 +1180,7 @@ impl CockpitView {
                     .and_then(|open| open.activity().subject(&selected))
                     .map(|subject| subject.revision())
                     .unwrap_or(0);
-                self.panes[index].update(cx, |pane, cx| pane.select_subject(selected.clone(), generation, cx));
+                self.panes[index].select_subject(selected.clone(), generation, cx);
                 let content_changed = update
                     .subjects
                     .iter()
@@ -1189,21 +1188,6 @@ impl CockpitView {
                     || (self.panes[index].read(cx).is_main() && !update.dirty.is_empty());
                 if update.activity_changed || content_changed || !update.evicted.is_empty() {
                     self.prune_tool_disclosures(update.thread, cx);
-                }
-                let history_error = self
-                    .cockpit
-                    .read(cx)
-                    .subject_history_error(update.thread, &self.panes[index].read(cx).selected)
-                    .map(str::to_string);
-                self.panes[index].update(cx, |pane, _| pane.history_error = history_error);
-                let unretained = self
-                    .cockpit
-                    .read(cx)
-                    .thread(update.thread)
-                    .and_then(|thread| thread.activity().subject(&self.panes[index].read(cx).selected))
-                    .is_some_and(|subject| !subject.retained());
-                if unretained && self.panes[index].read(cx).history_error.is_none() {
-                    self.retry_subject_history(index, cx);
                 }
             }
             // Native progress can change without appending a transcript row.

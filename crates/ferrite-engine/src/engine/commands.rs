@@ -96,9 +96,11 @@ impl Engine {
     /// What must be over before `op` is carried out: its Thread's opening,
     /// or its reading back, or what holds up a new Thread.
     pub fn ready_for(&mut self, op: &Op) -> Option<Receipt> {
-        let turn = op.thread().and_then(|thread| match is_routine(op) {
-            true => self.waits_for(thread),
-            false => self.ready(thread),
+        let turn = op.thread().and_then(|thread| match op {
+            // It names rows its window was told of.
+            Op::ReadRows { .. } => self.waits_for(thread).or_else(|| self.untold(thread)),
+            op if is_routine(op) => self.waits_for(thread),
+            _ => self.ready(thread),
         });
         let prompts = matches!(op, Op::Send { .. } | Op::Queue { .. });
         let turn = turn.or_else(|| op.thread().filter(|_| prompts).and_then(|thread| self.ready_for_prompt(thread)));
@@ -327,20 +329,6 @@ impl Engine {
                 let changed = self.worktrees_listed(*thread, listed.clone(), taken_at);
                 Ok(Some(Done::Changed { changed }))
             }
-            Op::LoadSubject {
-                thread,
-                subject,
-                retry,
-            } => {
-                let subject = subject.try_into().map_err(|_| unknown())?;
-                if *retry {
-                    self.retry_subject_history(*thread, &subject)
-                } else {
-                    self.ensure_subject_history(*thread, &subject)
-                }
-                .map(|changed| Some(Done::Changed { changed }))
-                .map_err(failed)
-            }
             Op::ShowSubject { thread, subject } => {
                 let subject = subject.try_into().map_err(|_| unknown())?;
                 self.set_visible_subject(*thread, subject);
@@ -372,6 +360,7 @@ impl Engine {
             | Op::CancelBootstrap { .. }
             | Op::SearchFiles { .. }
             | Op::ReadTranscript { .. }
+            | Op::ReadRows { .. }
             | Op::Focused { .. }
             | Op::Composing { .. }
             | Op::ListDir { .. }

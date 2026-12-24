@@ -22,7 +22,9 @@ pub enum SessionEvent {
     ModelChanged {
         model: String,
     },
-    /// The provider replaced its native conversation while this Session stays live.
+    /// The provider replaced its native conversation while this Session stays
+    /// live. An empty `session_id`: a Session that starts one of its own
+    /// follows, and names it.
     ConversationReset {
         session_id: String,
     },

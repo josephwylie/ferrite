@@ -24,6 +24,19 @@ use crate::icons;
 use crate::motion;
 use crate::theme;
 
+/// What stands in the place of what is not there: `Reading\u{2026}`, or that
+/// there is none.
+pub fn quiet(id: &'static str, text: &'static str) -> Div {
+    div()
+        .debug_selector(move || id.into())
+        .flex_1()
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_color(rgb(theme::TEXT_2))
+        .child(text)
+}
+
 /// A compact, neutral button. Supply content with its own typography: the
 /// kit sets its xsmall size (0.75rem) on the content, over anything set on
 /// the button, and hover foregrounds would recolour an unset label.

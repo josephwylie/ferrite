@@ -77,7 +77,7 @@ fn two_servers(name: &str) -> (Harness, Harness, Window, ThreadId, doorbell::Sen
     let parent = serve_configured(parent_dir, None, Tuning::default(), reaching(&link));
     let mut window = attach(&parent.address);
     let (thread, agent) = open(&mut window, &parent);
-    window.watch(thread, None);
+    window.watch(thread);
     (parent, peer, window, thread, agent)
 }
 
@@ -116,7 +116,7 @@ fn local_cross_provider_spawn_subagent_stays_inside_parent_thread() {
     let harness = start("subagents-local");
     let mut window = attach(&harness.address);
     let (thread, _parent_agent) = open(&mut window, &harness);
-    window.watch(thread, None);
+    window.watch(thread);
     assert_eq!(thread_count(&harness), 1);
 
     let listed = call_as_agent(&harness, thread, "tools.list", serde_json::json!({}));
@@ -435,7 +435,7 @@ fn remote_spawning_requires_linked_machines_and_enforces_parent_mode_cap() {
     let parent = serve_configured(parent_dir.clone(), None, Tuning::default(), reaching(&link));
     let mut window = attach(&parent.address);
     let (thread, _parent_agent) = open(&mut window, &parent);
-    window.watch(thread, None);
+    window.watch(thread);
 
     let sub_tool_refused = call_as_agent(
         &parent,
@@ -539,7 +539,7 @@ fn local_and_remote_subagent_send_supports_multi_turn_and_async_default() {
     let harness = start("subagents-multiturn-local");
     let mut window = attach(&harness.address);
     let (thread, parent_agent) = open(&mut window, &harness);
-    window.watch(thread, None);
+    window.watch(thread);
 
     let spawned = call_as_agent(
         &harness,

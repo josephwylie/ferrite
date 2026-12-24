@@ -253,75 +253,6 @@ fn child_scroll_disclosure_and_native_text_entity_survive_switching(cx: &mut Tes
 }
 
 #[gpui::test]
-fn core_eviction_releases_a_hidden_retained_transcript_entity(cx: &mut TestAppContext) {
-    let (core, fake) = cockpit("subagents-evicted-view", 1);
-    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
-    cx.simulate_resize(gpui::size(px(1280.), px(800.)));
-
-    child(&fake, "Atlas", AgentStatus::Idle);
-    for index in 0..128 {
-        discover(&fake, &format!("filler-{index}"));
-    }
-    child(&fake, "Tail", AgentStatus::Idle);
-    tick(cx);
-    tick(cx);
-
-    let atlas = Subject::Subagent(key("Atlas"));
-    let tail = Subject::Subagent(key("Tail"));
-    let thread = view.read_with(cx, |view, _| view.panes[0].thread().unwrap());
-    let select =
-        |subject: Subject, view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext| {
-            view.update(cx, |view, cx| {
-                let generation = view
-                    .cockpit
-                    .read(cx)
-                    .thread(thread)
-                    .unwrap()
-                    .activity()
-                    .subject(&subject)
-                    .unwrap()
-                    .revision();
-                view.panes[0].update(cx, |pane, cx| pane.select_subject(subject, generation, cx));
-                cx.notify();
-            });
-            cx.run_until_parked();
-        };
-    select(atlas.clone(), &view, cx);
-    let (atlas_entity, atlas_weak) = view.read_with(cx, |view, cx| {
-        let transcript = &view.panes[0].read(cx).transcripts[&atlas];
-        (transcript.entity_id(), transcript.downgrade())
-    });
-
-    // Switching alone preserves hidden Subject state while Tail's history is
-    // still waiting to restore.
-    select(tail.clone(), &view, cx);
-    view.update(cx, |view, cx| view.retry_subject_history(0, cx));
-    view.read_with(cx, |view, cx| {
-        assert_eq!(view.panes[0].read(cx).transcripts[&atlas].entity_id(), atlas_entity);
-    });
-
-    // Retaining Tail exceeds core's child budget and evicts the hidden Atlas.
-    // Tail's history is read on the loader's thread, so wait for it to land.
-    ferrite_core::doorbell::until("Tail's history never landed", || {
-        tick(cx);
-        view.read_with(cx, |view, cx| {
-            let thread = view.cockpit.read(cx).thread(thread).unwrap();
-            !thread.activity().subject(&atlas).unwrap().retained()
-        })
-    });
-    tick(cx);
-    view.read_with(cx, |view, cx| {
-        assert!(!view.panes[0].read(cx).transcripts.contains_key(&atlas));
-        assert!(view.panes[0].read(cx).transcripts.contains_key(&tail));
-        assert!(!view.panes[0].hears(atlas_entity));
-    });
-    assert!(
-        atlas_weak.upgrade().is_none(),
-        "the evicted snapshot is released"
-    );
-}
-
-#[gpui::test]
 fn an_alias_stops_hearing_the_transcript_it_folds_away(cx: &mut TestAppContext) {
     let (core, fake) = cockpit("subagents-alias-heard", 1);
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
@@ -346,7 +277,7 @@ fn an_alias_stops_hearing_the_transcript_it_folds_away(cx: &mut TestAppContext) 
                 .subject(&subject)
                 .unwrap()
                 .revision();
-            view.panes[0].update(cx, |pane, cx| pane.select_subject(subject.clone(), generation, cx));
+            view.panes[0].select_subject(subject.clone(), generation, cx);
             cx.notify();
         });
         cx.run_until_parked();
@@ -372,6 +303,31 @@ fn an_alias_stops_hearing_the_transcript_it_folds_away(cx: &mut TestAppContext) 
             !view.panes[0].hears(early_entity),
             "the transcript the alias let go is no longer heard"
         );
+    });
+}
+
+/// A Pane that visits many Subagents keeps the transcripts of the last few it
+/// left, scrolled where they were, and lets the rest go.
+#[gpui::test]
+fn a_pane_lets_go_the_transcripts_of_subagents_left_long_ago(cx: &mut TestAppContext) {
+    let (core, fake) = cockpit("subagents-left", 1);
+    let thread = core.threads()[0];
+    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
+    let names = ["A", "B", "C", "D", "E", "F", "G"];
+    names.iter().for_each(|name| child(&fake, name, AgentStatus::Idle));
+    tick(cx);
+    let mut entities = Vec::new();
+    for subject in names.map(|name| Subject::Subagent(key(name))).into_iter().chain([Subject::Main]) {
+        view.update(cx, |view, cx| view.open_subagent(thread, subject.clone(), cx));
+        cx.run_until_parked();
+        entities.push(view.read_with(cx, |view, cx| view.panes[0].read(cx).transcripts[&subject].entity_id()));
+    }
+    view.read_with(cx, |view, cx| {
+        let pane = view.panes[0].read(cx);
+        let kept: Vec<_> = names.into_iter().filter(|it| pane.transcripts.contains_key(&Subject::Subagent(key(it)))).collect();
+        assert_eq!(kept, ["D", "E", "F", "G"]);
+        let heard: Vec<_> = entities.iter().map(|it| view.panes[0].hears(*it)).collect();
+        assert_eq!(heard, [false, false, false, true, true, true, true, true]);
     });
 }
 
@@ -743,13 +699,12 @@ fn an_agent_row_runs_with_its_agent_and_opens_it(cx: &mut TestAppContext) {
         "its time counts on its own while it runs"
     );
     view.read_with(cx, |view, cx| {
-        let activity = view
+        let open = view
             .cockpit
             .read(cx)
             .thread(view.panes[0].thread().unwrap())
-            .unwrap()
-            .activity();
-        let faces = crate::cockpit::transcript_glue::agent_faces(activity);
+            .unwrap();
+        let faces = crate::cockpit::transcript_glue::agent_faces(&open);
         let face = faces.get("Atlas").unwrap();
         assert_eq!(face.run, ferrite_pane::pane::AgentRun::Running);
         assert_eq!(face.summary.as_deref(), Some("Reading nav.rs"));
@@ -849,13 +804,12 @@ fn an_agents_face_reads_its_agents_state_as_t3s(cx: &mut TestAppContext) {
         .unwrap();
     tick(cx);
     view.read_with(cx, |view, cx| {
-        let activity = view
+        let open = view
             .cockpit
             .read(cx)
             .thread(view.panes[0].thread().unwrap())
-            .unwrap()
-            .activity();
-        let faces = crate::cockpit::transcript_glue::agent_faces(activity);
+            .unwrap();
+        let faces = crate::cockpit::transcript_glue::agent_faces(&open);
         let read = |call: &str| {
             let face = faces.get(call).unwrap();
             (face.run, face.summary.clone(), face.result.clone())
@@ -898,13 +852,12 @@ fn a_finished_background_agent_keeps_its_own_time(cx: &mut TestAppContext) {
     }
     tick(cx);
     let clock = view.read_with(cx, |view, cx| {
-        let activity = view
+        let open = view
             .cockpit
             .read(cx)
             .thread(view.panes[0].thread().unwrap())
-            .unwrap()
-            .activity();
-        crate::cockpit::transcript_glue::agent_faces(activity)
+            .unwrap();
+        crate::cockpit::transcript_glue::agent_faces(&open)
             .get("Atlas")
             .unwrap()
             .clock

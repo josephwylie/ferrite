@@ -98,7 +98,7 @@ fn world(name: &str) -> World {
     let parent = parent_in(scratch(name), &link);
     let mut window = attach(&parent.address);
     let (thread, agent) = open(&mut window, &parent);
-    window.watch(thread, None);
+    window.watch(thread);
     World {
         peer,
         link,

@@ -28,7 +28,7 @@ pub use gone::{Gone, RewindTarget};
 use ids::Ids;
 pub use paged::{Live, Roster};
 pub use pass::{Carried, Effect, Pass, Standing, Took};
-pub use reader::Reader;
+pub use reader::{Last, Reader};
 pub use records::input_bytes;
 use records::*;
 use subject::*;
@@ -236,7 +236,7 @@ enum Timings {
     All,
 }
 
-#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum ToolTiming {
     Running(#[serde(with = "crate::clock::carried")] Instant),
     Done(Duration),
@@ -282,15 +282,6 @@ pub enum ActivityInput {
     Disconnect {
         at: Instant,
     },
-    /// A question that waited already as this Activity was opened, which its
-    /// history says all there is to say of.
-    Pending {
-        subject: Option<Subject>,
-        decision: Decision,
-    },
-    /// The turn that runs in this Subject has its prompt: what a window that
-    /// attaches is told, once a `Connect` has ended what its log ran.
-    Prompted(Subject),
     AnswerSubmitted {
         handle: DecisionHandle,
     },
@@ -302,15 +293,6 @@ pub enum ActivityInput {
     RestoreTimings {
         subject: Subject,
         timings: HashMap<String, Duration>,
-    },
-    /// How long the turn of `subject` that runs at `at` has run, and the
-    /// calls it has open, each with how long: what a replay of the log
-    /// cannot say.
-    Running {
-        subject: Subject,
-        turn: Option<Duration>,
-        calls: HashMap<String, Duration>,
-        at: Instant,
     },
     /// Keep this projection resident before replaying its stored content.
     Retain(Subject),
@@ -396,7 +378,7 @@ pub struct ActivityUpdate {
 /// carries it to an Activity
 /// replayed from the same log (`Activity::restore_runtime`), which then
 /// reads as the one it was taken from.
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ActivityRuntime {
     generation: u64,
     connected: bool,
@@ -410,7 +392,7 @@ pub struct ActivityRuntime {
 }
 
 /// A call of Main's still being written (`SessionEvent::ToolDraft`).
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Draft {
     id: String,
     name: String,
@@ -561,27 +543,6 @@ impl Activity {
         self.settle_order();
     }
 
-    /// A window rebuilds Activity without the requests already answered on
-    /// the Server. Its local counter cannot recover their serials, so bind
-    /// each live request to the exact handle the Server supplied.
-    pub fn restore_decision_handle(&mut self, handle: &DecisionHandle) -> bool {
-        if handle.generation != self.generation {
-            return false;
-        }
-        let Some(pending) = self.pending.iter_mut().find(|pending| {
-            pending.handle.generation == handle.generation
-                && pending.handle.request_id == handle.request_id
-        }) else {
-            return false;
-        };
-        self.next_decision = self.next_decision.max(handle.serial);
-        if pending.handle == *handle {
-            return false;
-        }
-        pending.handle = handle.clone();
-        true
-    }
-
     pub fn apply(&mut self, input: ActivityInput) -> ActivityUpdate {
         debug_assert!(!self.paged, "it hears by place (`hear`)");
         self.sequence = self.sequence.wrapping_add(1);
@@ -628,16 +589,6 @@ impl Activity {
                 self.connected = false;
                 self.session_over(Input::Retired, at, true)
             }
-            ActivityInput::Pending { subject, decision } => self.pending(subject, decision),
-            ActivityInput::Prompted(subject) => {
-                if let Some(state) = self.state_mut(&subject) {
-                    state.transcript.mark_prompted();
-                }
-                ActivityUpdate {
-                    changed: vec![subject],
-                    ..ActivityUpdate::default()
-                }
-            }
             ActivityInput::AnswerSubmitted { handle } => {
                 if let Some(pending) = self.pending.iter_mut().find(|p| p.handle == handle) {
                     pending.submitting = true;
@@ -679,31 +630,6 @@ impl Activity {
                         rejected: true,
                         ..ActivityUpdate::default()
                     }
-                }
-            }
-            ActivityInput::Running { subject, turn, calls, at } => {
-                let Some(state) = self.state_mut(&subject) else {
-                    return ActivityUpdate {
-                        rejected: true,
-                        ..ActivityUpdate::default()
-                    };
-                };
-                let since = |elapsed| at.checked_sub(elapsed).unwrap_or(at);
-                if let Some(elapsed) = turn {
-                    state.transcript.resume_turn(since(elapsed));
-                }
-                let mut blocks = transcript::Update::default();
-                for (call, elapsed) in calls {
-                    if let Some(resumed) = state.transcript.resume_tool(&call) {
-                        blocks.dirty.extend(resumed.dirty);
-                        state.timings.insert(call, ToolTiming::Running(since(elapsed)));
-                    }
-                }
-                state.timings_revision = state.timings_revision.saturating_add(1);
-                ActivityUpdate {
-                    changed: vec![subject.clone()],
-                    blocks: vec![(subject, blocks)],
-                    ..ActivityUpdate::default()
                 }
             }
             ActivityInput::Retain(subject) => self.retain(subject),
@@ -958,15 +884,18 @@ impl Activity {
         }
         let model = self.main.transcript.model().unwrap_or_default().to_owned();
         self.main = SubjectState::new(self.limits, self.main.placed);
-        let blocks = self.main.append(
-            Input::Event(SessionEvent::Init { session_id, model }),
-            None,
-            None,
-            self.sequence,
-            at,
-            live,
-            self.limits,
-        );
+        let blocks = match session_id.is_empty() {
+            true => transcript::Update::default(),
+            false => self.main.append(
+                Input::Event(SessionEvent::Init { session_id, model }),
+                None,
+                None,
+                self.sequence,
+                at,
+                live,
+                self.limits,
+            ),
+        };
         evicted.extend(blocks.evicted);
         self.agents.clear();
         self.aliases.clear();
@@ -1355,7 +1284,7 @@ impl Activity {
             };
         }
         if let Some(delivery) = delivery_id(&event, id.as_deref()) {
-            if !state.seen.insert(&delivery, limits.dedup_ids_per_subject) {
+            if !state.seen.insert(delivery.as_str(), limits.dedup_ids_per_subject) {
                 return ActivityUpdate {
                     rejected: true,
                     ..ActivityUpdate::default()

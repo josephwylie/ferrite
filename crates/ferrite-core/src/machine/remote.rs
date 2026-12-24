@@ -498,6 +498,7 @@ pub fn verify_connection(profile: &Profile, secret: &str) -> io::Result<()> {
                 version: env!("CARGO_PKG_VERSION").into(),
             },
             capabilities: Vec::new(),
+            history: None,
         },
     )?;
     let (send, receive) = mpsc::sync_channel(1);

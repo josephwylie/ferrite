@@ -15,7 +15,7 @@ use ferrite_core::{SessionEvent, ThreadId};
 
 use super::world::World;
 use super::*;
-use crate::store::compat_tests::scratch;
+use crate::store::compat_tests::{plant, scratch, FIXTURES};
 use crate::store::revive_tests::write_thread;
 use crate::store::{Store, ThreadWriter};
 
@@ -142,7 +142,7 @@ fn kinds_in(store: &Store, id: ThreadId) -> Vec<String> {
 }
 
 pub(super) fn read(store: &Store, id: ThreadId, cuts: Cuts) -> LogPages {
-    let mut pages = LogPages::of(store.log_file(id), Weak::new(), store.base_cost(), cuts);
+    let mut pages = LogPages::of(store.log_file(id), Weak::new(), cuts);
     pages.read_on(END).unwrap();
     pages
 }
@@ -187,6 +187,32 @@ fn a_damaged_line_is_passed_over() {
     let said = ["before", "between", "after"];
     assert_eq!(prompts(&reader), said);
     assert_eq!(pages.reopening().unwrap().prompts, said);
+}
+
+/// A log an earlier build wrote reads by pages as it replays, a torn last line
+/// and one from before Subagents among them.
+#[test]
+fn an_older_schemas_log_is_read_by_pages() {
+    for (name, log, _, _) in FIXTURES {
+        let dir = scratch(&format!("history-{name}"));
+        plant(&dir, 5, log);
+        let store = Store::open(&dir).unwrap();
+        let id = ThreadId::new(5);
+        // It is brought up to date before anybody reads it by pages.
+        drop(store.writer(id).unwrap());
+        store.settle_all();
+        assert!(check(&store, id, 0) > 0, "{name}");
+    }
+}
+
+#[test]
+fn a_later_schemas_log_is_refused() {
+    let dir = scratch("history-later");
+    plant(&dir, 5, "{\"schema\":999,\"provider\":\"claude\"}\n");
+    let store = Store::open(&dir).unwrap();
+    let mut pages = LogPages::of(store.log_file(ThreadId::new(5)), Weak::new(), CUTS);
+    let why = pages.opening(None).err().expect("nothing here can read it").to_string();
+    assert!(why.contains("999"), "{why}");
 }
 
 /// Its lines wait for a file that is still to be made.
@@ -321,7 +347,7 @@ fn pages_loaded_newest_first_show_what_a_full_replay_shows_across_many_seeds() {
 impl Store {
     /// `log_pages`, cut otherwise.
     pub(super) fn log_pages_cut(&self, id: ThreadId, writer: &ThreadWriter, cuts: Cuts) -> LogPages {
-        LogPages::of(self.log_file(id), writer.follow(), self.base_cost(), cuts)
+        LogPages::of(self.log_file(id), writer.follow(), cuts)
     }
 
     /// Have each log cut into pieces of `piece` bytes, and pages of `page`.

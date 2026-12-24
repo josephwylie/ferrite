@@ -983,14 +983,19 @@ impl Element for Scrollbar {
 #[cfg(any(test, feature = "test-support"))]
 mod painted {
     use super::*;
-    use std::{cell::RefCell, collections::HashMap};
+    use std::cell::RefCell;
 
     thread_local! {
-        static THUMBS: RefCell<HashMap<(ElementId, bool), Bounds<Pixels>>> = Default::default();
+        /// Each bar's thumb, the one painted last at the end.
+        static THUMBS: RefCell<Vec<((ElementId, bool), Bounds<Pixels>)>> = Default::default();
     }
 
     pub(super) fn record(id: &ElementId, vertical: bool, thumb: Bounds<Pixels>) {
-        THUMBS.with_borrow_mut(|thumbs| thumbs.insert((id.clone(), vertical), thumb));
+        let bar = (id.clone(), vertical);
+        THUMBS.with_borrow_mut(|thumbs| {
+            thumbs.retain(|(painted, _)| *painted != bar);
+            thumbs.push((bar, thumb));
+        });
     }
 
     /// The vertical thumb last painted inside `layer`.
@@ -998,6 +1003,7 @@ mod painted {
         THUMBS.with_borrow(|thumbs| {
             thumbs
                 .iter()
+                .rev()
                 .find(|((_, vertical), thumb)| *vertical && layer.contains(&thumb.center()))
                 .map(|(_, thumb)| *thumb)
         })

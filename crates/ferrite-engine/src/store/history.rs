@@ -10,7 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::{self, BufRead};
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 use std::sync::Weak;
 
 use ferrite_core::activity::{Live, Subject};
@@ -19,6 +19,7 @@ use ferrite_core::thread_log::page::{
     Answer, Held, Lacked, Older, Opening, Page, Place, Question, Rows, Span,
 };
 use ferrite_core::thread_log::{Header, SCHEMA_VERSION};
+use ferrite_core::transcript::BlockId;
 
 use index::Index;
 use log::{next, Log};
@@ -29,15 +30,12 @@ use super::{log::Log as Writer, LogFile};
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod check;
-mod base;
 mod index;
 mod log;
 mod reopening;
-mod replay;
 mod track;
 
 pub use reopening::Reopening;
-pub use replay::Replay;
 
 /// How much of a Subject's log one page aims to hold.
 const PAGE_BYTES: u64 = 512 * 1024;
@@ -136,11 +134,9 @@ impl From<Unread> for LoadError {
 }
 
 impl LogPages {
-    /// The log at `file`. `base_cost`: what a replay of it has of Main after
-    /// its base (`Bases`).
-    pub(super) fn of(file: LogFile, writer: Weak<Writer>, base_cost: u64, cuts: Cuts) -> Self {
+    pub(super) fn of(file: LogFile, writer: Weak<Writer>, cuts: Cuts) -> Self {
         Self {
-            index: Index::new(Log::new(file), cuts.piece, base_cost),
+            index: Index::new(Log::new(file), cuts.piece),
             page_bytes: cuts.page,
             start: 0,
             end: 0,
@@ -283,6 +279,24 @@ impl LogPages {
         let lacked: Vec<_> = lacked.collect::<io::Result<_>>()?;
         let lacked = lacked.into_iter().flatten().collect();
         Ok(question.answered(self.index.last, lacked))
+    }
+
+    /// The page that holds the rows of `subject` that `names` spans, in the log
+    /// before `end` (`answer`). `None`: it knows no such Subject.
+    pub fn rows_of(
+        &mut self,
+        subject: &Subject,
+        names: &RangeInclusive<BlockId>,
+        end: Place,
+    ) -> Result<Option<Page>, Unread> {
+        self.read_to(end)?;
+        let subject = self.resolve(subject);
+        let Some(track) = self.index.tracks.of(&subject) else {
+            return Ok(None);
+        };
+        let [first, last] = [names.start(), names.end()];
+        let piece = |row: &BlockId| track.piece_of(row.line().offset());
+        Ok(Some(self.page(&subject, track, piece(first)..piece(last) + 1)?))
     }
 
     /// What `held` lacks of the log as read so far, or `None` when nothing.

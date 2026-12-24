@@ -6,6 +6,7 @@ use super::*;
 use ferrite_core::activity::{
     ActivityEvent, AgentInfo, AgentKey, ExecutionEvent, Subject, TranscriptCoverage,
 };
+use ferrite_core::pane_update::DRAWN_ROWS;
 
 fn pump(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext) {
     view.update(cx, |view, cx| {
@@ -74,6 +75,13 @@ fn child(fake: &Fake, name: &str) -> Subject {
     Subject::Subagent(key)
 }
 
+/// The words of the rows a Pane draws of `thread`.
+fn drawn(view: &Entity<CockpitView>, thread: ThreadKey, cx: &mut gpui::VisualTestContext) -> String {
+    view.read_with(cx, |view, cx| {
+        plain_text(&view.cockpit.read(cx).thread(thread).unwrap().last(&Subject::Main).rows)
+    })
+}
+
 fn select(view: &Entity<CockpitView>, subject: Subject, cx: &mut gpui::VisualTestContext) {
     view.update(cx, |view, cx| {
         let thread = view.panes[0].thread().unwrap();
@@ -82,31 +90,26 @@ fn select(view: &Entity<CockpitView>, subject: Subject, cx: &mut gpui::VisualTes
     tick(cx);
 }
 
-/// At its retention cap a long Thread trims its oldest turn on every
-/// append. That trim must not start a new history generation: the Pane's
+/// A Thread with more rows than a Pane draws loses its oldest on every
+/// append. That must not start a new history generation: the Pane's
 /// text namespace (every native text identity under it) stays put.
 #[gpui::test]
 fn a_transcript_at_its_retention_cap_keeps_its_text_identity_as_it_streams(
     cx: &mut TestAppContext,
 ) {
     let _clock = hold_wall_clock();
-    // A 64 KiB cap stands in for the real 4 MiB: the trim is the same.
-    let limits = ferrite_core::activity::ActivityLimits {
-        content_bytes_per_subject: 64 * 1024,
-        ..Default::default()
-    };
     let fake = Fake::default();
     let dir = scratch("retention-cap-identity");
-    let store = Store::open(&dir).unwrap().with_activity_limits(limits);
+    let store = Store::open(&dir).unwrap();
     let mut core = Cockpit::new(store, Box::new(fake.clone()));
     let thread = core
         .open(core.first_machine(), Provider::Claude, WorkspaceChoice::Main { checkout: here() })
         .unwrap();
     did_something_now(&mut core, thread);
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
-    // Past the answer the display keeps.
-    for at in 0..66 {
-        turn(&fake, at, 1024);
+    let past = DRAWN_ROWS;
+    for at in 0..past {
+        turn(&fake, at, 64);
         if at % 16 == 15 {
             pump(&view, cx);
         }
@@ -114,17 +117,10 @@ fn a_transcript_at_its_retention_cap_keeps_its_text_identity_as_it_streams(
     for _ in 0..4 {
         pump(&view, cx);
     }
-    let first = view.read_with(cx, |view, cx| {
-        let thread = view.panes[0].thread().unwrap();
-        plain_text(view.cockpit.read(cx).thread(thread).unwrap().transcript().blocks())
-    });
-    assert!(
-        !first.starts_with("turn 0 "),
-        "the cap trimmed the oldest turns"
-    );
+    assert!(!drawn(&view, thread, cx).contains("turn 0 "), "the oldest turns went");
     let namespace = view.read_with(cx, |view, cx| view.panes[0].read(cx).text_namespace());
     let mut namespaces = std::collections::BTreeSet::new();
-    for at in 66..86 {
+    for at in past..past + 20 {
         turn(&fake, at, 128);
         pump(&view, cx);
         namespaces.insert(view.read_with(cx, |view, cx| view.panes[0].read(cx).text_namespace()));
@@ -132,11 +128,11 @@ fn a_transcript_at_its_retention_cap_keeps_its_text_identity_as_it_streams(
     assert_eq!(
         namespaces,
         std::collections::BTreeSet::from([namespace]),
-        "appends at the cap re-keyed the transcript"
+        "appends re-keyed the transcript"
     );
 }
 
-/// transcript-002. A Thread past its Block limit drops its oldest Blocks;
+/// transcript-002. A Thread with more rows than a Pane draws shows its last;
 /// the transcript says its first row is not the Thread's first, and the row
 /// gives back the whole conversation from the log, first prompt included.
 #[gpui::test]
@@ -144,13 +140,9 @@ fn a_thread_past_its_cap_says_where_its_history_starts_and_copies_all_of_it(
     cx: &mut TestAppContext,
 ) {
     let _clock = hold_wall_clock();
-    let limits = ferrite_core::activity::ActivityLimits {
-        blocks_per_subject: 12,
-        ..Default::default()
-    };
     let fake = Fake::default();
     let dir = scratch("retention-earlier-history");
-    let store = Store::open(&dir).unwrap().with_activity_limits(limits);
+    let store = Store::open(&dir).unwrap();
     let mut core = Cockpit::new(store, Box::new(fake.clone()));
     let thread = core
         .open(core.first_machine(), Provider::Claude, WorkspaceChoice::Main { checkout: here() })
@@ -166,17 +158,18 @@ fn a_thread_past_its_cap_says_where_its_history_starts_and_copies_all_of_it(
         "a Thread that fits says nothing"
     );
 
-    for at in 0..30 {
+    for at in 0..DRAWN_ROWS {
         turn(&fake, at, 8);
-        pump(&view, cx);
     }
     for _ in 0..4 {
         pump(&view, cx);
     }
-    let kept = view.read_with(cx, |view, cx| {
-        plain_text(view.cockpit.read(cx).thread(thread).unwrap().transcript().blocks())
+    assert!(!drawn(&view, thread, cx).contains("the very first question"), "it is not drawn");
+    let transcript = view.read_with(cx, |view, cx| view.panes[0].read(cx).transcript().unwrap());
+    transcript.update(cx, |transcript, cx| {
+        transcript.scroll_to(ferrite_pane::transcript::ScrollTarget::Top, cx)
     });
-    assert!(!kept.contains("the very first question"), "the cap dropped it");
+    tick(cx);
     assert!(
         debug_bounds(cx, "earlier-boundary".to_string()).is_some(),
         "the first row says earlier messages are not shown"
@@ -188,7 +181,43 @@ fn a_thread_past_its_cap_says_where_its_history_starts_and_copies_all_of_it(
     tick(cx);
     let copied = clipboard(cx).expect("the action copied");
     assert!(copied.contains("> the very first question"), "{copied}");
-    assert!(copied.contains("turn 29 "), "and the newest turn too");
+    assert!(copied.contains(&format!("turn {} ", DRAWN_ROWS - 1)), "and the newest turn too");
+}
+
+/// A turn that says more than one page holds ends on another page than its
+/// prompt is on. What acts on the prompt finds it all the same, and no text
+/// that shows becomes another.
+#[gpui::test]
+fn a_prompt_on_an_older_page_is_sent_again(cx: &mut TestAppContext) {
+    let (mut core, fake, _workspace) = bound_cockpit("retention-older-prompt", Provider::Claude);
+    let thread = core.threads()[0];
+    core.send(thread, "say a lot".into()).now().unwrap();
+    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
+    let namespace = |cx: &mut gpui::VisualTestContext| {
+        view.read_with(cx, |view, cx| view.panes[0].read(cx).text_namespace())
+    };
+    let before = namespace(cx);
+    let say = |event| fake.streams.borrow()[0].send(event).unwrap();
+    for at in 0..6 {
+        say(SessionEvent::TextDelta { text: format!("{}\n\n", "w".repeat(1 << 20)) });
+        let (id, name) = (format!("call-{at}"), "Bash".to_string());
+        say(SessionEvent::ToolStarted { id: id.clone(), name, input: serde_json::json!({}) });
+        let result = ferrite_core::ToolResult::Opaque;
+        say(SessionEvent::ToolCompleted { id, output: "ok".into(), is_error: false, result });
+        pump(&view, cx);
+    }
+    say(SessionEvent::TurnEnded { outcome: ferrite_core::TurnOutcome::Error("no".into()), cost_usd: None });
+    for _ in 0..4 {
+        pump(&view, cx);
+    }
+    view.read_with(cx, |view, cx| {
+        let open = view.cockpit.read(cx).thread(thread).unwrap();
+        assert!(!plain_text(open.transcript().blocks()).contains("say a lot"), "one page holds it all");
+    });
+    assert_eq!(namespace(cx), before);
+    view.update(cx, |view, cx| view.retry_failed_turn(thread, cx));
+    pump(&view, cx);
+    assert_eq!(fake.sent.borrow().iter().filter(|prompt| prompt.contains("say a lot")).count(), 2);
 }
 
 /// ⌘-click routes and laid-out link boxes belong to live transcripts. A

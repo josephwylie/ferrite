@@ -379,6 +379,7 @@ fn hello() -> ClientMessage {
             version: "0".into(),
         },
         capabilities: Vec::new(),
+        history: None,
     }
 }
 

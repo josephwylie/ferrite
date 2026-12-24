@@ -79,6 +79,7 @@ fn unreached(server: Option<ServerState>) -> Option<SharedString> {
             None => "connecting",
             Some(failure) if failure.needs_sign_in() => "sign in",
             Some(Failure::NotInstalled) => "not set up",
+            Some(Failure::OtherVersion) => "another version",
             Some(_) => "offline",
         }
         .into(),

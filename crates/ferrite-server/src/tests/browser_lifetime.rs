@@ -401,6 +401,7 @@ fn legacy_browser_owner_is_refused_control_with_an_upgrade_message() {
                 version: "0".into(),
             },
             capabilities: vec![Capability::ConversationBrowser],
+            history: None,
         },
     )
     .unwrap();

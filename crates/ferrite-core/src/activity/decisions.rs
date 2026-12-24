@@ -40,22 +40,6 @@ impl Activity {
         update.changed.push(subject);
     }
 
-    /// `decision` waited already, and what there is to say of it was said.
-    pub(super) fn pending(&mut self, subject: Option<Subject>, decision: Decision) -> ActivityUpdate {
-        let mut update = ActivityUpdate::default();
-        let mut waiting = self.pending.iter();
-        if waiting.any(|pending| pending.decision.id == decision.id) {
-            return update;
-        }
-        let subject = subject.map(|subject| self.resolve_subject(&subject));
-        self.wait_on(subject.clone(), decision.clone());
-        if let Some(subject) = subject {
-            self.ask(subject, decision, crate::clock::instant(), &mut update);
-        }
-        update.attention_changed = true;
-        update
-    }
-
     pub(super) fn remove_subject_decisions(&mut self, subject: &Subject, update: &mut ActivityUpdate) {
         let before = self.pending.len();
         self.pending.retain(|pending| {

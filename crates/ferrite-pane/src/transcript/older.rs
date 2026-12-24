@@ -137,10 +137,10 @@ mod tests {
         cx: &mut gpui::VisualTestContext,
     ) {
         view.update(cx, |view, cx| {
-            let (revision, _) = view.input.presentation.content_revision;
+            let (revision, ..) = view.input.presentation.content_revision;
             let presentation = TranscriptPresentation {
-                content_revision: (revision + 1, 0),
-                earlier: more.then_some(Earlier { copyable: true, latest: true }),
+                content_revision: (revision + 1, 0, 0),
+                earlier: more.then_some(Earlier { copyable: true, unread: false, latest: true }),
                 ..view.input.presentation.clone()
             };
             let body = TranscriptBody {

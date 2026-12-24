@@ -220,7 +220,7 @@ fn lives_through(provider: Provider, agent: Agent, then: Then, crash: Crash) {
 
         let again = serve_agents(after.clone(), None);
         let mut window = attach(&again.address);
-        window.watch(FIRST, None);
+        window.watch(FIRST);
         window.until(|window| window.said(FIRST).iter().any(|block| block.contains(EARLIER)));
         let codex = (provider == Provider::Codex).then(|| resumes_codex(&again, &mut window, keeps)).flatten();
         if !keeps {
@@ -389,7 +389,7 @@ fn two_prompts_keep_their_order_across_a_crash() {
 
         let again = serve_agents(after, None);
         let mut window = attach(&again.address);
-        window.watch(FIRST, None);
+        window.watch(FIRST);
         window.until(|window| window.said(FIRST).iter().any(|block| block.contains(EARLIER)));
         until_none_queued(&mut window);
         let all: Vec<String> = heard.into_iter().chain(taken_back(&mut window)).collect();
@@ -420,7 +420,7 @@ fn a_prompt_in_its_save_outlives_a_restart() {
     let dir = scene.harness.dir.clone();
     let next = restart::serve_successor(scene.harness, taken, &dir.join("next"));
     let mut window = attach(&next.address);
-    window.watch(FIRST, None);
+    window.watch(FIRST);
     let again = window.command(1, send);
     assert!(matches!(again, ServerMessage::Reply { error: None, .. }), "{again:?}");
     window.until(|window| window.said(FIRST).iter().any(|block| block.contains(TEXT)));

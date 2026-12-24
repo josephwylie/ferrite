@@ -109,13 +109,13 @@ impl Passage {
     pub fn present<'a>(&self, presentation: TranscriptPresentation<'a>) -> TranscriptPresentation<'a> {
         TranscriptPresentation {
             namespace: self.namespace.clone(),
-            content_revision: (0, 0),
+            content_revision: (0, 0, 0),
             signal_status: None,
             working: None,
             unread: Vec::new(),
             tail: self.tail(presentation.tail.filter(|_| presentation.pending_call.is_some())),
             rewind: None,
-            earlier: self.earlier.then_some(Earlier { copyable: true, latest: false }),
+            earlier: self.earlier.then_some(Earlier { copyable: true, unread: false, latest: false }),
             parent: presentation.parent.filter(|_| !self.earlier),
             queued: 0,
             passage: true,

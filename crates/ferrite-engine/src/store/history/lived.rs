@@ -17,13 +17,14 @@ use ferrite_core::activity::{
 use ferrite_core::clock::{self, ThreadFixture};
 use ferrite_core::provider::Provider;
 use ferrite_core::thread_log::heard::{lines, Heard};
+use ferrite_core::thread_log::page::Place;
 use ferrite_core::thread_log::{LogRecord, Record};
 use ferrite_core::transcript::{plain_text, Block, Body, Input, Status};
 use ferrite_core::{Decision, DecisionDelivery, SessionEvent, ThreadId};
 
 use super::check::{linked, roster, subjects, Report};
 use super::tests::{read, WAYS};
-use super::window::{beside, Answers, Link, Paged, VIEWPORT};
+use super::window::{beside, Answers, Link, Paged, Serves, VIEWPORT};
 use super::{Cuts, LogPages, END};
 use crate::pr_watch::Commands;
 use crate::store::compat_tests::scratch;
@@ -62,8 +63,8 @@ pub(super) enum Step {
     Stick(bool),
     /// Of every two windows, the one at this place opens anew.
     Attach(usize),
-    /// It is told how long all that runs has run, as a window that attaches is.
-    Running,
+    /// A second passes.
+    Wait,
     /// What was logged so far reaches the disk.
     Flush,
     /// The operator shows the Subject at this place, or scrolls it up.
@@ -92,9 +93,9 @@ impl fmt::Display for Step {
             Self::HandOff => write!(f, "-- hand off"),
             Self::Rewind(back) => write!(f, "-- rewind {back}"),
             Self::Nest(at) => write!(f, "-- nest {at}"),
+            Self::Wait => write!(f, "-- wait"),
             Self::Stick(stuck) => write!(f, "-- stick {stuck}"),
             Self::Attach(at) => write!(f, "-- attach {at}"),
-            Self::Running => write!(f, "-- running"),
             Self::Flush => write!(f, "-- flush"),
             Self::Load(at) => write!(f, "-- load {at}"),
             Self::Down(at) => write!(f, "-- down {at}"),
@@ -141,6 +142,10 @@ impl Server {
             pages,
             commands: Default::default(),
         }
+    }
+
+    fn serves(&self, end: Place) -> Serves<'_> {
+        Serves { reader: &self.reader, end }
     }
 
     /// Hold what it says of its Thread, wherever that comes from, to what one
@@ -233,12 +238,13 @@ impl Lives {
                 .chain(few)
                 .map(move |most| (Cuts { page, piece }, most))
         });
-        let open = |((cuts, most), link): ((Cuts, usize), &Link)| {
-            let history = store.log_pages_cut(id, &writer, cuts);
-            Paged::open(history, (cuts, most), *link)
-        };
-        let paged: Vec<_> = ways.zip(links).map(open).collect();
         let server = Server::open(store.log_pages_cut(id, &writer, SERVES.0), None);
+        let open = |(nth, ((cuts, most), link)): (usize, ((Cuts, usize), &Link))| {
+            let history = store.log_pages_cut(id, &writer, cuts);
+            let pane = (length / 8 + nth) % 2 == 0;
+            Paged::open(history, (cuts, most), pane, *link, &server.serves(writer.end()))
+        };
+        let paged: Vec<_> = ways.zip(links).enumerate().map(open).collect();
         Self {
             whole: whole(paged[0].pages()),
             server,
@@ -321,8 +327,9 @@ impl Lives {
 
     fn tell(&mut self, heard: Heard) -> Result<(), String> {
         self.serve()?;
+        let serves = self.server.serves(self.writer.as_ref().expect("a Server runs").end());
         let mut windows = self.paged.iter_mut();
-        windows.try_for_each(|paged| paged.hear(heard.clone()))
+        windows.try_for_each(|paged| paged.hear(heard.clone(), &serves))
     }
 
     fn input(&mut self, input: Input) -> Result<(), String> {
@@ -434,10 +441,10 @@ impl Lives {
                 self.whole = whole(&read(&self.store, self.id, Cuts { page: 1, piece: 1 }));
                 self.whole.restore_runtime(runtime);
                 let pages = self.store.log_pages_cut(self.id, &writer, SERVES.0);
-                self.server = Server::open(pages, Some(live.clone()));
+                self.server = Server::open(pages, Some(live));
                 for paged in &mut self.paged {
                     let history = self.store.log_pages_cut(self.id, &writer, paged.cuts);
-                    paged.continue_on(history, live.clone());
+                    paged.continue_on(history, &self.server.serves(writer.end()));
                 }
                 self.writer = Some(writer);
                 Ok(())
@@ -464,21 +471,14 @@ impl Lives {
                 Ok(())
             }
             Step::Attach(at) => {
-                let end = self.writer().end();
-                let live = self.server.reader.live(end);
+                let serves = self.server.serves(self.writer.as_ref().expect("a Server runs").end());
                 let windows = self.paged.iter_mut().skip(at % 2).step_by(2);
-                windows.for_each(|window| window.attach(live.clone()));
+                windows.for_each(|window| window.attach(&serves));
                 Ok(())
             }
-            Step::Running => {
+            Step::Wait => {
                 self.clock.advance(Duration::from_secs(1));
-                let mut now = self.whole.view().beside_the_log(clock::instant()).into_iter();
-                let running =
-                    |input: &ActivityInput| matches!(input, ActivityInput::Running { .. });
-                now.try_for_each(|input| match running(&input) {
-                    true => self.hear(input),
-                    false => Ok(()),
-                })
+                Ok(())
             }
             Step::Flush => {
                 let written = self.writer().write_now();
@@ -513,8 +513,9 @@ impl Lives {
     }
 
     fn settle(&mut self, whence: &str) -> Result<(), Differs> {
+        let serves = self.server.serves(self.writer.as_ref().expect("a Server runs").end());
         for paged in &mut self.paged {
-            paged.settle().map_err(|what| Differs {
+            paged.settle(&serves).map_err(|what| Differs {
                 what,
                 detail: format!("{whence}, {}", paged.way()),
             })?;
@@ -526,6 +527,7 @@ impl Lives {
     /// each on the way.
     fn scroll_through(&mut self, subject: &Subject) -> Result<(), Differs> {
         let whence = format!("with every page of {subject:?}");
+        let serves = self.server.serves(self.writer.as_ref().expect("a Server runs").end());
         for paged in &mut self.paged {
             let way = paged.way();
             let differs = |what: String| Differs {
@@ -533,18 +535,19 @@ impl Lives {
                 detail: format!("{whence}, {way}"),
             };
             paged.load(subject);
-            paged.settle().map_err(differs)?;
-            while !paged.reader().starts_the_log(subject) {
+            paged.settle(&serves).map_err(differs)?;
+            while !paged.pane && !paged.reader().starts_the_log(subject) {
                 let first = paged.reader().starts(subject).pop();
                 paged.look(subject, 0);
-                paged.settle().map_err(differs)?;
+                paged.settle(&serves).map_err(differs)?;
                 if paged.reader().starts(subject).pop() >= first {
                     return Err(differs("no more pages come".into()));
                 }
             }
         }
         self.look(&whence)?;
-        for paged in &mut self.paged {
+        let serves = self.server.serves(self.writer.as_ref().expect("a Server runs").end());
+        for paged in self.paged.iter_mut().filter(|paged| !paged.pane) {
             let way = paged.way();
             for first in (0..paged.reader().rows(subject).len()).step_by(VIEWPORT) {
                 let went = |what: String| Differs {
@@ -552,7 +555,7 @@ impl Lives {
                     detail: format!("{whence}, down to row {first}, {way}"),
                 };
                 paged.look(subject, first);
-                paged.settle().map_err(went)?;
+                paged.settle(&serves).map_err(went)?;
                 let rows = paged.reader().rows(subject);
                 let mut looked_at = rows[first..].iter().take(VIEWPORT);
                 if looked_at.any(|(_, block)| block.is_none()) {

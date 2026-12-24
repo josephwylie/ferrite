@@ -78,6 +78,7 @@ mod queued_prompts;
 mod reader_motion;
 mod render_performance;
 mod reopen;
+mod older_rows;
 mod retention;
 mod review;
 mod row_menu;

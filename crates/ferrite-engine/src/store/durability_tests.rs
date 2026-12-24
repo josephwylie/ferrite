@@ -768,6 +768,8 @@ fn a_reopen_repairs_what_follows_the_newest_mark() {
     let store = Store::open(&dir).unwrap();
     let (id, writer) = long_thread(&store, 3);
     drop(writer);
+    // Followed until it is synced: opened before that, it is not read again.
+    store.settle_all();
     let log = dir.join(id.to_string()).join("log.jsonl");
     let good = fs::read(&log).unwrap();
     let damage =
@@ -976,8 +978,7 @@ fn a_boundary_never_waits_for_its_sync() {
 #[test]
 fn a_mark_never_follows_half_a_record() {
     use std::sync::atomic::Ordering;
-    let limits = ferrite_core::activity::ActivityLimits::default();
-    let store = Store::open(scratch("mark-torn")).unwrap().scaled(1, limits);
+    let store = Store::open(scratch("mark-torn")).unwrap().scaled(1);
     let (id, mut writer) = store.create(Provider::Claude, None, main()).unwrap();
     let whole = "whole ".repeat(4000);
     // The mark a long record earns waits for a sync, and the half gets there
@@ -1233,10 +1234,9 @@ fn a_thinking_estimate_is_never_logged() {
 #[test]
 fn a_line_stands_where_the_writer_said_it_would() {
     let dir = scratch("place");
-    let limits = ferrite_core::activity::ActivityLimits::default();
     let store = Store::with_flush_interval(&dir, std::time::Duration::from_secs(3600))
         .unwrap()
-        .scaled(512, limits);
+        .scaled(512);
     let (id, mut writer) = store.create(Provider::Claude, None, main()).unwrap();
     let mut told = Vec::new();
     for at in 0..400u64 {

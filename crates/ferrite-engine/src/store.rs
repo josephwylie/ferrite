@@ -31,7 +31,7 @@ pub mod history;
 mod resumption;
 mod documents;
 pub use documents::{Document, Documents};
-pub use history::{LogPages, Reopening, Replay, Unread};
+pub use history::{LogPages, Reopening, Unread};
 mod lanes;
 pub use lanes::Change;
 use lanes::Lanes;
@@ -151,10 +151,6 @@ pub struct Store {
     full_sync_interval: std::time::Duration,
     /// How far apart marks sit, at least.
     mark_spacing: u64,
-    /// What the Activity of a Thread read from this store retains: the
-    /// default, or a test's small world. A replay base sits twice what it
-    /// retains of Main before the end, so its window lies wholly after it.
-    activity_limits: ferrite_core::activity::ActivityLimits,
     /// How finely a log is cut into pages.
     cuts: history::Cuts,
     shared: std::sync::Arc<Shared>,
@@ -808,7 +804,6 @@ impl Store {
             unwritten_limit: UNWRITTEN_LIMIT,
             full_sync_interval: FULL_SYNC_INTERVAL,
             mark_spacing: MARK_SPACING,
-            activity_limits: ferrite_core::activity::ActivityLimits::default(),
             cuts: history::CUTS,
             documents: Documents::new(shared.clone()),
             shared,
@@ -879,34 +874,11 @@ impl Store {
         (count(SyncLevel::Barrier), count(SyncLevel::Full))
     }
 
-    /// Marks this far apart at least, and replay bases sized for an
-    /// Activity with these limits: a small world for a test.
+    /// Marks this far apart at least: a small world for a test.
     #[cfg(any(test, feature = "test-support"))]
-    pub fn scaled(
-        mut self,
-        mark_spacing: u64,
-        limits: ferrite_core::activity::ActivityLimits,
-    ) -> Self {
+    pub fn scaled(mut self, mark_spacing: u64) -> Self {
         self.mark_spacing = mark_spacing;
-        self.activity_limits = limits;
         self
-    }
-
-    /// Threads read from this store retain this much: small limits let a
-    /// test reach the retention caps cheaply.
-    pub fn with_activity_limits(mut self, limits: ferrite_core::activity::ActivityLimits) -> Self {
-        self.activity_limits = limits;
-        self
-    }
-
-    /// What the Activity of a Thread read from this store retains.
-    pub fn activity_limits(&self) -> ferrite_core::activity::ActivityLimits {
-        self.activity_limits
-    }
-
-    /// The Main cost a replay base must have after it.
-    fn base_cost(&self) -> u64 {
-        2 * self.activity_limits.content_bytes_per_subject as u64
     }
 
     /// A switch's exchanges read on a thread of their own wait for `hold`
@@ -2177,44 +2149,6 @@ impl Store {
         self.shared.sync(&log, SyncLevel::Full)
     }
 
-    /// Recover one child's recent persisted content for an off-thread cache
-    /// reload. No current status or actionable request is restored. The return
-    /// value is bounded by Activity's default rendering budget; omitted local
-    /// history is explicitly Partial. Two scans retain the alias graph and a
-    /// bounded target projection, plus one line/decoded record at a time.
-    /// A single externally supplied line can still be arbitrarily large.
-    /// Call this on a worker, never from the paint path.
-    pub fn agent_inputs(
-        &self,
-        thread: ThreadId,
-        key: &ferrite_core::activity::AgentKey,
-    ) -> Result<Vec<ferrite_core::activity::ActivityInput>, LoadError> {
-        pump::waits();
-        let file = File::open(self.log_path(thread))?;
-        let through = file.metadata()?.len();
-        activity::read_agent_inputs(file, thread, key, through, self.activity_limits)
-    }
-
-    /// Read only what `log` held when it was asked for. Later appends belong
-    /// to the caller's live-event buffer, so streamed deltas are replayed
-    /// exactly once when an evicted cache is restored.
-    /// The caller invalidates this work on a header rewrite or Thread change.
-    pub fn agent_inputs_at(
-        &self,
-        log: LogAt,
-        key: &ferrite_core::activity::AgentKey,
-    ) -> Result<Vec<ferrite_core::activity::ActivityInput>, LoadError> {
-        pump::waits();
-        let through = written(&log.through)?;
-        activity::read_agent_inputs(
-            File::open(self.log_path(log.thread))?,
-            log.thread,
-            key,
-            through,
-            self.activity_limits,
-        )
-    }
-
     /// A Thread's whole conversation as plain text (`transcript::plain_text`),
     /// replayed from its log under no Block or byte limit: what the
     /// Thread's capped view (`Activity`'s limits) no longer holds. The log
@@ -2240,7 +2174,7 @@ impl Store {
     }
 
     fn pages(&self, id: ThreadId, writer: std::sync::Weak<Log>) -> LogPages {
-        LogPages::of(self.log_file(id), writer, self.base_cost(), self.cuts)
+        LogPages::of(self.log_file(id), writer, self.cuts)
     }
 
     /// Thread `id`'s log, to be opened for reading when it is read.
@@ -2257,7 +2191,7 @@ impl Store {
         let limits = ferrite_core::activity::ActivityLimits {
             blocks_per_subject: usize::MAX,
             content_bytes_per_subject: usize::MAX,
-            ..self.activity_limits
+            ..Default::default()
         };
         let mut activity = ferrite_core::activity::Activity::new(limits);
         for input in self.load(id)?.activity_inputs() {

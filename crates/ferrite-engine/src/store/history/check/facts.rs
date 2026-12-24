@@ -42,6 +42,13 @@ impl Report {
             if all != paged {
                 self.differ(format!("{}: its last words", who(&subject)), all, paged);
             }
+            let [all, paged] = [whole.view(), view].map(|view| {
+                let work = view.subject(&subject).into_iter().flat_map(|subject| subject.handed_back());
+                work.map(|(_, work)| work).collect::<Vec<_>>()
+            });
+            if all != paged {
+                self.differ(format!("{}: its background work", who(&subject)), all, paged);
+            }
         }
         for prompt in prompt_ids(whole).iter().map(|id| &id[..]).chain(["none"]) {
             // Two folds that count rows and name them agree on all but names.

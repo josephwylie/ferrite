@@ -2,6 +2,7 @@
 //! pages, which are rows to read and nothing it holds.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::ops::RangeInclusive;
 
 use serde::{Deserialize, Serialize};
 
@@ -11,6 +12,7 @@ use super::{
     AgentRan, AgentState, Effect, Record, RuntimeState, Start, Subject, SubjectState, ToolTiming,
     TranscriptCoverage,
 };
+use crate::clock::Moment;
 use crate::thread_log::heard::Heard;
 use crate::thread_log::page::{Line, Opening, Page, Place, Stretch};
 use crate::transcript::{Block, BlockId, Input};
@@ -18,7 +20,7 @@ use crate::SessionEvent;
 
 /// What a Thread is beside its log at one moment: what runs, since when,
 /// and what it waits on. The log up to then and this are the whole of it.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Live {
     runtime: ActivityRuntime,
     end: Place,
@@ -41,6 +43,23 @@ impl Live {
         Self { runtime, end }
     }
 
+    /// Each time it holds, in one order: to be told as another computer
+    /// reads it.
+    pub(crate) fn times(&mut self, each: &mut dyn FnMut(Moment)) {
+        let Self { runtime, end: _ } = self;
+        let agents = runtime.agents.iter_mut().map(|(_, agent)| agent);
+        for state in agents.chain([&mut runtime.main]) {
+            state.transcript.times(each);
+            let mut timings: Vec<_> = state.timings.iter_mut().collect();
+            timings.sort_unstable_by_key(|(call, _)| *call);
+            for (_, timing) in timings {
+                if let ToolTiming::Running(since) = timing {
+                    each(Moment::Instant(since));
+                }
+            }
+        }
+    }
+
     /// Where the log ended then: the place its next line takes.
     pub fn end(&self) -> Place {
         self.end
@@ -49,7 +68,7 @@ impl Live {
 
 /// Who a Thread's Subagents are, and how each Subject stands where its log
 /// ends.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Roster {
     main: ToldIds,
     agents: Vec<Known>,
@@ -57,7 +76,7 @@ pub struct Roster {
     names: BTreeMap<AgentKey, Vec<AgentKey>>,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Known {
     info: AgentInfo,
     discovered: u64,
@@ -71,7 +90,7 @@ struct Known {
 
 /// How a Subject stands where its log ends, and what it was told by id and
 /// what was taken back, oldest first: all of it but its rows.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct ToldIds {
     coverage: TranscriptCoverage,
     runtime: RuntimeState,
@@ -170,6 +189,13 @@ impl Page {
         let calls: BTreeSet<_> = blocks.iter().filter_map(|row| row.body.call()).collect();
         timings.retain(|call, _| calls.contains(call));
         (blocks, timings)
+    }
+
+    /// Those of its rows that `names` spans.
+    pub fn rows_of(self, names: &RangeInclusive<BlockId>) -> Vec<Block> {
+        let (mut rows, _) = self.rows();
+        rows.retain(|row| names.contains(&row.id));
+        rows
     }
 }
 
@@ -543,9 +569,10 @@ impl SubjectState {
         self.coverage = was.coverage;
         self.seen = was.seen;
         self.retracted = was.retracted;
-        self.revision = was.revision.wrapping_add(1);
+        // A row of a page is named as it was before: nothing starts over.
+        self.revision = was.revision;
         self.redraw(was.records, was.transcript.drafts(), limits);
-        self.gone.has_back(self.transcript.unseen());
+        self.gone.has_back(self.transcript.unseen(), &mut self.timings);
         self.transcript
             .set_earlier_dropped(self.truncated || self.start.is_some());
     }

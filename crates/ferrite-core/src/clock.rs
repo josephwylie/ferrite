@@ -123,6 +123,38 @@ fn wall_from((instant, wall): (Instant, SystemTime), at: Instant) -> SystemTime 
     }
 }
 
+/// A time held in what one computer hands another. Between them it is
+/// milliseconds since the Server's boot, as every time on their link is, so
+/// it reads as long ago on each however far apart their clocks are.
+pub enum Moment<'a> {
+    Instant(&'a mut Instant),
+    Wall(&'a mut SystemTime),
+}
+
+impl Moment<'_> {
+    pub fn since(&self, boot: Instant) -> i64 {
+        let at = match self {
+            Self::Instant(at) => **at,
+            Self::Wall(at) => instant_from(pair(), **at),
+        };
+        // To the nearest: one on the boot's own milliseconds is that one.
+        let ms = |span: std::time::Duration| (span.as_secs_f64() * 1000.0).round() as i64;
+        match at.checked_duration_since(boot) {
+            Some(after) => ms(after),
+            None => -ms(boot.duration_since(at)),
+        }
+    }
+
+    pub fn set(self, ms: i64, boot: Instant) {
+        let span = std::time::Duration::from_millis(ms.unsigned_abs());
+        let set = if ms < 0 { boot.checked_sub(span).unwrap_or(boot) } else { boot + span };
+        match self {
+            Self::Instant(at) => *at = set,
+            Self::Wall(at) => *at = wall_from(pair(), set),
+        }
+    }
+}
+
 /// An instant of this clock carried to another process as the wall time
 /// it stands for, and read there on that process's clock: how a restart's
 /// hand-off holds a running clock (`#[serde(with = "clock::carried")]`).

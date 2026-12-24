@@ -2,7 +2,7 @@
 
 use std::sync::mpsc::TryRecvError;
 
-use ferrite_core::activity::ActivityRuntime;
+use ferrite_core::activity::{ActivityRuntime, Live};
 use ferrite_core::protocol::{instant_at, ms_since};
 use ferrite_core::thread_log::page::{Answer, Place};
 use ferrite_core::transcript::Block;
@@ -32,8 +32,6 @@ pub(super) struct Journaled {
     answer: Option<Receiver<Result<Answer, Unread>>>,
     /// Its log could not be read: when to ask again.
     ask_at: Option<Instant>,
-    /// Where the history the last window was given ends (`Engine::history`).
-    pub(super) told_from: Place,
 }
 
 impl Journaled {
@@ -49,7 +47,6 @@ impl Journaled {
             refusable: None,
             answer: None,
             ask_at: None,
-            told_from: Place::at(0),
         }
     }
 
@@ -147,6 +144,11 @@ impl Journaled {
         self.reader.runtime()
     }
 
+    /// `Reader::live`.
+    pub(super) fn live(&self, end: Place) -> Live {
+        self.reader.live(end)
+    }
+
     /// Whether what it lacks is being read, or is to be.
     pub(super) fn is_lacking(&self) -> bool {
         self.reader.is_lacking() && self.ask_at.is_none()
@@ -183,16 +185,10 @@ impl Journaled {
         }
     }
 
-    /// Be `reader`, of a conversation that starts over: mirrors do too.
-    pub(super) fn replace(&mut self, reader: Reader) {
-        let (told_from, unsaved) = (self.told_from, self.unsaved.take());
-        *self = Self { told_from, unsaved, ..Self::new(reader, self.boot) };
-    }
-
     /// Be `reader`, which says what this did, or nothing of it: no mirror is
     /// told.
     pub(super) fn be(&mut self, reader: Reader) {
-        self.replace(reader);
-        self.reset = false;
+        let unsaved = self.unsaved.take();
+        *self = Self { unsaved, reset: false, ..Self::new(reader, self.boot) };
     }
 }

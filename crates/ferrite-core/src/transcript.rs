@@ -7,6 +7,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
+use crate::clock::Moment;
 use crate::progress::{Phase, Progress, ProgressEvent};
 use crate::thread_log::page::Place;
 use crate::{Hunk, RateLimits, SessionEvent, ToolResult, TurnOutcome};
@@ -19,7 +20,7 @@ mod standing;
 pub mod tools;
 pub use answer::{answer_run, final_answer, final_reply};
 pub(crate) use answer::{join_sections, InAnswer};
-pub use gist::{Gist, Row, Tally};
+pub use gist::{Ended, Gist, HandedBack, Row, Tally};
 pub use highlight::{language_for_path, tokens as highlight_tokens, Lexer};
 pub use markdown::plain_answer;
 use markdown::OpenSection;
@@ -45,6 +46,11 @@ pub struct BlockId {
 }
 
 impl BlockId {
+    /// The first row the line at `line` could begin.
+    pub(crate) fn first(line: Place) -> Self {
+        Self { line: line.offset(), nth: 0 }
+    }
+
     /// The line that began it.
     pub fn line(self) -> Place {
         Place::at(self.line)
@@ -411,6 +417,11 @@ impl ToolBlock {
     /// Running in the background: launched there, and not handed back.
     pub fn in_background(&self) -> bool {
         self.background.is_some() && self.state == ToolState::Running
+    }
+
+    /// What its work is called: its provider-authored title, else what it ran.
+    pub fn work_title(&self) -> &str {
+        self.title.as_deref().unwrap_or(&self.summary)
     }
 
     /// Whether the call draws a row at all: a [`tools::Grouping::StateOnly`]
@@ -1388,7 +1399,7 @@ pub fn test_result_line(line: &str) -> Option<(&str, &str)> {
 
 /// Keep the latest output line even after the disclosed prefix reaches its
 /// byte limit. A line can span native chunks; carriage returns replace it.
-#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 struct OutputTail {
     line: String,
     last: String,
@@ -1462,7 +1473,7 @@ struct SessionFacts {
 
 /// Runtime observations travel separately from replayable content. Activity
 /// preserves these while rebuilding an item or loading older child history.
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Runtime {
     progress: Progress,
     output_tails: std::collections::BTreeMap<String, OutputTail>,
@@ -1501,6 +1512,12 @@ impl Runtime {
             status: self.covered.unwrap_or(self.status),
             prompted: self.prompted == Some(true),
         }
+    }
+
+    /// `Live::times`.
+    pub(crate) fn times(&mut self, each: &mut dyn FnMut(Moment)) {
+        self.turn_started.iter_mut().for_each(|at| each(Moment::Instant(at)));
+        self.settled_at.values_mut().for_each(|at| each(Moment::Wall(at)));
     }
 
     /// Another name of the same Subject joins: what it runs runs on here, and
@@ -2060,6 +2077,15 @@ impl Transcript {
         &self.blocks[self.unseen..]
     }
 
+    /// The last call that `is` names, of those that show and those that still
+    /// run on a page that does not.
+    pub fn call(&self, is: impl Fn(&str) -> bool) -> Option<&ToolBlock> {
+        self.blocks.iter().rev().find_map(|block| match &block.body {
+            Body::Tool(tool) if is(&tool.call) => Some(tool),
+            _ => None,
+        })
+    }
+
     pub fn apply(&mut self, input: Input) -> Update {
         let prompted = prompts(&input, self.spared.as_ref());
         let update = self.apply_inner(input);
@@ -2133,11 +2159,6 @@ impl Transcript {
     /// Whether a prompt is out here with its turn not yet ended.
     pub(crate) fn prompted(&self) -> bool {
         self.prompted
-    }
-
-    /// The turn that runs has its prompt (`ActivityInput::Prompted`).
-    pub(crate) fn mark_prompted(&mut self) {
-        self.prompted = true;
     }
 
     /// Hear `input` of a Subject whose rows are not kept.
@@ -3404,23 +3425,6 @@ impl Transcript {
             .collect()
     }
 
-    /// A replay retires every call its log leaves open (`retire_tools`):
-    /// `call` runs on where the log is written. None for one that has settled.
-    pub(crate) fn resume_tool(&mut self, call: &str) -> Option<Update> {
-        let (id, tool) = self.blocks.iter_mut().rev().find_map(|block| match &mut block.body {
-            Body::Tool(tool) if tool.call == call => Some((block.id, tool)),
-            _ => None,
-        })?;
-        if !matches!(tool.state, ToolState::Running | ToolState::Unavailable) {
-            return None;
-        }
-        tool.state = ToolState::Running;
-        Some(self.finish(Update {
-            dirty: vec![id],
-            ..Update::default()
-        }))
-    }
-
     /// The turn that runs began at `since`, before this Transcript heard of it.
     pub(crate) fn resume_turn(&mut self, since: std::time::Instant) {
         if self.turn_started.is_some() {
@@ -3877,11 +3881,11 @@ fn first_changed_line(diff: &Diff) -> Option<u32> {
 /// quoted, prose flat, code fenced, tool rows as their one line plus the
 /// result line indented under it. Thinking stays out — it is not the
 /// conversation.
-pub fn plain_text(blocks: &[Block]) -> String {
+pub fn plain_text<B: std::borrow::Borrow<Block>>(blocks: &[B]) -> String {
     let flat = |spans: &[Span]| -> String { spans.iter().map(|span| span.text.as_str()).collect() };
     let mut out = String::new();
     for block in blocks {
-        let piece = match &block.body {
+        let piece = match &block.borrow().body {
             Body::Prompt(text) => format!("> {text}"),
             Body::Paragraph { spans } => flat(spans),
             Body::Heading { spans, .. } => format!("## {}", flat(spans)),
@@ -4648,6 +4652,21 @@ mod tests {
         assert_ne!(drawn, [saved]);
         let again = serde_json::to_string(&drawn).unwrap();
         assert_eq!(serde_json::from_str::<Vec<BlockId>>(&again).unwrap(), drawn);
+    }
+
+    #[test]
+    fn import_is_offered_only_while_the_thread_has_no_conversation() {
+        let mut fresh = Transcript::default();
+        assert!(fresh.offers_import());
+        fresh.apply(Input::Notice("cannot import x: not a session file".into()));
+        fresh.apply(Input::Revived);
+        assert!(fresh.offers_import(), "Ferrite's own lines keep the door open");
+        fresh.apply(Input::Prompt("hello".into()));
+        assert!(!fresh.offers_import(), "the first prompt is a conversation");
+
+        let mut streaming = Transcript::default();
+        streaming.apply(Input::Event(SessionEvent::TextDelta { text: "x".into() }));
+        assert!(!streaming.offers_import(), "not at rest");
     }
 
     #[test]

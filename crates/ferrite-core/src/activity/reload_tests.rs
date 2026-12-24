@@ -97,21 +97,6 @@ impl Lived {
         }
     }
 
-    /// The Thread in a window that attaches now: its log, then a `Connect`
-    /// and what runs, each as it crosses the wire (`Engine::history`).
-    fn attached(&self) -> Self {
-        use crate::protocol::{incoming, outgoing, Outgoing};
-        let mut live = self.reloaded();
-        let now = self.live.view().now(Instant::now());
-        for input in [ActivityInput::connect(1)].into_iter().chain(now) {
-            let Outgoing::Input(wire) = outgoing(&input, None) else {
-                panic!("{input:?} crosses as an input");
-            };
-            live.apply(incoming(&wire, 1, Instant::now()).unwrap());
-        }
-        Self { live, log: self.log.clone() }
-    }
-
     fn reloaded(&self) -> Activity {
         let mut reloaded = Activity::new(self.live.limits);
         for line in &self.log {
@@ -423,40 +408,6 @@ fn a_prompt_to_an_opened_subagent_begins_a_turn_only_once_it_finished() {
         running.prompts(&subject),
         asked(&[("compile", false), ("quickly", true)])
     );
-}
-
-/// A window attaches while the operator's turn and a Subagent's run. A
-/// background turn that then ends leaves the operator's running there too,
-/// and the next prompt to each is a steer.
-#[test]
-fn a_window_that_attaches_mid_turn_reads_as_the_others_do() {
-    let (mut thread, a) = (Lived::new(), agent("a"));
-    let words = |text: &str| ExecutionEvent::Text { text: text.into() };
-    thread.hear(Input::Prompt("run the tests".into()));
-    thread.event(says("words", words("on it")));
-    thread.activity(introduced(&a));
-    thread.says(&a, prompt("compile"));
-    thread.stands(&a, AgentStatus::Working);
-
-    for mut thread in [thread.attached(), thread] {
-        thread.activity(background_end());
-        assert!(thread.live.view().main_operator_turn());
-        thread.hear(Input::Prompt("only the slow ones".into()));
-        thread.says(&a, prompt("quickly"));
-        assert_eq!(
-            thread.prompts(&Subject::Main),
-            asked(&[("run the tests", false), ("only the slow ones", true)])
-        );
-        assert_eq!(
-            thread.prompts(&Subject::Subagent(a.clone())),
-            asked(&[("compile", false), ("quickly", true)])
-        );
-        thread.event(SessionEvent::TurnEnded {
-            outcome: TurnOutcome::Completed,
-            cost_usd: None,
-        });
-        assert!(!thread.live.view().main_operator_turn());
-    }
 }
 
 fn delta(text: &str) -> ExecutionEvent {

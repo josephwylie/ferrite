@@ -45,7 +45,7 @@ impl Resumption {
                 self.point.take_if(|point| point.fork);
             }
             Record::ConversationReset { session_id } => {
-                self.session = Some(session_id.clone());
+                self.session = Some(session_id.clone()).filter(|session| !session.is_empty());
                 self.point = None;
                 self.switched = None;
             }

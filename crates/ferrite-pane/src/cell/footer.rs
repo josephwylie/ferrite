@@ -206,7 +206,7 @@ pub(super) fn toolbar(
             let open = open.as_ref();
             // An empty Thread says where its work runs, as a draft does;
             // its Project and checkout are settled, so as words.
-            let empty = open.is_some_and(|open| pane::offers_import(Some(open.transcript())));
+            let empty = open.is_some_and(ThreadView::offers_import);
             let head = inputs
                 .facts
                 .as_ref()

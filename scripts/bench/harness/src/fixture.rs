@@ -302,6 +302,21 @@ pub fn marker(turn: usize) -> String {
     format!("MARK{turn:05}")
 }
 
+/// The turn that `marker` ends.
+pub fn turn_of(marker: &str) -> usize {
+    marker.trim_start_matches("MARK").parse().expect("a marker")
+}
+
+/// The call that starts Subagent `child` of a `delegating_turn`.
+pub fn agent_call(turn: usize, child: usize) -> String {
+    format!("toolu_agent_{turn}_{child}")
+}
+
+/// What that Subagent says last.
+pub fn report(turn: usize, child: usize) -> String {
+    answer_paragraph(turn + child + 1)
+}
+
 pub fn deltas(text: &str, size: usize) -> Vec<String> {
     let mut out = Vec::new();
     let mut rest = text;
@@ -618,7 +633,7 @@ const ROUNDS: [usize; 6] = [5, 3, 8, 5, 30, 6];
 fn delegate(events: &mut Vec<SessionEvent>, n: usize, child: usize, checkout: &Path) {
     let brief = answer_paragraph(n + child);
     let call = Call {
-        id: format!("toolu_agent_{n}_{child}"),
+        id: agent_call(n, child),
         name: "Agent",
         input: serde_json::json!({
             "description": format!("Trace step {n}.{child}"),
@@ -656,7 +671,7 @@ fn delegate(events: &mut Vec<SessionEvent>, n: usize, child: usize, checkout: &P
             usage(events, owner, &format!("msg-{name}-usage-{message}"), (round * 12 + message) as u64);
         }
     }
-    let report = answer_paragraph(n + child + 1);
+    let report = report(n, child);
     let id = format!("{}-report", call.id);
     events.push(content(owner, &id, ExecutionEvent::Text { text: report.clone() }));
     events.push(status(AgentStatus::Idle));
