@@ -101,8 +101,11 @@ enum Job {
     Answer(Question, Place, Owed),
 }
 
-/// How many rows a window shows at once.
+/// How many rows a window that scrolls shows at once.
 pub(super) const VIEWPORT: usize = 3;
+
+/// How many rows a Pane draws: the last, wherever its window looks.
+const DRAWS: usize = 7;
 
 /// The rows a window drew of each Subject: it knows what its Reader's
 /// updates tell it and no more.
@@ -112,6 +115,9 @@ type Drawn = BTreeMap<Subject, BTreeMap<BlockId, Option<Block>>>;
 pub(super) struct Paged {
     pub cuts: Cuts,
     most: usize,
+    /// It draws the last rows of each Subject, as a Pane does. Any other goes
+    /// through all of them, a few at a time.
+    pub pane: bool,
     link: Link,
     history: LogPages,
     follower: Follower,
@@ -149,6 +155,7 @@ impl Paged {
     pub fn open(
         history: LogPages,
         (cuts, most): (Cuts, usize),
+        pane: bool,
         link: Link,
         serves: &Serves,
     ) -> Self {
@@ -157,6 +164,7 @@ impl Paged {
         let mut paged = Self {
             cuts,
             most,
+            pane,
             link,
             history,
             follower,
@@ -182,7 +190,8 @@ impl Paged {
 
     pub fn way(&self) -> String {
         let (cuts, link) = (self.cuts, self.link);
-        format!("{cuts:?}, {} Blocks at most, {link:?}", self.most)
+        let shows = if self.pane { "a Pane" } else { "scrolls" };
+        format!("{cuts:?}, {} Blocks at most, {shows}, {link:?}", self.most)
     }
 
     pub fn reader(&mut self) -> &mut Reader {
@@ -294,6 +303,9 @@ impl Paged {
 
     /// Tell the Server what the window has to, if anything.
     fn ask(&mut self, serves: &Serves) -> bool {
+        if self.pane {
+            self.reader().look_at_last(DRAWS);
+        }
         let Some(says) = self.follower.say(THREAD, Some(BOOT)) else {
             return false;
         };
@@ -443,6 +455,9 @@ impl Paged {
 
     /// Look at the rows of `subject` from the one at `first` on.
     pub fn look(&mut self, subject: &Subject, first: usize) {
+        if self.pane {
+            return;
+        }
         let rows = self.reader().rows(subject);
         let last = (first + VIEWPORT).min(rows.len());
         let Some(shown) = rows.get(first..last).filter(|rows| !rows.is_empty()) else {
@@ -517,7 +532,11 @@ impl Paged {
                 }
             }
             let whole = whole.view().subject(&subject).expect("listed");
-            let now = whole.transcript().blocks().len().saturating_sub(rows.len());
+            let all = whole.transcript().blocks().len();
+            if self.pane {
+                report.last_rows(reader, &subject, DRAWS, all);
+            }
+            let now = all.saturating_sub(rows.len());
             let missing = self.missing.entry(subject).or_insert(now);
             if now > *missing {
                 report.differ("rows that showed went".into(), *missing, now);

@@ -239,11 +239,12 @@ impl Lives {
                 .map(move |most| (Cuts { page, piece }, most))
         });
         let server = Server::open(store.log_pages_cut(id, &writer, SERVES.0), None);
-        let open = |((cuts, most), link): ((Cuts, usize), &Link)| {
+        let open = |(nth, ((cuts, most), link)): (usize, ((Cuts, usize), &Link))| {
             let history = store.log_pages_cut(id, &writer, cuts);
-            Paged::open(history, (cuts, most), *link, &server.serves(writer.end()))
+            let pane = (length / 8 + nth) % 2 == 0;
+            Paged::open(history, (cuts, most), pane, *link, &server.serves(writer.end()))
         };
-        let paged: Vec<_> = ways.zip(links).map(open).collect();
+        let paged: Vec<_> = ways.zip(links).enumerate().map(open).collect();
         Self {
             whole: whole(paged[0].pages()),
             server,
@@ -509,7 +510,7 @@ impl Lives {
             };
             paged.load(subject);
             paged.settle(&serves).map_err(differs)?;
-            while !paged.reader().starts_the_log(subject) {
+            while !paged.pane && !paged.reader().starts_the_log(subject) {
                 let first = paged.reader().starts(subject).pop();
                 paged.look(subject, 0);
                 paged.settle(&serves).map_err(differs)?;
@@ -520,7 +521,7 @@ impl Lives {
         }
         self.look(&whence)?;
         let serves = self.server.serves(self.writer.as_ref().expect("a Server runs").end());
-        for paged in &mut self.paged {
+        for paged in self.paged.iter_mut().filter(|paged| !paged.pane) {
             let way = paged.way();
             for first in (0..paged.reader().rows(subject).len()).step_by(VIEWPORT) {
                 let went = |what: String| Differs {

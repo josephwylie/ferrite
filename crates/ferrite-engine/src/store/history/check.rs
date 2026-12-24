@@ -297,6 +297,26 @@ impl Report {
         Some(left)
     }
 
+    /// What a Pane draws of `subject`, its last `most` rows, against all that
+    /// `reader` has of it and the `all` rows there are.
+    pub(super) fn last_rows(&mut self, reader: &Reader, subject: &Subject, most: usize, all: usize) {
+        let last = reader.last(subject, most);
+        let has = reader.rows(subject);
+        let expected = &has[has.len() - most.min(has.len())..];
+        let drawn: Vec<Row> = last.rows.iter().map(|row| (row.id, Some(*row))).collect();
+        if drawn != expected {
+            self.differ(format!("{}: the last rows", who(subject)), expected, &drawn);
+        }
+        if drawn.len() != most.min(all) {
+            self.differ(format!("{}: how many last rows", who(subject)), most.min(all), drawn.len());
+        }
+        // Of just as many as it draws, it need not know that no more are.
+        let starts = [all < most, all <= most];
+        if !starts.contains(&last.starts) {
+            self.differ(format!("{}: whether its last rows are all", who(subject)), starts, last.starts);
+        }
+    }
+
     /// The rows `reader` has of `subject`, names and all, against those
     /// `reloaded`, a replay of the log, draws. A call still being written is
     /// of no line yet.
