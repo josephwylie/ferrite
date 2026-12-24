@@ -7,16 +7,20 @@ use ferrite_core::disk::slow;
 
 const THREADS: usize = 12;
 
+/// The logs under `store` this process holds open.
+fn logs(store: &Path) -> usize {
+    let open = slow::open_files(store).unwrap().into_iter();
+    open.filter(|file| file.ends_with("log.jsonl")).count()
+}
+
 /// The Threads a Server has read or written, whatever became of them since,
 /// cost it no open file.
 #[test]
 fn threads_that_do_nothing_hold_no_log_open() {
-    let harness = start("open-files");
+    let tuning = Tuning { linger: Some(Duration::from_millis(300)), ..Tuning::default() };
+    let harness = serve_tuned(scratch("open-files"), None, tuning);
     let store = harness.dir.join("threads");
-    let logs = || {
-        let open = slow::open_files(&store).unwrap().into_iter();
-        open.filter(|file| file.ends_with("log.jsonl")).count()
-    };
+    let logs = || logs(&store);
     let at_rest = |when: &str| {
         let deadline = Instant::now() + PATIENCE;
         while logs() > 0 {
@@ -67,4 +71,39 @@ fn threads_that_do_nothing_hold_no_log_open() {
     let mut third = attach(&harness.address);
     read(&mut third);
     at_rest("they opened again");
+}
+
+/// A Server that starts with many Threads open reads and writes each of their
+/// logs at one moment, and keeps few of them open after that.
+#[test]
+fn a_start_with_many_threads_open_keeps_few_logs_open() {
+    const OPEN: usize = 40;
+    const KEPT: usize = 32;
+    let dir = scratch("open-files-start");
+    let store = dir.join("threads");
+    let (spawner, providers) = spawn();
+    let mut first = engine(&store, spawner);
+    let agents: Vec<_> = (0..OPEN)
+        .map(|_| {
+            let thread = open_in(&mut first, &dir);
+            let agent = providers.recv().unwrap();
+            spoken(&mut first, thread, &agent);
+            (thread, agent)
+        })
+        .collect();
+    first.halt_sessions();
+    drop(first);
+
+    let tuning = Tuning { linger: Some(Duration::from_secs(3600)), ..Tuning::default() };
+    let harness = serve_tuned(dir, None, tuning);
+    let mut window = attach(&harness.address);
+    for (thread, _) in &agents {
+        window.watch(*thread);
+        window.until(|window| window.said(*thread).iter().any(|said| said.contains("first")));
+    }
+    let deadline = Instant::now() + PATIENCE;
+    while logs(&store) > KEPT {
+        assert!(Instant::now() < deadline, "{} logs are open, of {OPEN} Threads", logs(&store));
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }

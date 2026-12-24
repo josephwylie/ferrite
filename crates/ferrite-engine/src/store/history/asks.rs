@@ -491,7 +491,7 @@ fn a_log_that_could_not_be_read_is_read_anew() {
     let question = thread.reader.ask().expect("the row is on no page here");
     let path = thread.store.log_path(thread.id);
     let file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
-    let unreadable = Some(LogRead { file, opened: LogFile::at(&path) });
+    let unreadable = Some(LogRead { file: file.into(), opened: LogFile::at(&path) });
     let log = std::mem::replace(&mut thread.history.index.log.file, unreadable);
     let end = thread.writer.end();
     assert!(thread.history.answer(&question, end).is_err());

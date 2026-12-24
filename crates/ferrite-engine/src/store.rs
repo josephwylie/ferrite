@@ -38,6 +38,10 @@ use lanes::Lanes;
 mod log;
 use log::Log;
 pub use log::{NextLine, ThreadWriter};
+mod open;
+#[cfg(any(test, feature = "test-support"))]
+pub use open::logs_opened;
+use open::Open;
 mod owing;
 mod queue_file;
 mod receipt;
@@ -149,6 +153,8 @@ pub struct Store {
     /// the Session that says them is left to wait too.
     unwritten_limit: usize,
     full_sync_interval: std::time::Duration,
+    /// How long a log's files stay open after their last use (`open`).
+    linger: std::time::Duration,
     /// How far apart marks sit, at least.
     mark_spacing: u64,
     /// How finely a log is cut into pages.
@@ -635,6 +641,7 @@ fn written(through: &std::sync::mpsc::Receiver<io::Result<u64>>) -> io::Result<u
 #[derive(Clone)]
 struct LogFile {
     path: PathBuf,
+    linger: std::time::Duration,
     #[cfg(any(test, feature = "test-support"))]
     shared: Option<std::sync::Arc<Shared>>,
 }
@@ -642,7 +649,7 @@ struct LogFile {
 impl LogFile {
     #[cfg(any(test, feature = "test-support"))]
     fn at(path: &Path) -> Self {
-        Self { path: path.to_path_buf(), shared: None }
+        Self { path: path.to_path_buf(), linger: open::LINGER, shared: None }
     }
 
     fn open(&self) -> io::Result<LogRead> {
@@ -650,7 +657,7 @@ impl LogFile {
         #[cfg(any(test, feature = "test-support"))]
         ferrite_core::disk::slow::open_log(&self.path);
         Ok(LogRead {
-            file: File::open(&self.path)?,
+            file: File::open(&self.path)?.into(),
             #[cfg(any(test, feature = "test-support"))]
             opened: self.clone(),
         })
@@ -660,7 +667,7 @@ impl LogFile {
 /// On Windows a read of it and its close wait for a sync of the log that
 /// runs, as its opening does.
 struct LogRead {
-    file: File,
+    file: Open,
     #[cfg(any(test, feature = "test-support"))]
     opened: LogFile,
 }
@@ -684,7 +691,7 @@ impl Read for &LogRead {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         #[cfg(any(test, feature = "test-support"))]
         let _disk = ferrite_core::disk::slow::beside(&self.opened.path);
-        let read = (&self.file).read(buf)?;
+        let read = (&*self.file).read(buf)?;
         #[cfg(any(test, feature = "test-support"))]
         if let Some(shared) = &self.opened.shared {
             let counted = &shared.read_bytes;
@@ -696,7 +703,7 @@ impl Read for &LogRead {
 
 impl Seek for &LogRead {
     fn seek(&mut self, to: io::SeekFrom) -> io::Result<u64> {
-        (&self.file).seek(to)
+        (&*self.file).seek(to)
     }
 }
 
@@ -803,6 +810,7 @@ impl Store {
             flush_interval,
             unwritten_limit: UNWRITTEN_LIMIT,
             full_sync_interval: FULL_SYNC_INTERVAL,
+            linger: open::LINGER,
             mark_spacing: MARK_SPACING,
             cuts: history::CUTS,
             documents: Documents::new(shared.clone()),
@@ -904,6 +912,14 @@ impl Store {
     #[cfg(any(test, feature = "test-support"))]
     pub fn full_sync_every(mut self, interval: std::time::Duration) -> Self {
         self.full_sync_interval = interval;
+        self
+    }
+
+    /// How long a log's files stay open after their last use, chosen by a
+    /// test.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn lingering(mut self, linger: std::time::Duration) -> Self {
+        self.linger = linger;
         self
     }
 
@@ -2181,6 +2197,7 @@ impl Store {
     fn log_file(&self, id: ThreadId) -> LogFile {
         LogFile {
             path: self.log_path(id),
+            linger: self.linger,
             #[cfg(any(test, feature = "test-support"))]
             shared: Some(self.shared.clone()),
         }

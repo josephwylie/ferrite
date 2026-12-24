@@ -12,6 +12,7 @@ use std::fmt;
 use std::io::{self, BufRead};
 use std::ops::{Range, RangeInclusive};
 use std::sync::Weak;
+use std::time::Duration;
 
 use ferrite_core::activity::{Live, Subject};
 use ferrite_core::header::LoadError;
@@ -151,8 +152,13 @@ impl LogPages {
         self.rest();
     }
 
-    /// Close its file until it is asked something: a process may hold only so
-    /// many open, and has more Threads than that. What was read is kept.
+    /// How long to wait for the next question before its file is closed
+    /// (`rest`).
+    pub fn lingers(&self) -> Duration {
+        self.index.log.lingers()
+    }
+
+    /// Close its file until it is asked something. What was read is kept.
     pub fn rest(&mut self) {
         self.index.log.close();
     }
