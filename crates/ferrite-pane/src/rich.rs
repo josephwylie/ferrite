@@ -2228,15 +2228,21 @@ let count = 2;
 
     /// The test platform's text system with the code face half again as
     /// wide as the prose's, as Geist Mono is wider than the UI face, and
-    /// the UI face's `1` half as wide as its other digits without `tnum`.
+    /// the UI face's `1` half as wide as its other digits without `tnum`, and
+    /// its strong weight a tenth wider than its body's.
     pub(crate) struct WideCode;
 
     impl WideCode {
         const CODE: gpui::FontId = gpui::FontId(2);
         const TABULAR: gpui::FontId = gpui::FontId(3);
+        const STRONG: gpui::FontId = gpui::FontId(4);
 
         fn scale(font_id: gpui::FontId) -> f32 {
-            if font_id == Self::CODE { 1.5 } else { 1. }
+            match font_id {
+                Self::CODE => 1.5,
+                Self::STRONG => 1.1,
+                _ => 1.,
+            }
         }
 
         fn char_scale(font_id: gpui::FontId, ch: char) -> f32 {
@@ -2257,6 +2263,8 @@ let count = 2;
                 Self::CODE
             } else if font.features.tag_value_list().contains(&("tnum".into(), 1)) {
                 Self::TABULAR
+            } else if font.weight >= theme::W_STRONG {
+                Self::STRONG
             } else {
                 gpui::FontId(1)
             })
@@ -2385,6 +2393,117 @@ let count = 2;
                 "the chip ends inside the view at {width:?}: {chip:?}"
             );
         }
+    }
+
+    /// One paragraph in a column, in a window with room past the column's
+    /// edge, every word of it marked: each mark is painted where its word is.
+    struct MarkedColumn {
+        cache: TextCache,
+        source: SharedString,
+        preview: crate::preview::Preview,
+        width: gpui::Pixels,
+    }
+
+    impl gpui::Render for MarkedColumn {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            self.cache
+                .file_context(Some(&std::env::temp_dir()), &self.preview);
+            let words = |text: &str| {
+                text.split_whitespace()
+                    .map(|word| {
+                        let start = word.as_ptr() as usize - text.as_ptr() as usize;
+                        start..start + word.len()
+                    })
+                    .collect()
+            };
+            gpui::div().size_full().child(
+                gpui::div()
+                    .ml(px(100.))
+                    .w(self.width)
+                    .text_size(px(theme::T_MD))
+                    .child(
+                        Markdown::new("marked-column", self.source.clone(), self.cache.clone())
+                            .find(Some(gpui::base::text::TextFind {
+                                needle: "every word".into(),
+                                case_sensitive: true,
+                                found: Some(std::rc::Rc::new(words)),
+                                active: None,
+                                wash: gpui::red(),
+                                active_wash: gpui::red(),
+                                active_ink: gpui::red(),
+                                radius: px(0.),
+                                overhang: px(0.),
+                                report: Default::default(),
+                            })),
+                    ),
+            )
+        }
+    }
+
+    /// Every word, code chip and file chip of a wrapped answer is drawn
+    /// inside its column, whatever the width it wrapped at.
+    #[test]
+    fn a_line_of_chips_is_drawn_inside_its_column() {
+        let mut cx = gpui::HeadlessAppContext::new(std::sync::Arc::new(WideCode));
+        cx.update(|cx| {
+            crate::pane::init_components(cx);
+            ferrite_ui::register_fonts(cx);
+        });
+        let mut out = Vec::new();
+        for source in [
+            "The change in [crates/ui/src/stamp.rs:191](crates/ui/src/stamp.rs:191) keeps `reconcile` from rebuilding the window; so `rendered_window` in [crates/core/src/activity.rs](crates/core/src/activity.rs) hands `Vec<Block>` over once; and `sync_members` reads [crates/core/src/rendered/window.rs:253](crates/core/src/rendered/window.rs:253) only when the row moved while `notes/plan.md` and `TranscriptBody::blocks` stay as they were; `reconcile` is not to be run on it or on any of its own.",
+            "Run `cargo nextest run -p pane` and `cargo check --workspace` before [plan.md](plan.md), then `git push origin HEAD` once more.",
+            "The **first place the two widths disagree** is **strong prose** beside [plan.md](plan.md), **which is set in a wider face than the body** it stands in.",
+        ] {
+            let mut view = None;
+            let window = cx
+                .open_window(gpui::size(px(900.), px(900.)), |_, cx| {
+                    let preview = crate::preview::Preview::new(cx);
+                    let column = cx.new(|_| MarkedColumn {
+                        cache: TextCache::default(),
+                        source: source.into(),
+                        preview,
+                        width: px(0.),
+                    });
+                    view = Some(column.clone());
+                    column
+                })
+                .unwrap();
+            let view = view.unwrap();
+            for quarter in (4 * 200..=4 * 640).step_by(9) {
+                let width = px(quarter as f32 / 4.);
+                cx.update(|cx| {
+                    view.update(cx, |view, cx| {
+                        view.width = width;
+                        cx.notify();
+                    })
+                });
+                cx.run_until_parked();
+                let (left, right, drawn) = cx
+                    .update_window(window.into(), |_, window, cx| {
+                        let _ = window.draw(cx);
+                        let scale = window.scale_factor();
+                        let quads = window.painted_quads();
+                        let left = quads.iter().map(|quad| quad.bounds.left().0 / scale);
+                        let right = quads.iter().map(|quad| quad.bounds.right().0 / scale);
+                        (
+                            left.fold(f32::MAX, f32::min) - 100.,
+                            right.fold(0., f32::max) - 100.,
+                            quads.len(),
+                        )
+                    })
+                    .unwrap();
+                assert!(drawn >= source.split_whitespace().count() / 2, "the words are marked");
+                // A quad's edges lie on whole device pixels.
+                if left < -0.5 || right > f32::from(width) + 0.5 {
+                    out.push(format!(
+                        "{:.20} at {width:?}: drawn {left}..{right}",
+                        source
+                    ));
+                }
+            }
+        }
+        assert!(out.is_empty(), "{} widths:\n{}", out.len(), out.join("\n"));
     }
 
     /// `[title](ferrite-thread:12)` draws as a chip standing on its line,
