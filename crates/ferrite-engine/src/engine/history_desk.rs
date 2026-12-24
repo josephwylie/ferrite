@@ -11,9 +11,10 @@ use super::*;
 use crate::store::LogPages;
 
 /// The reads of one Thread's log, made in the order they were asked for, on
-/// a thread that lasts while there are any. The log's file is open as long. A
-/// read of it waits for nothing its writer does but, on Windows, a sync; its
-/// writer never waits for a read.
+/// a thread that lasts while there are any. The log's file is open as long. To
+/// open, read or close it waits for nothing its writer does but, on Windows, a
+/// sync; its writer never waits for a read. The pump takes this lock, so none
+/// of the three is done under it.
 #[derive(Clone)]
 pub(super) struct Desk(Arc<Mutex<Reads>>);
 
@@ -95,16 +96,16 @@ impl Desk {
     fn read(self, mut pages: LogPages) {
         ferrite_core::spawn::serve_the_operator();
         loop {
-            let read = {
+            let next = self.reads().asked.pop_front();
+            let Some(read) = next else {
+                pages.rest();
                 let mut reads = self.reads();
-                match reads.asked.pop_front() {
-                    Some(read) => read,
-                    None => {
-                        pages.rest();
-                        reads.pages = Some(pages);
-                        return;
-                    }
+                if reads.asked.is_empty() {
+                    reads.pages = Some(pages);
+                    return;
                 }
+                // Asked while its file closed.
+                continue;
             };
             if catch_unwind(AssertUnwindSafe(|| read(&mut pages))).is_err() {
                 // It may have half of what it was reading.

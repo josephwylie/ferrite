@@ -166,6 +166,26 @@ fn barrier(file: &File) -> io::Result<()> {
     file.sync_data()
 }
 
+/// `attempt` to open or replace a file. Windows refuses while another program,
+/// such as a virus scanner or a backup, has the file to itself, or is still
+/// reading one to be replaced: that is waited for, but not for long. The
+/// caller says that it waits (`pump::waits`).
+pub fn once_let_go<T>(mut attempt: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    const ERROR_ACCESS_DENIED: i32 = 5;
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    const LET_GO: std::time::Duration = std::time::Duration::from_millis(250);
+    let until = std::time::Instant::now() + LET_GO;
+    loop {
+        let done = attempt();
+        let refused = done.as_ref().err().and_then(io::Error::raw_os_error);
+        let held = cfg!(windows) && matches!(refused, Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION));
+        if !held || std::time::Instant::now() >= until {
+            return done;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
 /// Rename `from` over `to`. The rename survives a crash once its
 /// directory is synced (`sync_dir`).
 #[cfg(not(windows))]
@@ -174,8 +194,7 @@ pub fn rename_over(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 /// Windows has no directory sync; the move itself is written through. It
-/// refuses while anyone has `to` open, so one read for a moment, by
-/// Ferrite or a virus scanner, is waited for.
+/// refuses while anyone has `to` open (`once_let_go`).
 #[cfg(windows)]
 pub fn rename_over(from: &Path, to: &Path) -> io::Result<()> {
     pump::waits();
@@ -184,9 +203,6 @@ pub fn rename_over(from: &Path, to: &Path) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
     const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
-    const ERROR_ACCESS_DENIED: i32 = 5;
-    const ERROR_SHARING_VIOLATION: i32 = 32;
-    const READER_DONE: std::time::Duration = std::time::Duration::from_millis(250);
     #[link(name = "kernel32")]
     extern "system" {
         fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
@@ -198,7 +214,6 @@ pub fn rename_over(from: &Path, to: &Path) -> io::Result<()> {
             .collect::<Vec<u16>>()
     };
     let (old, new) = (wide(from), wide(to));
-    let until = std::time::Instant::now() + READER_DONE;
     let replace = || {
         let flags = MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH;
         // SAFETY: both paths are NUL-terminated wide strings alive for the call.
@@ -209,14 +224,7 @@ pub fn rename_over(from: &Path, to: &Path) -> io::Result<()> {
     };
     #[cfg(any(test, feature = "test-support"))]
     let replace = || slow::renaming(from, to, replace);
-    while let Err(error) = replace() {
-        let held = matches!(error.raw_os_error(), Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION));
-        if !held || std::time::Instant::now() >= until {
-            return Err(error);
-        }
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-    Ok(())
+    once_let_go(replace)
 }
 
 /// Make a rename inside `dir` durable: sync the directory itself.

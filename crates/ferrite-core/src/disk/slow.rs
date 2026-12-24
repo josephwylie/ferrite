@@ -4,8 +4,8 @@
 //! question about a path) take at least [`delay`]; a write to the page cache does not. A log write also
 //! waits for a sync of the same open file, as Windows makes it: a cloned
 //! handle is the same kernel file object, which runs one call at a time. So
-//! does opening that file by its path, which Windows holds until the sync
-//! is over.
+//! does opening, reading or closing that file through a handle of its own,
+//! which Windows may hold until the sync is over.
 //! With no delay set, every call takes what the real disk takes.
 //!
 //! It is also where a test stops the writers, as a crash would
@@ -59,6 +59,8 @@ struct Disk {
     delay: Duration,
     /// How much longer a log takes to be opened for a read.
     reading: Duration,
+    /// How much longer one that was read takes to be closed.
+    closing: Duration,
     syncing: Vec<Syncing>,
     /// `None` until it is first asked for.
     took: Option<Vec<Took>>,
@@ -77,6 +79,7 @@ struct Disk {
 static DISK: Mutex<Disk> = Mutex::new(Disk {
     delay: Duration::ZERO,
     reading: Duration::ZERO,
+    closing: Duration::ZERO,
     syncing: Vec::new(),
     took: None,
     steps: None,
@@ -108,9 +111,23 @@ pub fn reading(delay: Duration) {
     disk().reading = delay;
 }
 
-/// A log is about to be opened to be read.
-pub fn open_log() {
+/// From now on, each log that was read takes `delay` more to be closed, as
+/// one behind a sync does on Windows.
+pub fn closing(delay: Duration) {
+    disk().closing = delay;
+}
+
+/// The log at `path` is about to be opened to be read.
+pub fn open_log(path: &Path) {
+    drop(beside(path));
     let delay = disk().reading;
+    std::thread::sleep(delay);
+}
+
+/// The log at `path`, which was read, is about to be closed.
+pub fn close_log(path: &Path) {
+    drop(beside(path));
+    let delay = disk().closing;
     std::thread::sleep(delay);
 }
 
@@ -357,8 +374,9 @@ pub fn log(file: &File) -> Running {
     behind(Call::Log, |sync| same_open_file(sync.file, file))
 }
 
-/// The file at `path` is about to be opened, if only to ask its time.
-pub fn open(path: &Path) -> Running {
+/// The file at `path` is about to be opened, if only to ask its time, or read
+/// or closed through a handle that no sync runs through.
+pub fn beside(path: &Path) -> Running {
     let asked = std::path::absolute(path).ok();
     behind(Call::Look, |sync| {
         // One file in one Store: its folder's and its own name tell it.
@@ -429,7 +447,7 @@ fn path(file: usize) -> Option<PathBuf> {
         .then(|| std::ffi::OsString::from_wide(&name[..len]).into())
 }
 
-/// Elsewhere an open does not wait for a sync of its file.
+/// Elsewhere another handle does not wait for a sync of its file.
 #[cfg(not(windows))]
 fn path(_: usize) -> Option<PathBuf> {
     None

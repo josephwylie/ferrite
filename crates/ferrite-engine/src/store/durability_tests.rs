@@ -1374,3 +1374,19 @@ fn a_log_whose_writer_panicked_is_written_the_next_time() {
     assert_eq!(read.prompt_texts(), ["said through a panic"]);
     assert_eq!(read.title(), Some("kept"));
 }
+
+/// A virus scanner or a backup has the log to itself for a moment: a change
+/// made meanwhile waits for that, and is not refused.
+#[cfg(windows)]
+#[test]
+fn a_change_waits_for_a_program_that_has_the_log_for_a_moment() {
+    let dir = scratch("scanned");
+    let store = Store::open(&dir).unwrap();
+    let (id, mut writer) = store.create(Provider::Claude, None, main()).unwrap();
+    let scanner = Pinned::new(&dir, id).unwrap();
+    let renamed = writer.amend(|facts| facts.title = Some("Renamed".into())).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    drop(scanner);
+    renamed.expect("a change").wait().unwrap();
+    assert_eq!(store.load(id).unwrap().title(), Some("Renamed"));
+}
