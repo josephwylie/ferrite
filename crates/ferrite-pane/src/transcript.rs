@@ -1622,7 +1622,7 @@ impl Render for TranscriptView {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::{BlockId, RowKind};
+    use super::{BlockId, RowId, RowKind};
     use std::time::Duration;
 
     #[gpui::test]
@@ -2092,6 +2092,63 @@ pub(crate) mod tests {
         assert!(now.size.height < before.size.height - gpui::px(100.), "the premise: {before:?} -> {now:?}");
         assert!((now.bottom() - before.bottom()).abs() < gpui::px(1.), "{before:?} -> {now:?}");
         assert!(!view.read_with(cx, |view, _| view.is_following_tail()), "not taken to the end");
+    }
+
+    /// A turn ends while the reader is part-way down the answer it wrote. Its
+    /// work folds away above that answer, at once or over some frames, whole
+    /// or around a failed call that stays, and what is read does not move.
+    #[gpui::test]
+    fn a_turns_end_leaves_a_reader_inside_its_answer_where_they_were(cx: &mut gpui::TestAppContext) {
+        for (namespace, eased, fails) in [
+            ("ended-at-once", false, false),
+            ("ended-at-once-around-a-failure", false, true),
+            ("ended-eased", true, false),
+            ("ended-eased-around-a-failure", true, true),
+        ] {
+            if eased {
+                ferrite_ui::motion::testing::drive();
+            }
+            let (view, cx) = linking_view(namespace, cx);
+            cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(700.)));
+            let mut transcript = Transcript::default();
+            transcript.apply(Input::Prompt("Tides?".into()));
+            for step in 0..4 {
+                say(&mut transcript, &format!("Now step {step}.\n\n"));
+                read(&mut transcript, &format!("read-{step}"), "src/nav.rs");
+                if fails && step == 1 {
+                    transcript.apply(Input::Event(SessionEvent::ToolStarted {
+                        id: "fails".into(),
+                        name: "Bash".into(),
+                        input: serde_json::json!({ "command": "tide --now" }),
+                    }));
+                    transcript.apply(Input::Event(SessionEvent::ToolCompleted {
+                        id: "fails".into(),
+                        output: "no such command".into(),
+                        is_error: true,
+                        result: ferrite_core::ToolResult::Opaque,
+                    }));
+                }
+            }
+            show_live(&view, &transcript, 1, cx);
+            for line in 0..100 {
+                say(&mut transcript, &format!("Paragraph {line} about tides, harbours and ropes, which pads it out.\n\n"));
+            }
+            show_live(&view, &transcript, 2, cx);
+            settle(cx);
+            scroll_up(&view, 900., cx);
+            let (.., before) = newest_answer(&view, cx);
+
+            finish(&mut transcript);
+            show_live(&view, &transcript, 3, cx);
+            assert_eq!(view.read_with(cx, |view, _| view.work_folding_away()), eased, "the premise");
+            settle(cx);
+            let folded = view.read_with(cx, |view, _| {
+                !view.work_folding_away() && view.rows.rows().iter().any(|row| matches!(row.id(), RowId::TurnFold(_)))
+            });
+            assert!(folded, "{namespace}: its work is under its fold");
+            let (.., now) = newest_answer(&view, cx);
+            assert!((now.top() - before.top()).abs() < gpui::px(1.), "{namespace}: {before:?} -> {now:?}");
+        }
     }
 
     /// A turn's end folds its work away: the call on screen stays, shutting
