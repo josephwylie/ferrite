@@ -82,6 +82,12 @@ open at any moment (`store/history/window.rs`).
 - **A Pane draws the last 200 rows** (`DRAWN_ROWS`), or the whole of a shorter
   Thread. A window asks for older pages while it holds fewer. The first row
   says that there is more above it, or that what is above could not be read.
+- **What acts on a row asks the history for it.** Which rows there are is read
+  off `ThreadView::rows`, which has each row of a Subject, here or gone. What a
+  Pane draws and what a page holds decide nothing. A row's words are had by
+  its name: from the window where it holds them, else from the Server
+  (`read_rows`), which reads them off its log. Where that fails, the Thread
+  says why. So Retry, Rewind and Bring back reach a row however old it is.
 
 ## Tradeoffs
 
