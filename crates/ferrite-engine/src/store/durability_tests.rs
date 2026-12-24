@@ -768,6 +768,8 @@ fn a_reopen_repairs_what_follows_the_newest_mark() {
     let store = Store::open(&dir).unwrap();
     let (id, writer) = long_thread(&store, 3);
     drop(writer);
+    // Followed until it is synced: opened before that, it is not read again.
+    store.settle_all();
     let log = dir.join(id.to_string()).join("log.jsonl");
     let good = fs::read(&log).unwrap();
     let damage =
