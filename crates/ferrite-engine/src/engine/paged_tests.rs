@@ -155,6 +155,32 @@ fn a_hand_off_reads_whole_only_what_it_holds() {
     }
 }
 
+/// A Thread whose log could not be read back is held as it is for as long as
+/// one that was: what waited for the read finds it held, and its log is not
+/// asked again at each step.
+#[test]
+fn a_thread_whose_log_cannot_be_read_back_stays_held() {
+    let (_clock, mut engine, thread, _said) = served("unread-back");
+    engine.saved(io::Error::other, |engine| engine.park(thread)).unwrap();
+    let read = engine.reopen_later(thread).unwrap().read().unwrap();
+    engine.take_in(read).unwrap();
+    engine.set_watched(BTreeSet::new());
+    engine.threads.get_mut(&thread).unwrap().read_back_at = None;
+    engine.publish();
+    engine.threads[&thread].desk.let_go_unused(Duration::ZERO);
+    let log = engine.store.dir().join(thread.to_string()).join("log.jsonl");
+    std::fs::rename(&log, log.with_extension("moved")).unwrap();
+
+    let read = engine.ready(thread).expect("it was let go");
+    let over = || {
+        engine.settle_saves();
+        read.poll().is_some()
+    };
+    until(over, "its log was never read");
+    engine.publish();
+    assert!(engine.ready(thread).is_none(), "its log is read once more");
+}
+
 /// A Thread whose few rows say much is held by its newest page too, and one
 /// rewound to before that page still says what it last answered: its log
 /// does, until the page that has it is here.

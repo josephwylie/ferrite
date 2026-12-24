@@ -49,6 +49,7 @@ impl Thread {
     fn hold_unread(&mut self, thread: ThreadId, why: &str) {
         ferrite_core::log!("thread {thread}: its log could not be read back: {why}");
         self.held = true;
+        self.read_back_at = Some(ferrite_core::clock::instant());
     }
 }
 
