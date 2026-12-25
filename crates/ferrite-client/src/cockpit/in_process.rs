@@ -487,7 +487,7 @@ impl Link for InProcess {
             }
             search::Request::Within { thread, subject, needle } => {
                 let told = |found: Result<_, String>| found.map(search::Reply::Within).map_err(io::Error::other);
-                Ok(self.engine.find_within(thread, subject, needle, told))
+                Ok(self.engine.find_within(IN_PROCESS_WINDOW, thread, subject, needle, told))
             }
         }
     }

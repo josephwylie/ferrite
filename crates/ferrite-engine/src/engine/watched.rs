@@ -124,10 +124,13 @@ impl Engine {
         })
     }
 
-    /// Have every row of `subject` that says `needle` found, off the pump.
-    /// `told` makes the answer, as that of `read_rows`.
+    /// Have every row of `subject` that says `needle` found for `window`, off
+    /// the pump. `told` makes the answer, as that of `read_rows`. A later search
+    /// of the same history takes the place of this one, which has no rows then,
+    /// or no answer.
     pub fn find_within<T: Send + 'static>(
-        &self,
+        &mut self,
+        window: WindowId,
         thread: ThreadId,
         subject: Subject,
         needle: Needle,
@@ -137,9 +140,12 @@ impl Engine {
         match self.threads.get(&thread) {
             Some(state) => {
                 let (desk, end) = (state.desk.clone(), state.writer.end());
-                std::thread::spawn(move || {
+                self.finds.ask(window, (thread, subject.clone()), move |wanted| {
                     // Between what windows ask of the log.
                     let page = |before| {
+                        if !wanted.is_so() {
+                            return Err("another search took its place".into());
+                        }
                         let subject = subject.clone();
                         let page = desk.ask(move |pages| pages.page_before(&subject, before, end)).recv();
                         page.map_err(|_| "its history was closed")?.map_err(|why| why.to_string())

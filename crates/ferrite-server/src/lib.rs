@@ -1410,7 +1410,7 @@ impl Server {
                         });
                     }
                     ferrite_core::search::Request::Within { thread, subject, needle } => {
-                        let rows = self.engine.find_within(thread, subject, needle, |rows| rows);
+                        let rows = self.engine.find_within(id, thread, subject, needle, |rows| rows);
                         self.read_off_pump(id, request, move || {
                             let rows = rows.recv().map_err(|_| failed("its history was closed"))?;
                             Ok(Some(Done::Search { reply: ferrite_core::search::Reply::Within(rows.map_err(failed)?) }))
