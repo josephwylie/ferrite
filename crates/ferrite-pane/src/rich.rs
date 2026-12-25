@@ -1,9 +1,11 @@
 //! Native rich text with a stable parser per answer run. Appending tokens
 //! advances the toolkit parser; unrelated pane renders do not parse again.
-use gpui::base::text::{TextView, TextViewState, TextViewStyle};
+use gpui::base::text::{ParsedMarkdown, TextView, TextViewState, TextViewStyle, MAX_FIRST_PARSE_BYTES, MAX_SYNC_PARSE_BYTES};
 use gpui::component::input::{Textarea, TextareaState};
 use gpui::{prelude::*, px, rems, rgb, App, Entity, Focusable, SharedString, Window};
-use std::{cell::RefCell, collections::HashMap, rc::Rc};
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use crate::link_target::{LinkTarget, Open};
 use ferrite_ui::theme;
@@ -100,6 +102,12 @@ fn held(source: &str) -> usize {
     32 * 1024 + source.len() * 144
 }
 
+/// Whether text drawn from `held` comes to `source` by a parse that a frame
+/// has the time for.
+fn nearly(held: &str, source: &str) -> bool {
+    source.strip_prefix(held).is_some_and(|rest| rest.len() <= MAX_SYNC_PARSE_BYTES)
+}
+
 /// Pane-owned native text entities survive temporarily hidden Subjects. The
 /// least recently used run is discarded only at this explicit cache limit:
 /// `TEXT_ENTRIES`, or `TEXT_BUDGET` of what the texts hold.
@@ -110,6 +118,9 @@ pub struct TextCache(
     /// The transcript (its namespace) that hosts this cache's path targets:
     /// their ⌘-click (`file_links::PathTarget::scope`).
     Rc<RefCell<Option<SharedString>>>,
+    /// The long texts of the rows its transcripts hold, by id, each parsed
+    /// already: one whose view was let go is drawn again from here.
+    Rc<RefCell<HashMap<SharedString, ParsedMarkdown>>>,
 );
 
 impl TextCache {
@@ -182,6 +193,39 @@ impl TextCache {
             !stale
         });
         cache.2 -= freed;
+        drop(cache);
+        self.keep_parsed(namespace, HashSet::new);
+    }
+
+    /// The source of `text`, when drawing it now would parse too much of it
+    /// for one frame.
+    pub(crate) fn unparsed(&self, text: &crate::select::RunText) -> Option<SharedString> {
+        let source = text.markdown();
+        // An output is no Markdown.
+        if source.len() <= MAX_FIRST_PARSE_BYTES || text.key.starts_with("output-") {
+            return None;
+        }
+        let drawn = self.0.borrow().1.get(&text.key).is_some_and(|drawn| nearly(&drawn.source, &source));
+        (!drawn && self.parsed(&text.key, &source).is_none()).then(|| source.into_owned().into())
+    }
+
+    fn parsed(&self, id: &str, source: &str) -> Option<ParsedMarkdown> {
+        self.3.borrow().get(id).filter(|parsed| nearly(parsed.source(), source)).cloned()
+    }
+
+    pub(crate) fn add_parsed(&self, id: SharedString, parsed: ParsedMarkdown) {
+        self.3.borrow_mut().insert(id, parsed);
+    }
+
+    /// Of the texts of `namespace` that were parsed, keep those in `held`.
+    pub(crate) fn keep_parsed(&self, namespace: &str, held: impl FnOnce() -> HashSet<SharedString>) {
+        if self.3.borrow().is_empty() {
+            return;
+        }
+        let held = held();
+        let prefixes = TEXT_KINDS.map(|kind| format!("{kind}{namespace}-"));
+        let of_it = |id: &str| prefixes.iter().any(|prefix| id.starts_with(prefix.as_str()));
+        self.3.borrow_mut().retain(|id, _| held.contains(id) || !of_it(id));
     }
 
     pub fn redirect_namespace(&self, from: &str, to: &str) {
@@ -239,21 +283,39 @@ impl TextCache {
             };
             if let Some(old) = cache.1.remove(&oldest) {
                 cache.2 -= held(&old.source);
+                let parsed = match &old.state {
+                    NativeText::Rich(state) if old.source.len() > MAX_FIRST_PARSE_BYTES => state.read(cx).parsed(),
+                    _ => None,
+                };
+                let a_transcripts = TEXT_KINDS.iter().any(|kind| oldest.starts_with(kind));
+                if let Some(parsed) = parsed.filter(|_| a_transcripts) {
+                    self.add_parsed(oldest, parsed);
+                }
             }
         }
         cache.2 = cache.2.saturating_sub(prior) + holds;
+        let parsed = self.parsed(&id, source);
         let text = cache.1.entry(id).or_insert_with(|| CachedText {
-            source: source.to_string(),
+            source: parsed.as_ref().map_or(source, |parsed| parsed.source()).to_string(),
             state: match kind {
                 Kind::Output => NativeText::Output(cx.new(|cx| {
                     let mut state = TextareaState::new(window, cx).auto_grow(1, 12);
                     state.set_value(source.to_string(), window, cx);
                     state
                 })),
-                Kind::Rich => NativeText::Rich(cx.new(|cx| TextViewState::markdown(source, cx))),
+                Kind::Rich => NativeText::Rich(cx.new(|cx| match parsed.clone() {
+                    Some(parsed) => TextViewState::parsed_markdown(parsed, cx),
+                    None => TextViewState::markdown(source, cx),
+                })),
             },
             touched,
         });
+        if !nearly(&text.source, source) {
+            if let (NativeText::Rich(state), Some(parsed)) = (&text.state, parsed) {
+                text.source = parsed.source().to_string();
+                state.update(cx, |state, cx| state.set_parsed(parsed, cx));
+            }
+        }
         if text.source != source {
             match &text.state {
                 NativeText::Rich(state) => state.update(cx, |state, cx| {
@@ -3149,6 +3211,28 @@ mod cache_cost_tests {
             ids.len() * HELD_BY_A_2KB_RUN / (1024 * 1024)
         );
         assert!(ids.iter().any(|id| id.as_ref() == "markdown-pane-255"));
+    }
+
+    /// A long text its cache let go of is drawn whole at once when it is
+    /// scrolled back to, and is not parsed again.
+    #[gpui::test]
+    fn a_long_text_let_go_of_is_drawn_again_as_it_was_parsed(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::pane::init_components);
+        let cx = cx.add_empty_window();
+        let cache = TextCache::default();
+        let source = "words\n\n".repeat(50_000 / 7);
+        let run = |at: usize| SharedString::from(format!("markdown-held-{at}"));
+        for at in 0..2 * DRAWN_TOGETHER as usize {
+            draw(&cache, run(at).to_string(), &source, cx);
+            cx.run_until_parked();
+        }
+        assert!(!cache.cached_ids().contains(&run(0)));
+        cx.update(|window, cx| {
+            let state = cache.state(run(0), &source, window, cx);
+            assert_eq!(state.read(cx).parsed().map(|parsed| parsed.source().len()), Some(source.len()));
+        });
+        cache.keep_parsed("held", HashSet::new);
+        assert!(cache.parsed(&run(0), &source).is_none(), "no row holds it");
     }
 
     /// Texts drawn together never evict each other, whatever they hold:

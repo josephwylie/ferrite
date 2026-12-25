@@ -388,7 +388,7 @@ impl TranscriptView {
         let said = open.rows().iter().filter_map(|row| {
             let (_, texts) = selection.capture_members(|| {
                 selection.begin_row();
-                self.collect_row_text(row, &selection, true);
+                self.collect_row_text(&self.input, row, &selection, true);
             });
             if texts.is_empty() {
                 return None;

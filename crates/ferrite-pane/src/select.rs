@@ -67,7 +67,8 @@ impl RunText {
         }
     }
 
-    fn markdown(&self) -> std::borrow::Cow<'_, str> {
+    /// The Markdown it is drawn from.
+    pub(crate) fn markdown(&self) -> std::borrow::Cow<'_, str> {
         if self.markdown {
             self.source.as_ref().into()
         } else {

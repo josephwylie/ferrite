@@ -10,7 +10,7 @@ use gpui::Context;
 
 use super::rows::{RowKind, TranscriptRow};
 use super::{TranscriptInput, TranscriptView};
-use crate::pane::{self, DisclosureId, DisclosureState};
+use crate::pane::{self, DisclosureId};
 use crate::select::{RunText, TextRuns};
 
 /// The texts one row draws, as they were collected from it.
@@ -63,7 +63,7 @@ impl TextChange {
         }
     }
 
-    fn reaches(&self, row: &TranscriptRow) -> bool {
+    pub(super) fn reaches(&self, row: &TranscriptRow) -> bool {
         if self.every || (self.skills && row.kind() == RowKind::Prompt) {
             return true;
         }
@@ -115,6 +115,7 @@ impl TranscriptView {
         }
         #[cfg(any(test, feature = "test-support"))]
         self.selection_source.register(self.input.presentation.thread, &self.texts);
+        self.keep_parsed();
         if let Some(find) = self.find.as_mut() {
             find.stale = true;
             self.refind(cx);
@@ -132,7 +133,7 @@ impl TranscriptView {
                 COLLECTED.with(|collected| collected.set(collected.get() + 1));
                 let (copied, texts) = selection.capture_members(|| {
                     selection.begin_row();
-                    self.collect_row_text(row, &selection, false);
+                    self.collect_row_text(&self.input, row, &selection, false);
                 });
                 let texts = RowTexts {
                     row: row.clone(),
@@ -152,9 +153,9 @@ impl TranscriptView {
         self.document.splice_members(replaced, members, cx);
     }
 
-    /// One row's copy fragments, as it draws them; `open`, as it would with
-    /// every disclosure open (what a find searches).
-    pub(super) fn collect_row_text(&self, row: &TranscriptRow, selection: &TextRuns, open: bool) {
+    /// One row's copy fragments, as it draws them under `input`; `open`, as it
+    /// would with every disclosure open (what a find searches).
+    pub(super) fn collect_row_text(&self, input: &TranscriptInput, row: &TranscriptRow, selection: &TextRuns, open: bool) {
         if matches!(
             row.kind(),
             RowKind::Tail
@@ -169,7 +170,7 @@ impl TranscriptView {
         ) {
             return;
         }
-        let shown = |id: DisclosureId| open || self.tool_state(id) == DisclosureState::Expanded;
+        let shown = |id: DisclosureId| open || input.expanded.contains(&id);
         if let Some(linked) = row.linked() {
             let _ = selection.answer(super::actions::answer_first(row.blocks()), linked.clone());
         } else if matches!(row.kind(), RowKind::Group | RowKind::Agents) {
@@ -181,7 +182,7 @@ impl TranscriptView {
                 &group,
                 shown(group.clone()),
                 |block| shown(self.member_id(block)),
-                &self.input.presentation.agents,
+                &input.presentation.agents,
                 selection,
             );
         } else if let Some(block) = row.blocks().first() {
@@ -194,8 +195,8 @@ impl TranscriptView {
             pane::collect_block_text(
                 block,
                 expanded,
-                &self.input.presentation.skills,
-                &self.input.presentation.agents,
+                &input.presentation.skills,
+                &input.presentation.agents,
                 &pane::LONE_FILE,
                 selection,
             );
