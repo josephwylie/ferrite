@@ -246,6 +246,7 @@ RULES = (
     # rule below selects nothing. Every test run reads the quarantine's
     # filter and ends in the JUnit summary.
     ("scripts/quarantine.py", SHARED), ("scripts/junit_summary.py", SHARED),
+    ("scripts/typecheck.sh", CHECKS),
     ("scripts/check_raw_presses.py", CHECKS), ("scripts/raw-presses.json", CHECKS),
     ("scripts/check_tangle.py", CHECKS), ("scripts/tangle.json", CHECKS), ("scripts/check_crate_graph.py", CHECKS),
     ("scripts/check_look_census.py", CHECKS), ("scripts/look-census.json", CHECKS),

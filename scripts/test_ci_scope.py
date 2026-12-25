@@ -150,8 +150,8 @@ class SelectionTests(unittest.TestCase):
         result = select(self.packages, ["crates/ferrite-ui/src/lib.rs", "scripts/tangle.json"])
         self.assertEqual(result["reasons"], ["changed member: ferrite-ui", "macOS checks input: scripts/tangle.json"])
 
-    def test_the_raw_press_baseline_selects_the_macos_checks_only(self):
-        for path in ["scripts/check_raw_presses.py", "scripts/raw-presses.json"]:
+    def test_a_script_only_the_macos_checks_run_selects_them_alone(self):
+        for path in ["scripts/typecheck.sh", "scripts/check_raw_presses.py", "scripts/raw-presses.json"]:
             with self.subTest(path=path):
                 result = select(self.packages, [path], windows=True)
                 self.assertTrue(result["code"])
