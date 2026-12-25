@@ -270,17 +270,26 @@ impl Typesetter<'_> {
     /// The longest line from `start` that ends at one of `breaks` and fits.
     /// A break guessed over two column widths on is not tried: it does not
     /// fit, and shaping a long unbroken run to its end for each line of it
-    /// costs its length squared.
+    /// costs its length squared. Nor is one past a line that fits, where the
+    /// words between overrun the room left by more than shaping them could
+    /// take in.
     fn longest(&self, start: Break, breaks: &[Break], width: Pixels) -> Option<(Break, Drawn)> {
         let ends = breaks_after(breaks, start);
         let ends = &ends[..ends.partition_point(|end| end.ink_x - start.x <= width * 2.)];
         let guess = ends.partition_point(|end| end.ink_x - start.x <= width);
-        let mut longest = None;
+        let taken_in = self.text.font_size / 2.;
+        let mut longest: Option<(Break, Drawn)> = None;
         last_fitting(ends.len(), guess.saturating_sub(1), |ix| {
-            let drawn = self.draw(start.at..ends[ix].ink_end);
+            let end = ends[ix];
+            if let Some((fitting, drawn)) = &longest
+                && drawn.width + (end.ink_x - fitting.ink_x) > width + taken_in
+            {
+                return false;
+            }
+            let drawn = self.draw(start.at..end.ink_end);
             let fits = drawn.width <= width;
             if fits {
-                longest = Some((ends[ix], drawn));
+                longest = Some((end, drawn));
             }
             fits
         });
