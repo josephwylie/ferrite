@@ -1,3 +1,4 @@
+use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -6,6 +7,7 @@ use ferrite_client::cockpit::{Attach, Cockpit, Endpoint, ServerState};
 use ferrite_core::protocol::Peer;
 use ferrite_core::provider::Provider;
 use ferrite_core::{MachineKey, SessionEvent, ThreadId};
+use ferrite_engine::store::Store;
 use gpui::{
     AnyWindowHandle, AppContext as _, Bounds, HeadlessAppContext, KeyUpEvent, Keystroke, Modifiers,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput,
@@ -65,9 +67,17 @@ impl ServerProcess {
     }
 
     /// The process body: serve `store` until the process that started it goes.
+    /// Told anything, it makes the indexes its logs lack.
     pub fn run(store: &Path) {
         let _feeds = serve(store);
-        let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
+        for _ in std::io::stdin().bytes().map_while(Result::ok) {
+            drop(Store::open(store).expect("open the Store").index_logs());
+        }
+    }
+
+    pub fn index_logs(&mut self) {
+        let told = self.0.stdin.as_mut().expect("it was started with one");
+        told.write_all(b"i").expect("tell the Server's process");
     }
 
     pub fn id(&self) -> u32 {

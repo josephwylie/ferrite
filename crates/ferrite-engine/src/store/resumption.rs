@@ -7,11 +7,12 @@ use ferrite_core::provider::Provider;
 use ferrite_core::thread_log::activity::{Execution as PersistedExecution, PersistedActivity};
 use ferrite_core::thread_log::page::Place;
 use ferrite_core::thread_log::{HeldPrompts, Record};
+use serde::{Deserialize, Serialize};
 
 use super::history::Run;
 
 /// A log followed line by line, as far as it says how its Thread goes on.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub(super) struct Resumption {
     /// The conversation the provider last named, since the last switch.
     session: Option<String>,
@@ -26,7 +27,7 @@ pub(super) struct Resumption {
 }
 
 /// The last provider switch of the conversation.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub(super) struct Switch {
     /// The provider the conversation before it was held with.
     pub from: Provider,
@@ -109,7 +110,7 @@ impl Resumption {
 /// (`ThreadSnapshot::resume_at`): `session`, at its entry `at` when not at
 /// its end (Claude's `--resume-session-at`), forked into a conversation of
 /// its own when `fork` (`--fork-session`).
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResumePoint {
     pub session: String,
     pub at: Option<String>,

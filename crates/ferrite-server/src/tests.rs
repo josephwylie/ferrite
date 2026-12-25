@@ -556,7 +556,8 @@ fn launch(
     let server_peers = Arc::clone(&peers);
     let server = std::thread::spawn(move || {
         let id = server_id::open(&store).unwrap();
-        let store = Store::open(&store).unwrap();
+        // Each log's index is saved as often as it can be.
+        let store = Store::open(&store).unwrap().indexed_every(1);
         let store = match tuning.linger {
             Some(linger) => store.lingering(linger),
             None => store,

@@ -171,6 +171,11 @@ impl Waiting {
         Some(Place::at(self.at? + self.len as u64))
     }
 
+    /// Where what is on the disk ends.
+    pub(super) fn written(&self) -> Option<Place> {
+        self.at.map(Place::at)
+    }
+
     /// Take `entry` as the last.
     pub(super) fn push(&mut self, entry: Entry) {
         self.len += entry.line().map_or(0, Line::len);

@@ -83,6 +83,24 @@ pub fn copy_dir(from: &Path, to: &Path) {
     }
 }
 
+/// Leave beside each log in `store` the index a Server that ran there does. It
+/// takes a process of its own: one keeps a Store it opened until it ends.
+pub fn index(store: &Path) {
+    let bench = std::env::current_exe().expect("the bench's own path");
+    let indexed = Command::new(bench).arg("index").arg(store).status();
+    assert!(indexed.expect("start the indexing").success(), "index {}", store.display());
+}
+
+/// The process body of `index`.
+pub fn index_here(store: &Path) {
+    let opened = Store::open(store).expect("open the Store");
+    opened.index_logs().join().expect("index its logs");
+    // Its first opening upgrades a log of an earlier schema, and is timed then.
+    let made = opened.thread_ids().expect("list the Threads").into_iter();
+    let mut made = made.map(|thread| store.join(thread.to_string()).join("log.index").exists());
+    assert!(made.all(|made| made), "a log has no index: delete the fixture, which is of an earlier schema");
+}
+
 pub type Feeds = Arc<Mutex<HashMap<ThreadId, Sender<SessionEvent>>>>;
 
 /// What the agent says in turn `n`, working in the checkout at `path`.

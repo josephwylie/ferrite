@@ -31,6 +31,7 @@ mod activity;
 pub mod history;
 mod resumption;
 mod documents;
+mod indexing;
 pub use documents::{Document, Documents};
 pub use history::{LogPages, Reopening, Unread};
 mod lanes;
@@ -78,6 +79,10 @@ mod said_tests;
 /// How far apart the store's marks sit, at least: what a peek or a reopen
 /// reads back from the end of a log to find its facts.
 const MARK_SPACING: u64 = 1024 * 1024;
+
+/// How far a log grows, at least, before its index is saved again: what the
+/// first to open its Thread reads of it. Of a shorter log there is none.
+const INDEX_STEP: u64 = 1024 * 1024;
 
 /// How far `peek_first_prompt` reads before giving up: the first prompt
 /// is normally the second line, and a log whose first prompt sits past
@@ -160,6 +165,9 @@ pub struct Store {
     mark_spacing: u64,
     /// How finely a log is cut into pages.
     cuts: history::Cuts,
+    /// How far a log grows, at least, before the index beside it is saved
+    /// again.
+    index_step: u64,
     shared: std::sync::Arc<Shared>,
     documents: Documents,
     #[cfg(any(test, feature = "test-support"))]
@@ -187,6 +195,8 @@ struct Shared {
     held: std::sync::Mutex<Result<std::collections::BTreeSet<ThreadId>, String>>,
     /// The Threads being deleted: listed no more, their files still going.
     going: std::sync::Mutex<std::collections::BTreeSet<ThreadId>>,
+    /// The Threads whose index is being made or written.
+    indexing: indexing::Indexing,
     /// Saves what is handed over, file by file.
     lanes: Lanes,
     requests: std::sync::Mutex<Requests>,
@@ -317,7 +327,14 @@ pub struct Faults {
     pub panic_writer: std::sync::atomic::AtomicBool,
     /// Panic whoever syncs one.
     pub panic_sync: std::sync::atomic::AtomicBool,
+    /// Called as each index is about to be written.
+    pub on_index: std::sync::Mutex<Option<OnIndex>>,
+    /// What the disk has left, as whoever writes an index is told.
+    pub free: std::sync::Mutex<Option<u64>>,
 }
+
+#[cfg(any(test, feature = "test-support"))]
+pub type OnIndex = std::sync::Arc<dyn Fn() + Send + Sync>;
 
 /// The steps of putting a rewritten log in place, for fault injection.
 #[cfg(any(test, feature = "test-support"))]
@@ -337,6 +354,13 @@ pub enum ReplaceStep {
 impl Faults {
     fn panic_if(&self, set: &std::sync::atomic::AtomicBool) {
         assert!(!set.load(std::sync::atomic::Ordering::Relaxed), "injected panic");
+    }
+
+    fn index_begun(&self) {
+        let told = worker::lock(&self.on_index).clone();
+        if let Some(told) = told {
+            told();
+        }
     }
 
     pub fn fail_replace_at(&self, step: Option<ReplaceStep>) {
@@ -442,6 +466,7 @@ impl Shared {
             next_id: std::sync::Mutex::new(next_id(dir).map_err(|error| error.to_string())),
             held: std::sync::Mutex::new(list(dir).map_err(|error| error.to_string())),
             going: Default::default(),
+            indexing: Default::default(),
             requests: Default::default(),
             placing: Default::default(),
             lanes: Lanes::default(),
@@ -822,6 +847,7 @@ impl Store {
             linger: open::LINGER,
             mark_spacing: MARK_SPACING,
             cuts: history::CUTS,
+            index_step: INDEX_STEP,
             documents: Documents::new(shared.clone()),
             shared,
             #[cfg(any(test, feature = "test-support"))]
@@ -921,6 +947,13 @@ impl Store {
     #[cfg(any(test, feature = "test-support"))]
     pub fn full_sync_every(mut self, interval: std::time::Duration) -> Self {
         self.full_sync_interval = interval;
+        self
+    }
+
+    /// How far a log grows before its index is saved again, chosen by a test.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn indexed_every(mut self, step: u64) -> Self {
+        self.index_step = step;
         self
     }
 
@@ -1442,6 +1475,7 @@ impl Store {
                 if let Some(worker) = shared.worker.get() {
                     worker.forget(&path);
                 }
+                shared.indexing.wait_for(id);
                 pump::waits();
                 let gone = match fs::remove_dir_all(&dir) {
                     // Its creation was refused, or never came to its turn.
@@ -1985,6 +2019,7 @@ impl Store {
     fn open_log(&self, id: ThreadId) -> Result<Tail, LoadError> {
         use std::io::BufRead;
         self.sweep_temps(id);
+        self.sweep_index_temps(id);
         let mut first = Vec::new();
         io::BufReader::new(self.read_log(id)?).read_until(b'\n', &mut first)?;
         let schema = serde_json::from_slice::<Header>(&first)
@@ -2117,16 +2152,23 @@ impl Store {
     /// process writes the store (its claim), and it is not mid-rewrite of a
     /// Thread it is opening, so every one of them is stale.
     fn sweep_temps(&self, id: ThreadId) {
+        self.sweep(id, |name| name.starts_with("log.jsonl.tmp-"));
+    }
+
+    /// The same of its index. A desk the Thread had before may still be writing
+    /// one, so only what another process left is stale.
+    fn sweep_index_temps(&self, id: ThreadId) {
+        let ours = format!("log.index.tmp-{}-", std::process::id());
+        self.sweep(id, |name| name.starts_with("log.index.tmp-") && !name.starts_with(&ours));
+    }
+
+    fn sweep(&self, id: ThreadId, stale: impl Fn(&str) -> bool) {
         pump::waits();
         let Ok(entries) = fs::read_dir(self.dir.join(id.to_string())) else {
             return;
         };
         for entry in entries.flatten() {
-            if entry
-                .file_name()
-                .to_string_lossy()
-                .starts_with("log.jsonl.tmp-")
-            {
+            if stale(&entry.file_name().to_string_lossy()) {
                 let _ = fs::remove_file(entry.path());
             }
         }
@@ -2202,7 +2244,9 @@ impl Store {
     }
 
     fn pages(&self, id: ThreadId, writer: std::sync::Weak<Log>) -> LogPages {
-        LogPages::of(self.log_file(id), writer, self.cuts)
+        // One that may not write here reads the index another keeps.
+        let step = self.writable().map_or(u64::MAX, |()| self.index_step);
+        LogPages::of(self.log_file(id), writer, self.cuts).kept(self, id, step)
     }
 
     /// Thread `id`'s log, to be opened for reading when it is read.

@@ -152,6 +152,11 @@ impl ThreadWriter {
         self.log.end()
     }
 
+    /// Where what is on the disk of the log ends, once its file is there.
+    pub(crate) fn on_disk(&self) -> Option<Place> {
+        lock(&self.log.pending).waiting.written()
+    }
+
     /// Accept one Session event, converted to the persisted schema, and
     /// answer where its line stands. `duration` is the wall clock a settled
     /// tool call took, where the caller measured one.

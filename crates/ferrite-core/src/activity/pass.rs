@@ -121,6 +121,21 @@ impl Default for Pass {
 }
 
 impl Pass {
+    /// One that heard the log to where `roster` was taken of it. Each Subject
+    /// rests (`rests`), Main on `main`.
+    pub fn at_rest(roster: Roster, main: Page) -> Self {
+        let mut pass = Self::default();
+        roster.seat(&mut pass.0);
+        pass.0.refresh(main, Vec::new());
+        pass
+    }
+
+    /// Whether `subject` goes on from a page of no lines: `resume` holds its
+    /// last piece again, before a line of its content is heard.
+    pub fn rests(&self, subject: &Subject) -> bool {
+        self.state(subject).is_some_and(|state| state.hidden)
+    }
+
     /// What `input` says of a Subject's content. `None` for what says only
     /// who a Subagent is.
     pub fn effect(&self, input: Input) -> Option<Effect> {
@@ -155,6 +170,15 @@ impl Pass {
             Subject::Main => Some(&self.0.main),
             Subject::Subagent(key) => self.0.agents.get(key).map(|agent| &agent.state),
         }
+    }
+
+    /// The Subjects that rest with rows a later line may land on.
+    pub fn open(&self) -> Vec<Subject> {
+        let open = |state: &SubjectState| state.hidden && !state.records.is_empty();
+        let agents = self.0.agents.iter().filter(|(_, agent)| open(&agent.state));
+        let agents = agents.map(|(key, _)| Subject::Subagent(key.clone()));
+        let main = open(&self.0.main).then_some(Subject::Main);
+        agents.chain(main).collect()
     }
 
     /// Whether what call `call` left is still here for a line to land on.

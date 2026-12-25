@@ -290,6 +290,7 @@ pub fn run(options: Options) -> i32 {
     // What it runs on, before any Thread it reopens starts.
     server.accounts_to_engine();
     server.boot(carried, reopen);
+    drop(server.engine.store().index_logs());
     ferrite_core::log!(
         "server: {} listening, boot {}",
         server.info.version,

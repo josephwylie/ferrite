@@ -7,10 +7,10 @@ use ferrite_core::disk::slow;
 
 const THREADS: usize = 12;
 
-/// The logs under `store` this process holds open.
+/// The logs under `store`, and their indexes, that this process holds open.
 fn logs(store: &Path) -> usize {
     let open = slow::open_files(store).unwrap().into_iter();
-    open.filter(|file| file.ends_with("log.jsonl")).count()
+    open.filter(|file| file.ends_with("log.jsonl") || file.ends_with("log.index")).count()
 }
 
 /// The Threads a Server has read or written, whatever became of them since,

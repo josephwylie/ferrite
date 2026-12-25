@@ -161,19 +161,23 @@ impl Engine {
         self.watched = Some(watched);
     }
 
-    /// Let go of what was read of each log once nothing asks for it: it is
-    /// read again when something does. One whose Thread works asks again and
-    /// again, and goes on from what it has: that stays until it rests. And
-    /// of the Activity of each Thread with no Session that no window watches,
-    /// once at rest and its digest says so: that is all anyone reads of it
-    /// until it is used (`hold`). Only while a Server says what its windows
-    /// watch (`set_watched`).
+    /// Have the index beside each log keep up with it, and let go of what was
+    /// read of each log once nothing asks for it: it is read again when
+    /// something does. One whose Thread works asks again and again, and goes on
+    /// from what it has: that stays until it rests. And of the Activity of each
+    /// Thread with no Session that no window watches, once at rest and its
+    /// digest says so: that is all anyone reads of it until it is used
+    /// (`hold`). Only while a Server says what its windows watch
+    /// (`set_watched`).
     pub(super) fn let_go_unused(&mut self) {
         let Some(watched) = &self.watched else {
             return;
         };
         let now = ferrite_core::clock::instant();
         for (id, thread) in self.threads.walk_mut() {
+            if let Some(written) = thread.writer.on_disk() {
+                thread.desk.keep_up(written);
+            }
             if !thread.at_rest() {
                 continue;
             }
