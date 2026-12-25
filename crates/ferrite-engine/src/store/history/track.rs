@@ -9,16 +9,20 @@ use ferrite_core::progress::ProgressEvent;
 use ferrite_core::thread_log::page::Place;
 use ferrite_core::transcript::Input;
 use ferrite_core::{next_steps, visual, SessionEvent};
+use serde::{Deserialize, Serialize};
 
+use super::saved::{packed, sorted};
 use super::Run;
 
 /// The lines of one Subject between two places its history can part.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub(super) struct Piece {
     pub start: u64,
     pub standing: Standing,
     /// The lines that made the rows still open at `start`.
+    #[serde(with = "packed")]
     pub before: Vec<Run>,
+    #[serde(with = "packed")]
     pub lines: Vec<Run>,
     pub owed: Vec<Owed>,
     /// The last line that changed what its rows show, but by going on. A
@@ -27,7 +31,7 @@ pub(super) struct Piece {
 }
 
 /// A later line that lands in a piece.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub(super) struct Owed {
     pub line: Run,
     /// Where the call it speaks of began, if of any. A rewind that drops the
@@ -50,7 +54,7 @@ enum Landing {
     Settles,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 struct Call {
     /// The line that began it.
     start: Run,
@@ -59,7 +63,7 @@ struct Call {
 }
 
 /// One Subject's history.
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub(super) struct Track {
     /// Never empty.
     pub pieces: Vec<Piece>,
@@ -67,8 +71,10 @@ pub(super) struct Track {
     pub bytes: u64,
     /// The names it had, each with where it took it.
     pub names: Vec<(u64, Subject)>,
+    #[serde(serialize_with = "sorted")]
     calls: HashMap<String, Call>,
     /// Where each item began.
+    #[serde(serialize_with = "sorted")]
     items: HashMap<String, u64>,
     /// The line that last set how much of its turn runs.
     status_set: Option<Run>,

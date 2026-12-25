@@ -31,7 +31,11 @@ pub struct Reopening {
 
 impl LogPages {
     /// Of all its log, which nothing goes on writing until the Thread opens.
-    pub fn reopening(&mut self) -> io::Result<Reopening> {
+    pub fn reopening(&mut self) -> Result<Reopening, Unread> {
+        self.sure(Self::make_reopening)
+    }
+
+    fn make_reopening(&mut self) -> Result<Reopening, Unread> {
         self.read_on(END)?;
         let resumption = &self.index.resumption;
         Ok(Reopening {
@@ -60,16 +64,18 @@ impl LogPages {
         id: &str,
         end: Place,
     ) -> Result<Option<(RewindTarget, String)>, Unread> {
-        self.read_to(end)?;
-        let main = self.index.pass.view().main();
-        let Some(target) = main.rewind_target(id) else {
-            return Ok(None);
-        };
-        let sent = self.lines_at([target.prompt.line()])?.pop();
-        Ok(sent.and_then(|sent| match sent.into() {
-            Record::Prompt { text, .. } | Record::Wake { text, .. } => Some((target, text)),
-            _ => None,
-        }))
+        self.sure(|pages| {
+            pages.read_to(end)?;
+            let main = pages.index.pass.view().main();
+            let Some(target) = main.rewind_target(id) else {
+                return Ok(None);
+            };
+            let sent = pages.lines_at([target.prompt.line()])?.pop();
+            Ok(sent.and_then(|sent| match sent.into() {
+                Record::Prompt { text, .. } | Record::Wake { text, .. } => Some((target, text)),
+                _ => None,
+            }))
+        })
     }
 
     /// How its latest turn ended, and the answer it ended on.
@@ -89,16 +95,18 @@ impl LogPages {
         end: Place,
         mut enough: impl FnMut(&[Block]) -> bool,
     ) -> Result<Vec<Block>, Unread> {
-        self.read_to(end)?;
-        let main = &self.index.tracks.main;
-        let (mut rows, mut before) = (Vec::new(), main.pieces.len());
-        while before > 0 && !enough(&rows) {
-            let start = self.start_of(main, before);
-            let page = self.page(&Subject::Main, main, start..before)?;
-            rows.splice(0..0, page.rows().0);
-            before = start;
-        }
-        Ok(rows)
+        self.sure(|pages| {
+            pages.read_to(end)?;
+            let main = &pages.index.tracks.main;
+            let (mut rows, mut before) = (Vec::new(), main.pieces.len());
+            while before > 0 && !enough(&rows) {
+                let start = pages.start_of(main, before);
+                let page = pages.page(&Subject::Main, main, start..before)?;
+                rows.splice(0..0, page.rows().0);
+                before = start;
+            }
+            Ok(rows)
+        })
     }
 
     fn prompts(&self) -> io::Result<Vec<String>> {

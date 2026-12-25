@@ -766,12 +766,12 @@ pub struct Handed {
 /// record closes it, whatever a rewind or a reset takes of the conversation
 /// meanwhile, so a replay cut short must still carry it. `T` is what is
 /// kept of each record that says where one stands.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HeldPrompts<T>(IndexMap<String, Lines<T>>);
 
 /// The record that holds a prompt, and the newest one that says where it
 /// went since.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct Lines<T> {
     held: T,
     went: Option<T>,

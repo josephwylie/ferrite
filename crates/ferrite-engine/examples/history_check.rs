@@ -5,7 +5,12 @@
 //! scrolls `pages` back in each Subject, then hears the rest line by line.
 //! `history-check scroll <log>`: what a Reader holds with every page of Main
 //! here, and with those far from its window let go.
-//! Reads the log only, and prints counts and sizes, never what was said.
+//! `history-check kept <copy>`: the first again, of a log opened by the index
+//! kept beside it, which it writes there: give it a copy.
+//! `history-check grow <log> <copy> <from>`: what it costs to keep the index
+//! beside a log as that grows. It writes the first `from` MB to `copy`, then
+//! the rest line by line.
+//! Prints counts and sizes, never what was said.
 //!
 //!     cargo run --release -p ferrite-engine --features test-support \
 //!         --example history-check -- <log.jsonl>
@@ -74,13 +79,44 @@ fn print(what: &str, mut took: Vec<Duration>) {
 fn compare(log: &Path) -> Result<bool, Box<dyn Error>> {
     let before = HELD.load(Relaxed);
     PEAK.store(before, Relaxed);
-    let (mut history, took) = check::index(log)?;
+    let (history, took) = check::index(log)?;
     println!(
         "index           {:.0} ms, {:.1} MB held, {:.1} MB at most",
         took.as_secs_f64() * 1e3,
         megabytes(HELD.load(Relaxed) - before),
         megabytes(PEAK.load(Relaxed) - before),
     );
+    pages(history)
+}
+
+/// The same of `log` as the index beside it has it.
+fn kept(log: &Path) -> Result<bool, Box<dyn Error>> {
+    let (history, [read, written], len) = check::kept(log)?;
+    println!(
+        "its index       {:.2} MB of {:.1} MB, read in {:.1} ms, written in {:.1} ms",
+        megabytes(len as usize),
+        megabytes(std::fs::metadata(log)?.len() as usize),
+        read.as_secs_f64() * 1e3,
+        written.as_secs_f64() * 1e3,
+    );
+    pages(history)
+}
+
+fn grow(log: &Path, copy: &Path, from: f64) -> Result<(), Box<dyn Error>> {
+    let check::Growth { grew, read, saves, written } = check::grow(log, copy, (from * 1e6) as u64)?;
+    let grew_mib = grew as f64 / f64::from(1 << 20);
+    let took: Duration = saves.iter().sum();
+    println!(
+        "a MiB of log    {:.3} MiB of index written, {:.2} ms to save it, {:.2} ms to read on ({grew_mib:.1} MiB)",
+        written as f64 / grew as f64,
+        took.as_secs_f64() * 1e3 / grew_mib,
+        read.as_secs_f64() * 1e3 / grew_mib,
+    );
+    print("a save", saves);
+    Ok(())
+}
+
+fn pages(mut history: LogPages) -> Result<bool, Box<dyn Error>> {
     let opens = (0..20).map(|_| {
         let began = Instant::now();
         let reader = history.opening(None).map(Reader::open);
@@ -102,9 +138,12 @@ fn live(log: &Path, copy: &Path, share: f64, pages: usize) -> Result<(), Box<dyn
     let mut lines = BufReader::new(File::open(log)?);
     let opens_at = (std::fs::metadata(log)?.len() as f64 * share) as usize;
     let mut out = File::create(copy)?;
-    let (mut line, mut written) = (Vec::new(), 0);
+    let (mut line, mut header, mut written) = (Vec::new(), 0, 0);
     while written < opens_at && lines.read_until(b'\n', &mut line)? > 0 {
         out.write_all(&line)?;
+        if written == 0 {
+            header = line.len();
+        }
         written += line.len();
         line.clear();
     }
@@ -130,7 +169,7 @@ fn live(log: &Path, copy: &Path, share: f64, pages: usize) -> Result<(), Box<dyn
             break;
         }
         let record: LogRecord = serde_json::from_slice(&line)?;
-        let place = Place::at(written as u64);
+        let place = Place::at(Place::FIRST.offset() + (written - header) as u64);
         let at = Instant::now();
         let input = record.input().map(|input| match input {
             Input::Event(SessionEvent::Activity(event)) => ActivityInput::Observe {
@@ -239,12 +278,16 @@ fn reread(history: &mut LogPages, reader: &mut Reader) -> Result<(), Box<dyn Err
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let done = match &args[..] {
-        [] => Err("usage: history-check [live|scroll] <log.jsonl>...".into()),
+        [] => Err("usage: history-check [live|kept|scroll|grow] <log.jsonl>...".into()),
         [mode, log, copy, share, pages] if mode == "live" => {
             let [log, copy] = [log, copy].map(Path::new);
             let (share, pages) = (share.parse().unwrap(), pages.parse().unwrap());
             live(log, copy, share, pages).map(|()| true)
         }
+        [mode, log, copy, from] if mode == "grow" => {
+            grow(Path::new(log), Path::new(copy), from.parse().unwrap()).map(|()| true)
+        }
+        [mode, log] if mode == "kept" => kept(Path::new(log)),
         [mode, log] if mode == "scroll" => scroll(Path::new(log)).map(|()| true),
         logs => {
             let mut same = logs.iter().map(|log| compare(Path::new(log)));

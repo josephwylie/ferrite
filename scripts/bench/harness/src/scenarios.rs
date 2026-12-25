@@ -506,9 +506,17 @@ pub enum Before {
     /// Another client had the Server revive the Thread, which holds it for
     /// 60 s: the click finds it in memory.
     Revived,
-    /// The Server has listed the Thread as parked and read no more of it.
+    /// The Server has listed the Thread as parked and read no more of it. One
+    /// before it left the index beside the log.
     Parked,
+    /// The same, and there is no index.
+    Unindexed,
+    /// The same, and the Server began to make it `SWEPT_FOR` ago.
+    Indexing,
 }
+
+/// Less than a sweep of `delegating_history` takes.
+const SWEPT_FOR: Duration = Duration::from_millis(300);
 
 /// A window beside `kept`'s long Thread, which it does not show yet.
 struct Beside {
@@ -519,6 +527,7 @@ struct Beside {
     /// The words that end its last answer, and that answer's turn.
     marker: String,
     log_bytes: u64,
+    store: PathBuf,
 }
 
 fn beside(kept: &Path, before: Before) -> Beside {
@@ -527,6 +536,9 @@ fn beside(kept: &Path, before: Before) -> Beside {
     let dir = fixture::scratch("switch");
     let store = dir.join("threads");
     fixture::copy_dir(&kept.join("threads"), &store);
+    if before == Before::Parked {
+        fixture::index(&store);
+    }
     let checkout = fixture::checkout();
     let server = ServerProcess::start(&store);
     let (_, witness) = window_welcome(&store, Instant::now()).expect("the Server never answered");
@@ -543,11 +555,11 @@ fn beside(kept: &Path, before: Before) -> Beside {
     core.focus_thread(shown);
     let mut window = Window::open(core);
     window.run_for(Duration::from_millis(1_500));
-    if before == Before::Parked {
+    if before != Before::Revived {
         window.click("nav-shelf-parked");
         window.run_for(Duration::from_millis(1_000));
     }
-    Beside { window, server, witness, long, marker, log_bytes }
+    Beside { window, server, witness, long, marker, log_bytes, store }
 }
 
 /// What a click took until what it asks for was drawn.
@@ -595,7 +607,7 @@ impl Click {
 }
 
 pub fn switch(kept: PathBuf, before: Before) -> Sample {
-    let Beside { mut window, server, witness, long, marker, log_bytes } = beside(&kept, before);
+    let Beside { mut window, mut server, witness, long, marker, log_bytes, store } = beside(&kept, before);
     let mut sample = Sample::default();
     if window.answer_shows(&marker) {
         eprintln!("bench: the long Thread was drawn before the switch");
@@ -603,7 +615,15 @@ pub fn switch(kept: PathBuf, before: Before) -> Sample {
     }
     window.shot("switch-before");
     let this = std::process::id();
-    let opened = (before == Before::Parked).then(|| {
+    if before == Before::Indexing {
+        server.index_logs();
+        window.run_for(SWEPT_FOR);
+        if store.join(long.to_string()).join("log.index").exists() {
+            eprintln!("bench: the index was made before the click");
+            sample.errors += 1;
+        }
+    }
+    let opened = (before != Before::Revived).then(|| {
         let load = threads::Load::of(server.id());
         std::thread::spawn(move || (first_open(witness, long), load.busiest_ms()))
     });
@@ -888,6 +908,7 @@ pub fn server_start(kept: PathBuf) -> Sample {
     let dir = fixture::scratch("server");
     let store = dir.join("threads");
     fixture::copy_dir(&kept.join("threads"), &store);
+    fixture::index(&store);
     let ferrited = std::env::current_exe()
         .expect("the bench's own path")
         .with_file_name("ferrited.exe");
@@ -948,6 +969,7 @@ pub fn server_start(kept: PathBuf) -> Sample {
     let parts = fixture::scratch("server-parts");
     let store = parts.join("threads");
     fixture::copy_dir(&kept.join("threads"), &store);
+    fixture::index(&store);
     let open = Instant::now();
     let opened = ferrite_engine::store::Store::open(&store).expect("open the Store");
     let reopen = opened.open_threads().unwrap_or_default();
