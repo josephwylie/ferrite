@@ -593,6 +593,34 @@ mod tests {
         assert_eq!(count(&view, cx), "2 of 5", "with all of them here");
     }
 
+    /// A search the bar no longer asks for tells it nothing: not of what it
+    /// looks for now, nor of the history it is over now.
+    #[gpui::test]
+    fn an_answer_to_an_earlier_question_is_dropped(cx: &mut gpui::TestAppContext) {
+        let blocks = harbours();
+        let pages: Vec<Arc<[Block]>> = blocks.chunks(20).map(Into::into).collect();
+        let last = pages.len();
+        let (view, cx) = linking_view("stale-find", cx);
+        let (asked, looks) = (asked(&view, cx), looks(&view, cx));
+        show(&view, &pages, last - 2..last, cx);
+        cx.run_until_parked();
+        look_for(&view, "harbour", cx);
+        let first = asked.take().pop().expect("it asks");
+        view.update(cx, |view, cx| view.close_find(cx));
+        look_for(&view, "Step 3", cx);
+        let here = count(&view, cx);
+        let second = asked.take().pop().expect("it asks again");
+        looks.take();
+        view.update(cx, |view, cx| view.found(Some(told(&blocks, &first)), cx));
+        cx.run_until_parked();
+        assert_eq!(count(&view, cx), here, "nothing is known of it yet");
+        assert_eq!(looks.take(), [], "the view stays");
+        view.update(cx, |view, cx| view.found(Some(told(&blocks, &second)), cx));
+        cx.run_until_parked();
+        assert!(count(&view, cx).ends_with("of 11"), "{}", count(&view, cx));
+        assert_eq!(asked.take(), [], "each was asked for once");
+    }
+
     /// A Server that could not search leaves the hits here, and says that they
     /// are no more than those. A step asks again.
     #[gpui::test]
