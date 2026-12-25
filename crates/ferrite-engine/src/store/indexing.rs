@@ -101,6 +101,8 @@ impl Store {
             return Ok(());
         };
         self.sweep_index_temps(id);
+        let mut pages = self.pages(id, Weak::new());
+        pages.has_room()?;
         let mut header = Vec::new();
         BufReader::new(self.read_log(id)?).read_until(b'\n', &mut header)?;
         // Whoever opens the Thread puts a newer log in its place, which cannot
@@ -108,7 +110,7 @@ impl Store {
         if serde_json::from_slice::<Header>(&header)?.schema != SCHEMA_VERSION {
             return Ok(());
         }
-        self.pages(id, Weak::new()).save_all(|| self.rests(id))
+        pages.save_all(|| self.rests(id))
     }
 
     /// Whether nobody opened `thread` or is deleting it. An open Thread has

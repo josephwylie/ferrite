@@ -83,10 +83,10 @@ open at any moment (`store/history/window.rs`).
   Server's start, on a thread that gives way to every other as it reads
   (`store/indexing.rs`). It takes no lock of the Store meanwhile, since the pump
   could then wait for a thread that is not let run: a debug build panics there.
-- **An index is worth less than its log.** None is written that would leave less
-  than 256 MB of the disk, one that fails leaves nothing behind, and none takes
-  the place of one that covers more. Whoever deletes a Thread waits for each
-  thread that writes its index.
+- **An index is worth less than its log.** None is begun, nor its log read for
+  it, with less than 256 MB of the disk free, one that fails leaves nothing
+  behind, and none takes the place of one that covers more. Whoever deletes a
+  Thread waits for each thread that writes its index.
 - **What was read is let go once its Thread rests.** The desk lets go of the
   index a minute after the last question to a Thread at rest, watched or not,
   and at once for one a Server's start took in. A Thread at work asks again and
