@@ -16,7 +16,10 @@ use std::{collections::HashMap, ops::Range, rc::Rc, time::Duration, time::Instan
 
 use gpui::{Bounds, DivertedGlyph, Pixels, Window};
 
-use super::state::TextViewState;
+use super::{
+    inline::{SourceRun, source_root},
+    state::TextViewState,
+};
 
 /// A glyph of a run still arriving, painted `progress` of the way in
 /// (eased, below 1).
@@ -141,39 +144,39 @@ impl FreshTally {
     }
 }
 
-/// The still-arriving part of one painted piece of a source run (`root`,
-/// `root_len` bytes): the piece covers `own` of the run, and `part` gives
-/// where a range of the piece (relative to `own`) painted. Each box is a
-/// line of a run, with how far in its run is (eased). Text past the last
-/// frame's end is a new run, stamped `now`.
+/// The still-arriving part of the source runs a painted text is, given with
+/// the part of the text each is; `part` gives where a range of the text
+/// painted. Each box is a line of a run, with how far in its run is (eased).
+/// Text past the last frame's end is a new run, stamped `now`.
 pub(super) fn arriving(
     view: &TextViewState,
-    root: usize,
-    root_len: usize,
-    own: Range<usize>,
+    sources: &[SourceRun],
     part: impl Fn(Range<usize>) -> Vec<Bounds<Pixels>>,
     now: Instant,
 ) -> Option<Arriving> {
     let fresh = view.fresh.as_ref()?;
     let mut tally = view.fresh_tally.borrow_mut();
-    let base = tally.place(root, root_len, now)?;
-    let piece = base + own.start..base + own.end;
     let mut lines = Vec::new();
-    for (run, at) in tally.fading() {
-        let from = run.start.max(piece.start);
-        let to = run.end.min(piece.end);
-        if from >= to {
+    for (own, source) in sources {
+        let Some(base) = tally.place(source_root(source), own.len(), now) else {
             continue;
+        };
+        for (run, at) in tally.fading() {
+            let from = run.start.max(base);
+            let to = run.end.min(base + own.len());
+            if from >= to {
+                continue;
+            }
+            let progress = (fresh.ease)(fade_progress(at, now, fresh.fade, fresh.land));
+            if progress >= 1. {
+                continue;
+            }
+            lines.extend(
+                part(own.start + from - base..own.start + to - base)
+                    .into_iter()
+                    .map(|line| (line, progress)),
+            );
         }
-        let progress = (fresh.ease)(fade_progress(at, now, fresh.fade, fresh.land));
-        if progress >= 1. {
-            continue;
-        }
-        lines.extend(
-            part(from - piece.start..to - piece.start)
-                .into_iter()
-                .map(|line| (line, progress)),
-        );
     }
     (!lines.is_empty()).then(|| Arriving {
         paint: fresh.paint.clone(),
@@ -181,7 +184,7 @@ pub(super) fn arriving(
     })
 }
 
-/// The lines of a painted piece still arriving, and how to paint them.
+/// The lines of a painted text still arriving, and how to paint them.
 pub(super) struct Arriving {
     paint: FreshPaint,
     lines: Vec<(Bounds<Pixels>, f32)>,

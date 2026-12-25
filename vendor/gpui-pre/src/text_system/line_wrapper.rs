@@ -490,7 +490,7 @@ impl LineWrapper {
 
     /// Any character in this list should be treated as a word character,
     /// meaning it can be part of a word that should not be wrapped.
-    /// (Ferrite's patch: public, for `gpui-base`'s inline flow.)
+    /// (Ferrite's patch: public, for `gpui-base`'s `inline_layout.rs`.)
     pub fn is_word_char(c: char) -> bool {
         // ASCII alphanumeric characters, for English, numbers: `Hello123`, etc.
         c.is_ascii_alphanumeric() ||
@@ -534,7 +534,7 @@ impl LineWrapper {
     }
 
     /// The width of `c` shaped alone, kept once measured. (Ferrite's patch:
-    /// public, for `gpui-base`'s inline flow.)
+    /// public, for `gpui-base`'s `inline_layout.rs`.)
     #[inline(always)]
     pub fn width_for_char(&mut self, c: char) -> Pixels {
         if (c as u32) < 128 {

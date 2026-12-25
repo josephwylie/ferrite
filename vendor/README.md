@@ -9,8 +9,8 @@ Its Apache-2.0 license and upstream README are retained in that directory.
 
 Rendering patches:
 
-- `Inline` finds where a press begins a selection from the wrap boundaries of
-  the rows in view (`row_bounds`). Upstream asks the layout for the position of
+- `Inline` finds where a press begins a selection from the lines in view
+  (`PlacedText::pressable`). Upstream asks the layout for the position of
   every character, each of which walks every glyph before it: a paragraph of
   1 MB on screen held a frame for minutes. Selection and copying of offscreen
   text are unchanged.
@@ -36,17 +36,29 @@ Rendering patches:
   (`Window::is_focus_drawn`, `gpui-pre`). Links in an unbuilt block are not
   tab stops.
 
-- `Inline` and `InlineFlow` drop a highlight that overlaps its predecessor, runs past the text
-  or splits a character, instead of handing `StyledText::with_runs` runs that
-  abort the app. A retained view re-parses off the main thread, so for a frame
-  its text can trail highlights computed for the next revision.
+- `Inline` drops a highlight that overlaps its predecessor, runs past the text
+  or splits a character, instead of shaping runs that abort the app. A retained
+  view re-parses off the main thread, so for a frame its text can trail
+  highlights computed for the next revision.
 
 - `TextView::link_renderer` lets Ferrite replace local file links with native
   inline attachment cards. The callback leaves ordinary links alone and never
-  rewrites Markdown. InlineFlow measures/wraps each card as one element, scopes
-  its interaction identity, and maps fragment selections back to the original
-  text run, including wrapped text. Remove this extension when upstream offers
-  equivalent inline link rendering and selection support.
+  rewrites Markdown. `Inline` wraps each card as one box among the letters of its
+  paragraph (`Atom`), scopes its interaction identity, and keeps its label in the
+  source run, so a selection across it copies the label. A selected card is
+  painted under a text style with the selection's colour as its
+  `background_color`, so it can stay readable there. Remove this extension when
+  upstream offers equivalent inline link rendering and selection support.
+
+- `text/inline_layout.rs` breaks the lines of every text a view draws and places
+  its letters and atoms; `Inline` paints, selects, marks and links by that
+  layout. Upstream wrapped through `gpui`'s `WrappedLine`, which shapes the whole
+  paragraph again for each streamed word. Here each line is shaped as its own
+  text. Where it ends is guessed from the widths of its characters, no further
+  than two column widths on, so that a long run with no place to break costs
+  each line no more than prose does. The guess is then tried as shaped, so no
+  line is drawn wider than its column. All letters of a text stand on the
+  baseline of its tallest font. Remove when upstream wraps by the line.
 
 - `TextView::find` (`text/find.rs`) marks a find bar's occurrences: every
   `Inline` washes each occurrence of the needle under its glyphs, the active
@@ -121,12 +133,12 @@ line. Each list measures one marker column (the widest prefix, at least the
 font size; a task checkbox is 1.375rem), so continuations and nested lists
 indent by that width and a new digit (9 → 10) never moves an item's body.
 
-`InlineFlow` (paragraphs holding a custom link element) captures the inherited
-text style and rem size in `request_layout` and measures under them, with the
-line height taken from that style. Upstream read `window.text_style()` inside
-the measured-layout closure, which Taffy runs outside the element's style
-stack, so such paragraphs were shaped at the root style while selection
-hit-tested at the real one. Remove when upstream captures the style itself.
+`Inline` captures the inherited text style and rem size in `request_layout` and
+measures under them, with the line height taken from that style. Upstream's
+paragraphs with an image read `window.text_style()` inside the measured-layout
+closure, which Taffy runs outside the element's style stack, so they were
+shaped at the root style while selection hit-tested at the real one. Remove
+when upstream captures the style itself.
 
 Style knobs on `TextViewStyle`, all additive, every default reproducing the
 look above (they join `PartialEq`, so a change re-keys selection layout):
@@ -145,8 +157,8 @@ look above (they join `PartialEq`, so a change re-keys selection layout):
   glyph at a soft wrap is placed at the start of the next line, where it is
   drawn, not at the end of the earlier one). The
   code highlight then carries a zero `fade_out` marker (no pixel effect; it
-  survives highlight merges) that `Inline` and `InlineFlow` run builders use to
-  find code runs; with a wash the square highlight background is dropped.
+  survives highlight merges) that `Inline` finds code runs by; with a wash the
+  square highlight background is dropped.
 - `DefaultToastMotion`: a global motion for toast stacks whose builder never
   called `.motion(..)`. The kit's notification list builds its stack without
   one; Ferrite sets a stack fanned out at rest (`ToastMotion::fanned`, its
@@ -201,8 +213,9 @@ look above (they join `PartialEq`, so a change re-keys selection layout):
   `with_image_gap` (default `0`, reproducing upstream). The default draws no
   frame, exactly as upstream does. Images alone on their line inside a paragraph
   (a caption over a picture, or multiple images separated only by spaces on one
-  line) are split out of `InlineFlow` and framed the same way; an image with
-  text beside it on its line (a badge) stays text-sized in the flow.
+  line) are split out of the paragraph (`render_split`) and framed the same way;
+  an image with text beside it on its line (a badge) is a text-sized atom of
+  that line.
 
 Ferrite's `rich.rs` `vendor_knob_tests` pin these through the real renderer
 (this crate is not a workspace member, so its own tests do not run there).
@@ -229,10 +242,9 @@ an upstream release includes equivalent behavior. Registry cache markers and
 the dependency's own lockfile are omitted. Source fixtures and the small test
 and benchmark targets named by its unchanged manifest are retained.
 
-`InlineFlow` advances each fragment of a line (a text run, an inline element)
-by its width rounded up to the layout unit, 1/64px, as a browser lays out an
-inline box, so the fragment after a link card starts where the browser's
-would (`layout_unit`).
+`inline_layout.rs` advances each piece of a line (letters, an atom) by its width
+rounded up to the layout unit, 1/64px, as a browser lays out an inline box, so
+the letters after a link card start where the browser's would (`layout_unit`).
 
 ## GPUI Component
 

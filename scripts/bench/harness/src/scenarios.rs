@@ -9,7 +9,7 @@ use ferrite_core::git_read::git_spawns_on_this_thread;
 use ferrite_core::{SessionEvent, ThreadId, ToolResult};
 
 use crate::fixture::{self, Built, Feeds};
-use crate::window::{self, Served, ServerProcess, Window};
+use crate::window::{self, Pointer, Served, ServerProcess, Window};
 use crate::{median, threads, Sample};
 
 pub fn ms(duration: Duration) -> f64 {
@@ -30,6 +30,11 @@ pub enum Transcript {
     /// The same paragraph without the file chip, some of its code of several
     /// words.
     Plain(usize),
+    /// An open code block of one line this long, with no place for a word to
+    /// break, which the words streamed go on.
+    Unbroken(usize),
+    /// `LONG_ANSWER` bytes of paragraphs with inline code and no file chip.
+    LongPlain,
 }
 
 const LONG_ANSWER: usize = 40_000;
@@ -42,7 +47,18 @@ const AGENT_PACE: Duration = Duration::from_millis(25);
 
 const LONG_STEP_MS: f64 = 4.0;
 
-pub fn stream(transcript: Transcript, parked: usize) -> Sample {
+/// A window on a Thread whose agent has said `transcript` and goes on.
+struct Streaming {
+    window: Window,
+    feeds: Feeds,
+    thread: ThreadId,
+    errors: u64,
+    settled: Duration,
+    settle_longest: Duration,
+    settle_git_starts: u64,
+}
+
+fn seed(transcript: Transcript, parked: usize) -> Streaming {
     let dir = fixture::scratch("stream");
     let store = dir.join("threads");
     if parked > 0 {
@@ -119,13 +135,30 @@ pub fn stream(transcript: Transcript, parked: usize) -> Sample {
             text.push(' ');
             events.push(fixture::main_content(STREAMED_ID, ExecutionEvent::TextDelta { text }));
         }
-        Transcript::LongAnswer => {
+        Transcript::Unbroken(bytes) => {
+            let mut text = String::from("The row as the model gives it:\n\n```json\n[0.0123");
+            for number in 0.. {
+                if text.len() >= bytes {
+                    break;
+                }
+                text.push_str(&format!(",-0.{:04}", number * 7919 % 10_000));
+            }
+            text.push(',');
+            events.push(fixture::main_content(STREAMED_ID, ExecutionEvent::TextDelta { text }));
+        }
+        Transcript::LongAnswer | Transcript::LongPlain => {
             let mut prose = String::new();
             for paragraph in 0.. {
                 if prose.len() >= LONG_ANSWER {
                     break;
                 }
-                prose.push_str(&fixture::answer_paragraph(paragraph));
+                prose.push_str(&match transcript {
+                    Transcript::LongPlain => format!(
+                        "Then `reconcile_{paragraph}` hands `Vec<Block>` over once, and `sync_members` reads it only when the row moved. "
+                    )
+                    .repeat(8),
+                    _ => fixture::answer_paragraph(paragraph),
+                });
                 prose.push_str("\n\n");
             }
             for text in fixture::deltas(&prose, 400) {
@@ -136,7 +169,10 @@ pub fn stream(transcript: Transcript, parked: usize) -> Sample {
     events.push(fixture::main_content(
         STREAMED_ID,
         ExecutionEvent::TextDelta {
-            text: "SEEDEND streaming".into(),
+            text: match transcript {
+                Transcript::Unbroken(_) => "SEEDEND".into(),
+                _ => "SEEDEND streaming".into(),
+            },
         },
     ));
     // `pump-disk stream` counts from here.
@@ -152,7 +188,19 @@ pub fn stream(transcript: Transcript, parked: usize) -> Sample {
     let (settled, settle_longest) = settle(&mut window);
     let settle_git_starts = git_spawns_on_this_thread() - git_before;
     window.shot("stream-seeded");
+    Streaming { window, feeds, thread, errors, settled, settle_longest, settle_git_starts }
+}
 
+pub fn stream(transcript: Transcript, parked: usize) -> Sample {
+    let Streaming {
+        mut window,
+        feeds,
+        thread,
+        mut errors,
+        settled,
+        settle_longest,
+        settle_git_starts,
+    } = seed(transcript, parked);
     let (mut carried, mut waited, mut latency, mut idle) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let (mut steps, mut probes) = (Duration::ZERO, Duration::ZERO);
     let drawn_before = window.draws();
@@ -162,6 +210,7 @@ pub fn stream(transcript: Transcript, parked: usize) -> Sample {
         let sent = Instant::now();
         let text = match transcript {
             Transcript::Tail(_) | Transcript::Plain(_) if delta % 4 == 0 => format!(" `{word}`"),
+            Transcript::Unbroken(_) => format!(",{word}"),
             _ => format!(" {word}"),
         };
         Served::feed(&feeds, thread, fixture::main_content(STREAMED_ID, ExecutionEvent::TextDelta { text }));
@@ -228,8 +277,50 @@ pub fn stream(transcript: Transcript, parked: usize) -> Sample {
             Transcript::LongAnswer => "one answer of over 40 KB",
             Transcript::Tail(_) => "one paragraph, its file chip first",
             Transcript::Plain(_) => "one paragraph, no file chip",
+            Transcript::Unbroken(_) => "one unbroken line of code",
+            Transcript::LongPlain => "one answer of over 40 KB, no file chip",
         },
     );
+    sample
+}
+
+const DRAGGED_FRAMES: usize = 120;
+
+/// How far the edge moves from one frame to the next.
+const DRAG_STEP: f32 = 4.;
+
+/// Drags the Panel's edge under `transcript`, and times the frames that gave
+/// its column another width.
+pub fn resize(transcript: Transcript) -> Sample {
+    let Streaming { mut window, errors, .. } = seed(transcript, 0);
+    let column = |window: &mut Window| f32::from(window.bounds("transcript-answer").expect("the answer").size.width);
+    let mut pointer = window.bounds("panel-edge").expect("the Panel's edge").center();
+    window.pointer(Pointer::Down, pointer);
+    window.shot("resize-before");
+    let mut frames = Vec::new();
+    let mut width = column(&mut window);
+    for frame in 0..DRAGGED_FRAMES {
+        // 24 px in and out again, over and over: further in the Pane has its
+        // least width.
+        let step = if frame / 6 % 2 == 0 { -DRAG_STEP } else { DRAG_STEP };
+        pointer.x += gpui::px(step);
+        let busy = window.pointer(Pointer::Drag, pointer) + window.step().busy();
+        let now = column(&mut window);
+        // The edge skips some of the moves outward and catches up on the next.
+        if std::mem::replace(&mut width, now) != now {
+            frames.push(ms(busy));
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    window.shot("resize-after");
+    window.pointer(Pointer::Up, pointer);
+    assert!(frames.len() > DRAGGED_FRAMES / 2, "only {} moves moved the edge", frames.len());
+    let mut sample = Sample::default();
+    sample.set("frame_ms", median(&frames));
+    sample.set("frame_p90_ms", percentile(&frames, 0.9));
+    sample.set("frame_max_ms", frames.iter().copied().fold(0.0, f64::max));
+    sample.errors = errors;
+    sample.work = format!("{} of {DRAGGED_FRAMES} moves gave the column a new width", frames.len());
     sample
 }
 

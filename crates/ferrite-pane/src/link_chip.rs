@@ -8,14 +8,14 @@
 //! atomically, so the name is measured in the face and size it is drawn in.
 use gpui::prelude::*;
 use gpui::{
-    canvas, div, px, rgb, AnyElement, App, Div, Pixels, ShapedLine, SharedString, Size,
+    canvas, div, fill, px, rgb, AnyElement, App, Div, Pixels, ShapedLine, SharedString, Size,
     TextAlign, TextRun, Window,
 };
 
 use ferrite_ui::{icons, theme};
 
-/// What a chip says: its icon and accent, the name, and a `:line` that never
-/// gives way to an ellipsis.
+/// What a chip says: its icon and accent, the name, and a `:line` that gives
+/// way only once none of the name is left.
 pub(crate) struct Chip<'a> {
     pub icon: &'static str,
     pub ink: u32,
@@ -68,36 +68,38 @@ impl Chip<'_> {
         Metrics::at(size).height
     }
 
-    /// The words in `room`: where they are wider, the name is cut with an
-    /// ellipsis and the location kept whole.
+    /// The words in `room`: where they are wider, the name gives way to the
+    /// location.
     fn words(&self, text_size: Pixels, room: Pixels, window: &Window) -> Words {
         let mut face = window.text_style();
         face.font_family = theme::FONT_CODE.into();
         face.font_weight = theme::W_BODY;
         face.font_style = gpui::FontStyle::Normal;
-        let run = |text: &str, ink: u32| TextRun {
-            color: rgb(ink).into(),
-            ..face.to_run(text.len())
-        };
-        let shape = |text: SharedString, runs: &[TextRun]| {
-            window.text_system().shape_line(text, text_size, runs, None)
-        };
-        let location = if self.location.is_empty() {
-            ShapedLine::default()
-        } else {
-            shape(self.location.to_owned().into(), &[run(self.location, theme::TEXT_2)])
-        };
-        let whole = SharedString::from(self.name.to_owned());
-        let runs = [run(&whole, self.ink)];
-        let mut name = shape(whole.clone(), &runs);
-        let room = room - location.width();
-        if name.width() > room {
-            let (cut, runs) = window
-                .text_system()
+        // `text` whole, or cut to `room` with an ellipsis, or nothing where
+        // not even that fits.
+        let fit = |text: &str, ink: u32, room: Pixels| {
+            if text.is_empty() {
+                return ShapedLine::default();
+            }
+            let system = window.text_system();
+            let shape = |text, runs: &[TextRun]| system.shape_line(text, text_size, runs, None);
+            let whole = SharedString::from(text.to_owned());
+            let runs = [TextRun {
+                color: rgb(ink).into(),
+                ..face.to_run(text.len())
+            }];
+            let line = shape(whole.clone(), &runs);
+            if line.width() <= room {
+                return line;
+            }
+            let (cut, runs) = system
                 .line_wrapper(face.font(), text_size)
-                .truncate_line_end_shaped(whole, &name, room, "…", &runs);
-            name = shape(cut, &runs);
-        }
+                .truncate_line_end_shaped(whole, &line, room, "…", &runs);
+            let line = shape(cut, &runs);
+            if line.width() <= room { line } else { ShapedLine::default() }
+        };
+        let location = fit(self.location, theme::TEXT_2, room);
+        let name = fit(self.name, self.ink, room - location.width());
         Words { name, location }
     }
 
@@ -117,7 +119,9 @@ impl Chip<'_> {
 
     /// The chip drawn `width` wide at the top of a line `line` tall, or as
     /// wide as its owner where that is less, its words cut to it (`words`).
-    /// It is not interactive: its owner wraps it in the press.
+    /// Selected, it is `FLOAT_GLASS` over the selection, which alone is too
+    /// light for its words. It is not interactive: its owner wraps it in the
+    /// press.
     pub(crate) fn face(&self, size: Pixels, width: Pixels, line: Pixels) -> Div {
         let metrics = Metrics::at(size);
         let (icon, ink) = (self.icon, self.ink);
@@ -139,6 +143,21 @@ impl Chip<'_> {
                 .border_1()
                 .border_color(theme::LINE_2)
                 .hover(|style| style.bg(theme::GLASS_HOVER))
+                .relative()
+                .child(
+                    canvas(
+                        |_, _, _| {},
+                        |bounds, _, window, _| {
+                            // See `TextView::link_renderer`.
+                            if window.text_style().background_color.is_some() {
+                                let glass = fill(bounds, theme::FLOAT_GLASS);
+                                window.paint_quad(glass.corner_radii(px(theme::R_CHIP)));
+                            }
+                        },
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
                 .child(icons::icon(self.icon, metrics.icon, self.ink))
                 .child(
                     canvas(

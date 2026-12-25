@@ -422,6 +422,8 @@ impl TextView {
 
     /// Replace chosen links with an application-owned inline element and its preferred size.
     /// Returning None retains the native link. The original Markdown and selection remain intact.
+    /// While a selection covers it, the element is painted under a text style whose
+    /// `background_color` is the selection's.
     pub fn link_renderer<F>(mut self, renderer: F) -> Self
     where
         F: Fn(
@@ -1703,7 +1705,7 @@ mod tests {
                 _cx: &mut Context<Self>,
             ) -> impl IntoElement {
                 let clicks = self.clicks.clone();
-                div().w(px(160.)).child(
+                div().w(px(200.)).child(
                     TextView::new(&self.text_view)
                         .selectable(true)
                         .on_link_click(move |url, event, _, _| {

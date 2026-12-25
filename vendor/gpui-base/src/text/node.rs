@@ -20,8 +20,8 @@ use crate::{
         CodeBlockActionsFn, CodeBlockHighlighterFn, LinkClickHandlerFn, MarkdownExtensions,
         MarkdownNode, TableActionsFn,
         document::NodeRenderOptions,
-        inline::{Inline, InlineState},
-        inline_flow::{InlineFlow, InlineFlowItem},
+        inline::{Inline, InlineContent, InlineState, linked_runs},
+        inline_image::InlineImage,
         text_view::handle_link_click,
     },
     theme::ActiveTheme as _,
@@ -1033,7 +1033,7 @@ impl Paragraph {
             offset += node.text.len();
         }
         let text = self.text();
-        super::inline_flow::linked_runs(&links)
+        linked_runs(&links)
             .into_iter()
             .filter_map(|(range, link)| {
                 let label = text.get(range.clone())?.to_owned().into();
@@ -1551,16 +1551,14 @@ impl CodeBlock {
             .text_size(cx.theme().tokens.typography.mono_md.size)
             .relative()
             .refine_style(&style.code_block())
-            .child(Inline::new(
+            .child(Inline::run(
                 "code",
                 self.state.clone(),
-                vec![],
                 node_cx
                     .code_block_highlighter
                     .as_ref()
                     .map(|highlighter| self.highlighted_styles(highlighter))
                     .unwrap_or_default(),
-                node_cx.link_click_handler.clone(),
             ))
             // Ferrite: actions are an overlay over the whole block,
             // painted after the code and taking no layout, so a block
@@ -1629,159 +1627,30 @@ impl PartialEq for NodeContext {
 }
 
 impl Paragraph {
-    fn render(&self, node_cx: &NodeContext, _window: &mut Window, cx: &mut App) -> AnyElement {
-        let span = self.span;
-        let children = &self.children;
-
-        let has_custom_links = node_cx.link_renderer.is_some()
-            && children
-                .iter()
-                .any(|child| child.marks.iter().any(|(_, mark)| mark.link.is_some()));
-        if self.should_render_inline_flow() || has_custom_links {
-            let own_line = self.own_line_images();
-            if !own_line.is_empty() {
-                return self.render_split(&own_line, node_cx, _window, cx);
-            }
-            let flow = InlineFlow::new(
-                span.unwrap_or_default(),
-                self.inline_flow_items(node_cx, cx),
-                node_cx.link_click_handler.clone(),
-            )
+    /// `pretty` is `TextViewStyle::with_pretty_prose`'s.
+    fn render(
+        &self,
+        pretty: bool,
+        node_cx: &NodeContext,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        let own_line = self.own_line_images();
+        if !own_line.is_empty() {
+            return self.render_split(&own_line, pretty, node_cx, window, cx);
+        }
+        let id = self.span.unwrap_or_default();
+        let content = self.inline_content(node_cx);
+        if content.text.is_empty() {
+            return div().id(id).into_any_element();
+        }
+        Inline::new(id, content, node_cx.link_click_handler.clone())
             .code_style(
                 node_cx.style.inline_code_font(),
                 node_cx.style.inline_code_wash(),
             )
-            .render_links(node_cx.link_renderer.as_ref(), _window, cx);
-            if self.should_render_inline_flow() || flow.has_elements() {
-                return flow.into_any_element();
-            }
-        }
-
-        let mut child_nodes: Vec<AnyElement> = vec![];
-
-        let mut text = String::new();
-        let mut highlights: Vec<(Range<usize>, HighlightStyle)> = vec![];
-        let mut links: Vec<(Range<usize>, LinkMark)> = vec![];
-        let mut offset = 0;
-
-        let mut ix = 0;
-        let mut image_count = 0;
-        for inline_node in children {
-            let text_len = inline_node.text.len();
-            text.push_str(&inline_node.text);
-
-            if let Some(image) = &inline_node.image {
-                if text.len() > 0 {
-                    if let Ok(mut state) = inline_node.state.lock() {
-                        state.set_text(text.clone().into());
-                    }
-                    child_nodes.push(
-                        Inline::new(
-                            ix,
-                            inline_node.state.clone(),
-                            links.clone(),
-                            highlights.clone(),
-                            node_cx.link_click_handler.clone(),
-                        )
-                        .code_style(
-                            node_cx.style.inline_code_font(),
-                            node_cx.style.inline_code_wash(),
-                        )
-                        .into_any_element(),
-                    );
-                }
-                image_count += 1;
-                child_nodes.push(block_image(ix, image, node_cx, _window, cx));
-
-                text.clear();
-                links.clear();
-                highlights.clear();
-                offset = 0;
-            } else {
-                let mut node_highlights = vec![];
-                for (range, style) in &inline_node.marks {
-                    let inner_range = (offset + range.start)..(offset + range.end);
-
-                    let mut highlight = HighlightStyle::default();
-                    if style.bold {
-                        highlight = highlight.highlight(node_cx.style.strong());
-                    }
-                    if style.italic {
-                        highlight.font_style = Some(FontStyle::Italic);
-                    }
-                    if style.strikethrough {
-                        highlight.strikethrough = Some(gpui::StrikethroughStyle {
-                            thickness: gpui::px(1.),
-                            ..Default::default()
-                        });
-                    }
-                    if style.underline {
-                        highlight.underline = Some(gpui::UnderlineStyle {
-                            thickness: gpui::px(1.),
-                            ..Default::default()
-                        });
-                    }
-                    if style.code {
-                        highlight = highlight.highlight(node_cx.style.inline_code_highlight());
-                    }
-                    if let Some(color) = style.highlight {
-                        highlight.background_color = Some(color);
-                    }
-
-                    if let Some(mut link_mark) = style.link.clone() {
-                        highlight.color = Some(node_cx.style.link());
-                        highlight.underline = Some(gpui::UnderlineStyle {
-                            thickness: gpui::px(1.),
-                            color: node_cx.style.link_underline(),
-                            ..Default::default()
-                        });
-
-                        // convert link references, replace link
-                        if let Some(identifier) = link_mark.identifier.as_ref() {
-                            if let Some(mark) = node_cx.link_refs.get(identifier) {
-                                link_mark = mark.clone();
-                            }
-                        }
-
-                        links.push((inner_range.clone(), link_mark));
-                    }
-
-                    node_highlights.push((inner_range, highlight));
-                }
-
-                highlights = gpui::combine_highlights(highlights, node_highlights).collect();
-                offset += text_len;
-            }
-            ix += 1;
-        }
-
-        // Add the last text node
-        if text.len() > 0 {
-            if let Ok(mut state) = self.state.lock() {
-                state.set_text(text.into());
-            }
-            child_nodes.push(
-                Inline::new(
-                    ix,
-                    self.state.clone(),
-                    links,
-                    highlights,
-                    node_cx.link_click_handler.clone(),
-                )
-                .code_style(
-                    node_cx.style.inline_code_font(),
-                    node_cx.style.inline_code_wash(),
-                )
-                .into_any_element(),
-            );
-        }
-
-        div()
-            .id(span.unwrap_or_default())
-            .when(image_count > 0 && child_nodes.len() > 1, |this| {
-                this.flex().flex_col().gap(node_cx.style.image_gap())
-            })
-            .children(child_nodes)
+            .pretty(pretty)
+            .with_cards(node_cx.link_renderer.as_ref(), window, cx)
             .into_any_element()
     }
 
@@ -1834,6 +1703,7 @@ impl Paragraph {
     fn render_split(
         &self,
         own_line: &[Range<usize>],
+        pretty: bool,
         node_cx: &NodeContext,
         window: &mut Window,
         cx: &mut App,
@@ -1883,7 +1753,7 @@ impl Paragraph {
             parts.push(
                 div()
                     .id(ElementId::named_usize("run", start))
-                    .child(run.render(node_cx, window, cx))
+                    .child(run.render(pretty, node_cx, window, cx))
                     .into_any_element(),
             );
         };
@@ -1924,117 +1794,80 @@ impl Paragraph {
             .into_any_element()
     }
 
-    fn should_render_inline_flow(&self) -> bool {
-        let has_image = self.children.iter().any(|child| child.image.is_some());
-        let has_text = self.children.iter().any(|child| !child.text.is_empty());
-        has_image && has_text
-    }
-
-    fn inline_flow_items(&self, node_cx: &NodeContext, _cx: &mut App) -> Vec<InlineFlowItem> {
-        let mut items = Vec::new();
-        let mut text = String::new();
-        let mut highlights: Vec<(Range<usize>, HighlightStyle)> = vec![];
-        let mut links: Vec<(Range<usize>, LinkMark)> = vec![];
-        let mut offset = 0;
-
+    fn inline_content(&self, node_cx: &NodeContext) -> InlineContent {
+        let mut content = InlineContent::default();
         for inline_node in &self.children {
-            let text_len = inline_node.text.len();
-            text.push_str(&inline_node.text);
+            let start = content.text.len();
+            content.text.push_str(&inline_node.text);
 
             if let Some(image) = &inline_node.image {
-                if !text.is_empty() {
-                    if let Ok(mut state) = inline_node.state.lock() {
-                        state.set_text(text.clone().into());
-                    }
-                    items.push(InlineFlowItem::Text {
-                        state: inline_node.state.clone(),
-                        text: text.clone().into(),
-                        links: links.clone(),
-                        highlights: highlights.clone(),
-                    });
-                }
-
-                items.push(InlineFlowItem::Image {
+                content.end_run(&inline_node.state);
+                content.push_image(InlineImage {
                     url: image.url.clone(),
                     link: image.link.clone(),
-                    title: image.title(),
                     width: image.width,
                     height: image.height,
                 });
+                continue;
+            }
 
-                text.clear();
-                links.clear();
-                highlights.clear();
-                offset = 0;
-            } else {
-                let mut node_highlights = vec![];
-                for (range, style) in &inline_node.marks {
-                    let inner_range = (offset + range.start)..(offset + range.end);
+            let mut node_highlights = vec![];
+            for (range, style) in &inline_node.marks {
+                let inner_range = (start + range.start)..(start + range.end);
 
-                    let mut highlight = HighlightStyle::default();
-                    if style.bold {
-                        highlight = highlight.highlight(node_cx.style.strong());
-                    }
-                    if style.italic {
-                        highlight.font_style = Some(FontStyle::Italic);
-                    }
-                    if style.strikethrough {
-                        highlight.strikethrough = Some(gpui::StrikethroughStyle {
-                            thickness: gpui::px(1.),
-                            ..Default::default()
-                        });
-                    }
-                    if style.underline {
-                        highlight.underline = Some(gpui::UnderlineStyle {
-                            thickness: gpui::px(1.),
-                            ..Default::default()
-                        });
-                    }
-                    if style.code {
-                        highlight = highlight.highlight(node_cx.style.inline_code_highlight());
-                    }
-                    if let Some(color) = style.highlight {
-                        highlight.background_color = Some(color);
-                    }
-
-                    if let Some(mut link_mark) = style.link.clone() {
-                        highlight.color = Some(node_cx.style.link());
-                        highlight.underline = Some(gpui::UnderlineStyle {
-                            thickness: gpui::px(1.),
-                            color: node_cx.style.link_underline(),
-                            ..Default::default()
-                        });
-
-                        if let Some(identifier) = link_mark.identifier.as_ref()
-                            && let Some(mark) = node_cx.link_refs.get(identifier)
-                        {
-                            link_mark = mark.clone();
-                        }
-
-                        links.push((inner_range.clone(), link_mark));
-                    }
-
-                    node_highlights.push((inner_range, highlight));
+                let mut highlight = HighlightStyle::default();
+                if style.bold {
+                    highlight = highlight.highlight(node_cx.style.strong());
+                }
+                if style.italic {
+                    highlight.font_style = Some(FontStyle::Italic);
+                }
+                if style.strikethrough {
+                    highlight.strikethrough = Some(gpui::StrikethroughStyle {
+                        thickness: gpui::px(1.),
+                        ..Default::default()
+                    });
+                }
+                if style.underline {
+                    highlight.underline = Some(gpui::UnderlineStyle {
+                        thickness: gpui::px(1.),
+                        ..Default::default()
+                    });
+                }
+                if style.code {
+                    highlight = highlight.highlight(node_cx.style.inline_code_highlight());
+                }
+                if let Some(color) = style.highlight {
+                    highlight.background_color = Some(color);
                 }
 
-                highlights = gpui::combine_highlights(highlights, node_highlights).collect();
-                offset += text_len;
-            }
-        }
+                if let Some(mut link_mark) = style.link.clone() {
+                    highlight.color = Some(node_cx.style.link());
+                    highlight.underline = Some(gpui::UnderlineStyle {
+                        thickness: gpui::px(1.),
+                        color: node_cx.style.link_underline(),
+                        ..Default::default()
+                    });
 
-        if !text.is_empty() {
-            if let Ok(mut state) = self.state.lock() {
-                state.set_text(text.clone().into());
-            }
-            items.push(InlineFlowItem::Text {
-                state: self.state.clone(),
-                text: text.into(),
-                links,
-                highlights,
-            });
-        }
+                    if let Some(identifier) = link_mark.identifier.as_ref()
+                        && let Some(mark) = node_cx.link_refs.get(identifier)
+                    {
+                        link_mark = mark.clone();
+                    }
 
-        items
+                    content.links.push((inner_range.clone(), link_mark));
+                }
+
+                node_highlights.push((inner_range, highlight));
+            }
+
+            // The marks of one node may overlap; two nodes' never do.
+            content
+                .highlights
+                .extend(gpui::combine_highlights([], node_highlights));
+        }
+        content.end_run(&self.state);
+        content
     }
 }
 
@@ -2732,7 +2565,7 @@ impl BlockNode {
                         .refine_style(&style.table_cell())
                         .when(row_ix == 0, |this| this.refine_style(&style.table_head()))
                         .when(ends_flush(ix), |this| this.pr_0())
-                        .children(cell.map(|cell| cell.children.render(node_cx, window, cx))),
+                        .children(cell.map(|cell| cell.children.render(false, node_cx, window, cx))),
                 );
                 // Grows once the columns have all they need.
                 if trailing_w.is_some() && ix == 0 {
@@ -2854,7 +2687,7 @@ impl BlockNode {
                         })
                         .refine_style(&style.table_cell())
                         .when(row_ix == 0, |this| this.refine_style(&style.table_head()))
-                        .child(cell.children.render(node_cx, window, cx)),
+                        .child(cell.children.render(false, node_cx, window, cx)),
                 );
             }
 
@@ -2954,8 +2787,7 @@ impl BlockNode {
             BlockNode::Paragraph(paragraph) => div()
                 .id(("p", ix))
                 .when_some(node_cx.style.prose_max_width(), |p, width| p.max_w(width))
-                .when_some(node_cx.style.prose_wrap(), |p, wrap| p.text_wrap(wrap))
-                .child(paragraph.render(node_cx, window, cx))
+                .child(paragraph.render(node_cx.style.pretty_prose(), node_cx, window, cx))
                 .into_any_element(),
             BlockNode::Heading {
                 level, children, ..
@@ -2981,7 +2813,7 @@ impl BlockNode {
                     .text_size(text_size)
                     .font_weight(font_weight)
                     .refine_style(node_cx.style.heading(*level))
-                    .child(children.render(node_cx, window, cx))
+                    .child(children.render(false, node_cx, window, cx))
                     .into_any_element()
             }
             BlockNode::Blockquote { children, .. } => div()

@@ -114,6 +114,27 @@ const METRICS: &[Metric] = &[
                 what: "into one paragraph of 2 KB with inline code and no file chip",
                 run: || scenarios::stream(Transcript::Plain(2_000), 0),
             },
+            Case {
+                name: "unbroken",
+                what: "into one line of 18 KB in a code block, with no place for a word to break",
+                run: || scenarios::stream(Transcript::Unbroken(18_000), 0),
+            },
+        ],
+    },
+    Metric {
+        name: "resize",
+        what: "window-thread time per frame while the Panel's edge is dragged beside a long answer",
+        cases: &[
+            Case {
+                name: "chips",
+                what: "40 KB of paragraphs with inline code and file chips",
+                run: || scenarios::resize(Transcript::LongAnswer),
+            },
+            Case {
+                name: "plain",
+                what: "40 KB of paragraphs with inline code and no file chip",
+                run: || scenarios::resize(Transcript::LongPlain),
+            },
         ],
     },
     Metric {

@@ -1,8 +1,8 @@
 use crate::{
     ActiveTooltip, AnyView, App, Bounds, DispatchPhase, Element, ElementId, GlobalElementId,
-    HighlightStyle, Hitbox, Hsla, HitboxBehavior, InspectorElementId, IntoElement, LayoutId,
+    HighlightStyle, Hitbox, HitboxBehavior, InspectorElementId, IntoElement, LayoutId,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, Size, TextOverflow,
-    RunPadding, TextRun, TextStyle, TooltipId, TruncateFrom, WhiteSpace, Window, WrappedLine,
+    TextRun, TextStyle, TooltipId, TruncateFrom, WhiteSpace, Window, WrappedLine,
     WrappedLineLayout, register_tooltip_mouse_handlers, set_tooltip_on_window,
 };
 use anyhow::Context as _;
@@ -271,7 +271,7 @@ impl Element for &'static str {
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
         let mut state = TextLayout::default();
-        let layout_id = state.layout(SharedString::from(*self), None, Vec::new(), window, cx);
+        let layout_id = state.layout(SharedString::from(*self), None, window, cx);
         (layout_id, state)
     }
 
@@ -345,7 +345,7 @@ impl Element for SharedString {
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
         let mut state = TextLayout::default();
-        let layout_id = state.layout(self.clone(), None, Vec::new(), window, cx);
+        let layout_id = state.layout(self.clone(), None, window, cx);
         (layout_id, state)
     }
 
@@ -391,8 +391,6 @@ impl IntoElement for SharedString {
 pub struct StyledText {
     text: SharedString,
     runs: Option<Vec<TextRun>>,
-    /// Ferrite: room laid out either side of some ranges (`RunPadding`).
-    pads: Vec<RunPadding>,
     delayed_highlights: Option<Vec<(Range<usize>, HighlightStyle)>>,
     delayed_font_family_overrides: Option<Vec<(Range<usize>, SharedString)>>,
     layout: TextLayout,
@@ -404,7 +402,6 @@ impl StyledText {
         StyledText {
             text: text.into(),
             runs: None,
-            pads: Vec::new(),
             delayed_highlights: None,
             delayed_font_family_overrides: None,
             layout: TextLayout::default(),
@@ -525,13 +522,6 @@ impl StyledText {
         }
     }
 
-    /// Ferrite: lay out `pads` of room either side of their ranges, as CSS
-    /// inline padding does; the text is unchanged.
-    pub fn with_padding(mut self, pads: Vec<RunPadding>) -> Self {
-        self.pads = pads;
-        self
-    }
-
     /// Set the text runs for this piece of text.
     pub fn with_runs(mut self, runs: Vec<TextRun>) -> Self {
         let mut text = &*self.text;
@@ -583,7 +573,7 @@ impl Element for StyledText {
 
         let layout_id = self
             .layout
-            .layout(self.text.clone(), runs, self.pads.clone(), window, cx);
+            .layout(self.text.clone(), runs, window, cx);
         (layout_id, ())
     }
 
@@ -640,7 +630,6 @@ impl TextLayout {
         &self,
         text: SharedString,
         runs: Option<Vec<TextRun>>,
-        pads: Vec<RunPadding>,
         window: &mut Window,
         _: &mut App,
     ) -> LayoutId {
@@ -714,9 +703,6 @@ impl TextLayout {
                 }
 
                 let mut line_wrapper = cx.text_system().line_wrapper(text_style.font(), font_size);
-                // A truncation rewrites the text: its paddings no longer
-                // name the same bytes, so a truncated line lays out without.
-                let pads: &[RunPadding] = if truncate_width.is_some() { &[] } else { &pads };
                 let (text, runs) = if let Some(truncate_width) = truncate_width {
                     if let Some(max_lines) = text_style.line_clamp
                         && let Some(wrap_width) = wrap_width
@@ -777,13 +763,11 @@ impl TextLayout {
 
                 let Some(lines) = window
                     .text_system()
-                    .shape_text_padded(
+                    .shape_text(
                         text,
                         font_size,
                         &runs,
-                        pads,
                         wrap_width,            // Wrap if we know the width.
-                        text_style.text_wrap,
                         text_style.line_clamp, // Limit the number of lines if line_clamp is set.
                     )
                     .log_err()
@@ -908,20 +892,6 @@ impl TextLayout {
 
     /// Get the pixel position for the given byte index.
     pub fn position_for_index(&self, index: usize) -> Option<Point<Pixels>> {
-        self.position_in_line(index, WrappedLineLayout::position_for_index)
-    }
-
-    /// Ferrite's patch: where the glyph at the given byte index is drawn
-    /// ([`WrappedLineLayout::glyph_position`]).
-    pub fn glyph_position(&self, index: usize) -> Option<Point<Pixels>> {
-        self.position_in_line(index, WrappedLineLayout::glyph_position)
-    }
-
-    fn position_in_line(
-        &self,
-        index: usize,
-        position: impl Fn(&WrappedLineLayout, usize, Pixels) -> Option<Point<Pixels>>,
-    ) -> Option<Point<Pixels>> {
         let element_state = self.0.borrow();
         let element_state = element_state
             .as_ref()
@@ -944,7 +914,7 @@ impl TextLayout {
                 continue;
             } else {
                 let ix_within_line = index - line_start_ix;
-                return Some(line_origin + position(&line.layout, ix_within_line, line_height)?);
+                return Some(line_origin + line.position_for_index(ix_within_line, line_height)?);
             }
         }
 
@@ -984,27 +954,6 @@ impl TextLayout {
             .iter()
             .map(|line| line.layout.clone())
             .collect()
-    }
-
-    /// Ferrite's patch: every line painted again with each glyph in `ink`
-    /// ([`WrappedLine::paint_inked`]), for a caller that masks it to part of
-    /// the text.
-    pub fn paint_inked(&self, ink: Hsla, window: &mut Window, cx: &mut App) {
-        let element_state = self.0.borrow();
-        let Some(element_state) = element_state.as_ref() else {
-            return;
-        };
-        let Some(bounds) = element_state.bounds else {
-            return;
-        };
-        let line_height = element_state.line_height;
-        let align = window.text_style().text_align;
-        let mut line_origin = bounds.origin;
-        for line in &element_state.lines {
-            line.paint_inked(line_origin, line_height, align, Some(bounds), ink, window, cx)
-                .log_err();
-            line_origin.y += line.size(line_height).height;
-        }
     }
 
     /// The bounds of this layout.

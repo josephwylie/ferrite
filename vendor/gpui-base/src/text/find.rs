@@ -67,45 +67,58 @@ pub struct FindReport {
     pub ahead: Cell<Option<usize>>,
 }
 
-/// Mark the occurrences of `view`'s find in one painted part of a source run
-/// (`root`, its text `source`): the part covers `own` of the run and paints
-/// in `bounds`, and `part` gives where a range of the part (relative to
-/// `own`) painted. Every occurrence is found in the whole run, so one split
-/// by a wrap or an inline card is still found whole, and the run counts even
-/// when clipped: the ordinals must not depend on what is on screen. Returns
-/// the active occurrence's marks painted here, for the caller to ink its
-/// glyphs over (`TextFind::active_ink`).
-pub(super) fn paint_marks(
+/// One line of an occurrence.
+pub(super) struct Mark {
+    /// What it marks: the glyphs, or a card.
+    pub(super) drawn: Bounds<Pixels>,
+    /// `drawn` and the overhang.
+    pub(super) bounds: Bounds<Pixels>,
+    pub(super) active: bool,
+    wash: Hsla,
+    radius: Pixels,
+}
+
+impl Mark {
+    pub(super) fn paint(&self, window: &mut Window) {
+        window.paint_quad(quad(
+            self.bounds,
+            self.radius,
+            self.wash,
+            Edges::default(),
+            transparent_black(),
+            BorderStyle::default(),
+        ));
+    }
+}
+
+/// The marks of `view`'s find in one source run (`root`, its text `source`)
+/// that paints in `bounds`: `part` gives where a range of it painted. The run
+/// counts even when clipped by `mask`: the ordinals must not depend on what
+/// is on screen.
+pub(super) fn marks(
     view: &TextViewState,
     root: usize,
     source: &str,
-    own: Range<usize>,
     bounds: Bounds<Pixels>,
+    mask: Bounds<Pixels>,
     part: impl Fn(Range<usize>) -> Vec<Bounds<Pixels>>,
-    window: &mut Window,
-) -> Vec<Bounds<Pixels>> {
+) -> Vec<Mark> {
     let Some(find) = &view.find else {
         return Vec::new();
     };
     let found = find.occurrences(source);
     let base = view.find_tally.borrow_mut().base(root, found.len());
-    let mask = window.content_mask().bounds;
     let clip = bounds.intersect(&mask);
     let clipped = clip.size.width <= px(0.) || clip.size.height <= px(0.);
-    let mut current = Vec::new();
+    let mut marks = Vec::new();
     for (ordinal, range) in found.into_iter().enumerate() {
-        let start = range.start.max(own.start);
-        let end = range.end.min(own.end);
-        if start >= end {
-            continue;
-        }
         let ordinal = base + ordinal;
         let active = find.active == Some(ordinal);
         // The active occurrence reports its place even off screen.
         let lines = if clipped && !active {
             Vec::new()
         } else {
-            part(start - own.start..end - own.start)
+            part(range)
         };
         let placed = lines
             .iter()
@@ -116,30 +129,21 @@ pub(super) fn paint_marks(
         {
             find.report.ahead.set(Some(ordinal));
         }
-        let marks = lines.iter().map(|line| {
-            Bounds::from_corners(
+        marks.extend(lines.into_iter().map(|line| Mark {
+            drawn: line,
+            bounds: Bounds::from_corners(
                 point(line.left() - find.overhang, line.top()),
                 point(line.right() + find.overhang, line.bottom()),
-            )
-        });
-        for mark in marks {
-            window.paint_quad(quad(
-                mark,
-                find.radius,
-                if active { find.active_wash } else { find.wash },
-                Edges::default(),
-                transparent_black(),
-                BorderStyle::default(),
-            ));
-            if active {
-                current.push(mark);
-            }
-        }
+            ),
+            active,
+            wash: if active { find.active_wash } else { find.wash },
+            radius: find.radius,
+        }));
         if active {
             find.report.revealed.set(placed);
         }
     }
-    current
+    marks
 }
 
 /// Count the occurrences in a source run (`root`) its view draws as
@@ -225,8 +229,7 @@ pub fn find_matches(haystack: &str, needle: &str, case_sensitive: bool) -> Vec<R
 }
 
 /// The ordinal of each source run's first occurrence, assigned as the runs
-/// first paint in a frame: a run split across wrapped lines or around inline
-/// cards keeps one count.
+/// first paint in a frame.
 #[derive(Default)]
 pub(super) struct FindTally {
     bases: HashMap<usize, usize>,
