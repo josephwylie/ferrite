@@ -9,13 +9,15 @@
 //! (the palette and the keymap call them), acting on the latest prompt.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use ferrite_client::cockpit::ThreadView;
-use ferrite_core::activity::AgentStatus;
+use ferrite_core::activity::{AgentStatus, Drawn, Look};
+use ferrite_core::search::{Needle, Reply, Request};
 use ferrite_core::transcript::{Block, BlockId, Row};
 use ferrite_core::ThreadKey;
 use ferrite_pane::pane::{AgentClock, AgentFace, AgentFaces, AgentRun};
-use ferrite_pane::transcript::{ScrollTarget, TranscriptTail};
+use ferrite_pane::transcript::{More, ScrollTarget, TranscriptEvent, TranscriptTail};
 use gpui::{App, ClipboardItem, Context, ListOffset, ListState, SharedString, Window};
 
 use super::*;
@@ -142,13 +144,27 @@ pub(super) fn agent_clock(
     })
 }
 
-/// Every row `pane` draws of `open`: the last of its Subject's, or the passage
-/// it shows in their place.
-pub(super) fn drawn_rows<'a>(pane: &'a PaneView, open: &ThreadView<'a>) -> Vec<&'a Block> {
-    match pane.passage.as_ref().filter(|_| pane.is_main()) {
-        Some(passage) => passage.blocks.iter().collect(),
-        None => open.last(&pane.selected).rows,
-    }
+/// Every row `pane` draws of `open`.
+pub(super) fn drawn_rows<'a>(pane: &PaneView, open: &ThreadView<'a>) -> Vec<&'a Block> {
+    open.drawn(&pane.selected).map_or(Vec::new(), |drawn| drawn.rows().collect())
+}
+
+/// The pages a Pane draws of `drawn`, from the row `first` on. One it draws
+/// already, of `held`, is the same `Arc`, so that its rows stand as they are.
+fn pages_of(drawn: &Drawn, first: Option<BlockId>, held: &[Arc<[Block]>]) -> Vec<Arc<[Block]>> {
+    let cut = |rows: &[Block]| first.map_or(0, |first| rows.partition_point(|row| row.id < first));
+    let same = |rows: &[Block]| {
+        let mut held = held.iter().filter(|page| page.len() == rows.len());
+        // From the end: what streams is there.
+        held.find(|page| page.iter().rev().eq(rows.iter().rev())).cloned()
+    };
+    let page = |rows: &[Block]| same(rows).unwrap_or_else(|| rows.into());
+    let older = drawn.older.iter().map(|rows| match cut(rows) {
+        0 => Arc::clone(rows),
+        from => page(&rows[from..]),
+    });
+    let newest = drawn.newest.iter().map(|rows| page(&rows[cut(rows)..]));
+    older.chain(newest).filter(|page| !page.is_empty()).collect()
 }
 
 /// A finished run's clock: placed on the wall clock when its end was
@@ -195,7 +211,7 @@ impl CockpitView {
     pub(super) fn transcript_tail(&self, index: usize, cx: &Context<Self>) -> Option<TranscriptTail> {
         use ferrite_pane::pane::PaneGeometry;
         let geometry = self.panes.get(index)?.read(cx).geometry.clone();
-        let Some(tail) = self.tail_row(index, cx) else {
+        let Some(tail) = self.tail_row(index, cx).filter(|_| self.draws_end(index, cx)) else {
             geometry.set(PaneGeometry { answers: Default::default(), ..geometry.get() });
             return None;
         };
@@ -218,6 +234,14 @@ impl CockpitView {
                     .into_any_element()
             }),
         })
+    }
+
+    /// Whether Pane `index` draws the last row there is: what comes after it
+    /// stands nowhere else.
+    fn draws_end(&self, index: usize, cx: &App) -> bool {
+        let pane = self.panes[index].read(cx);
+        let open = pane.thread().and_then(|thread| self.cockpit.read(cx).thread(thread));
+        open.and_then(|open| open.drawn(&pane.selected)).is_none_or(|drawn| drawn.ends)
     }
 
     /// The row after a transcript's last: the pending Decision, as its
@@ -538,33 +562,26 @@ impl CockpitView {
         else {
             return;
         };
+        // A transcript begins at the end, wherever one before it was read.
+        if self.panes[index].read(cx).transcript().is_none() {
+            self.cockpit.update(cx, |cockpit, _| cockpit.look(thread, &subject, Look::End));
+        }
         let Some(open) = self.cockpit.read(cx).thread(thread) else {
             return;
         };
         if open.activity().subject(&subject).is_none() {
             return;
         }
-        let unread = open.history_unread().is_some();
-        // What it drew stands until the rows it is to draw come. A passage has
-        // its own.
-        let waits = open.awaits(&subject);
-        let lacks = waits && self.panes[index].read(cx).shown_passage().is_none();
-        if lacks && self.panes[index].read(cx).transcript().is_some_and(|it| it.read(cx).draws_rows()) {
+        // What it drew stands until the rows it is to draw come.
+        let waits = open.awaits(&subject) || open.drawn(&subject).is_none();
+        if waits && self.panes[index].read(cx).transcript().is_some_and(|it| it.read(cx).draws_rows()) {
             return;
         }
-        let last = open.last(&subject);
         // What the root's own reads give, before the model is lent to the
         // transcript's update below.
         // A side chat shows none of the Thread's history its fork began
         // with, and what only the Thread's own Pane can act on is left out.
-        let began = self.panel.side_chat.read(cx).began(thread);
-        // Its first row, once it was asked something.
-        let begins = began.map(|began| began.first(&open.rows(&Subject::Main)));
-        // Main's whole history can be copied out: its Server reads the log
-        // (`copy_transcript`).
-        let copyable = self.panes[index].read(cx).is_main();
-        let earlier = (!last.starts && !waits && begins.is_none())
-            .then_some(ferrite_pane::transcript::Earlier { copyable, unread, latest: true });
+        let begins = self.side_chat_begins(thread, cx);
         let delegates = self.delegate_faces(thread, &drawn_rows(self.panes[index].read(cx), &open), cx);
         let parent = self.delegator_link(index, cx);
         let tail = self.transcript_tail(index, cx);
@@ -586,7 +603,7 @@ impl CockpitView {
             let pane = pane.read(cx);
             (pane.transcript_disclosure_snapshot(), pane.preview.clone())
         };
-        let passage = pane.read(cx).shown_passage();
+        let held = entity.read(cx).pages();
         let selection = self.selection.clone();
         self.cockpit.update(cx, |model, cx| {
             let Some(open) = model.thread(thread) else {
@@ -595,6 +612,20 @@ impl CockpitView {
             let Some(subject_view) = open.activity().subject(&subject) else {
                 return;
             };
+            let drawn = open.drawn(&subject).unwrap_or_default();
+            // Nothing of a side chat that was asked nothing is drawn.
+            let nothing = begins == Some(None);
+            let first = begins.flatten();
+            let oldest = drawn.rows().next().map(|row| row.id);
+            let begun = nothing || first.is_some_and(|first| oldest.is_some_and(|oldest| oldest <= first));
+            let more = match open.history_unread() {
+                Some(_) => More::Unread,
+                None => More::Coming,
+            };
+            let above = (!drawn.starts && !waits && !begun).then_some(more);
+            let below = (!drawn.ends && !waits && !nothing).then_some(more);
+            let sent_above = oldest.filter(|_| begins.is_none()).and_then(|oldest| subject_view.sent_before(oldest));
+            let sent_above = sent_above.map(str::to_owned);
             let revision = open.presentation_revision(&subject);
             let status = pane::transcript_status(subject_view.status(), subject_view.fresh());
             // The gated call hides while its Decision waits as the tail row.
@@ -634,6 +665,7 @@ impl CockpitView {
                 false => Vec::new(),
             };
             let queued = open.waiting_turns().count();
+            let live = below.is_none();
             let presentation = ferrite_pane::transcript::TranscriptPresentation {
                 thread: thread.thread(),
                 selection_scope,
@@ -644,8 +676,8 @@ impl CockpitView {
                 focused,
                 signal_status: Some(status),
                 reading_size,
-                working,
-                unread,
+                working: working.filter(|_| live),
+                unread: if live { unread } else { Vec::new() },
                 tail,
                 pending_call,
                 workspace,
@@ -660,35 +692,20 @@ impl CockpitView {
                     .and_then(|saved| self.cited_sources.of(&saved))
                     .map(std::borrow::Cow::Borrowed)
                     .unwrap_or_default(),
-                earlier,
+                above,
+                below,
+                sent_above,
                 parent,
                 queued,
-                passage: false,
-            };
-            let presentation = match &passage {
-                Some(passage) => passage.present(presentation),
-                None => presentation,
             };
             entity.update(cx, |view, cx| {
                 view.reconcile(
                     presentation,
-                    move || {
-                        let blocks = match &passage {
-                            Some(passage) => passage.blocks.clone(),
-                            None => {
-                                let mut rows = open.last(&subject).rows;
-                                if let Some(first) = begins {
-                                    rows.retain(|row| first.is_some_and(|first| row.id >= first));
-                                }
-                                rows.into_iter().cloned().collect()
-                            }
-                        };
-                        ferrite_pane::transcript::TranscriptBody {
-                            pages: vec![blocks],
-                            preview,
-                            expanded: disclosure.0,
-                            target: disclosure.1,
-                        }
+                    move || ferrite_pane::transcript::TranscriptBody {
+                        pages: if nothing { Vec::new() } else { pages_of(&drawn, first, &held) },
+                        preview,
+                        expanded: disclosure.0,
+                        target: disclosure.1,
                     },
                     selection,
                     cx,
@@ -794,40 +811,71 @@ impl CockpitView {
     /// A send in Pane `index`: its prompt, once it arrives, scrolls to the
     /// top of the transcript (`TranscriptView::scroll_to_new_prompt`).
     pub(super) fn scroll_transcript_to_new_prompt(&mut self, index: usize, cx: &mut Context<Self>) {
-        // Asked before the live rows are back: they come with the prompt.
         if let Some(transcript) = self.panes[index].read(cx).transcript() {
             transcript.update(cx, |transcript, cx| transcript.scroll_to_new_prompt(cx));
         }
-        self.show_live_rows(index, cx);
     }
 
     pub(super) fn scroll_transcript_to_bottom(&mut self, index: usize, cx: &mut Context<Self>) {
-        self.leave_passage(index, cx);
         if let Some(transcript) = self.panes[index].read(cx).transcript() {
             transcript.update(cx, |transcript, cx| transcript.scroll_to_bottom(cx));
         }
     }
 
-    /// Pane `index` back to its Thread's live rows, at their end, from a
-    /// passage of its log.
-    pub(super) fn leave_passage(&mut self, index: usize, cx: &mut Context<Self>) {
-        if !self.show_live_rows(index, cx) {
+    /// The reader looks elsewhere in `subject` of Pane `index` now. A side
+    /// chat has nothing before its first row.
+    fn look(&mut self, index: usize, subject: &Subject, look: Look, cx: &mut Context<Self>) {
+        let Some(thread) = self.panes[index].thread() else {
             return;
-        }
-        if let Some(transcript) = self.panes[index].read(cx).transcript() {
-            transcript.update(cx, |transcript, cx| transcript.scroll_to_bottom(cx));
+        };
+        let look = match look {
+            Look::To(row) => Look::To(self.side_chat_begins(thread, cx).flatten().map_or(row, |first| row.max(first))),
+            look => look,
+        };
+        if self.cockpit.update(cx, |cockpit, _| cockpit.look(thread, subject, look)) {
+            self.sync_transcript(index, cx);
         }
     }
 
-    /// Put pane `index`'s live rows back in place of a passage: whether it
-    /// showed one.
-    fn show_live_rows(&mut self, index: usize, cx: &mut Context<Self>) -> bool {
-        let left = self.panes[index].update(cx, |pane, _| pane.passage.take()).is_some();
-        if left {
-            self.sync_transcript(index, cx);
-            cx.notify();
-        }
-        left
+    /// The find bar of `transcript`, Pane `index`'s of `subject`, looks for
+    /// `needle` in a history not all of which is here.
+    fn find_within(
+        &mut self,
+        index: usize,
+        subject: Subject,
+        transcript: Entity<ferrite_pane::transcript::TranscriptView>,
+        needle: Needle,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(thread) = self.panes[index].thread() else {
+            return;
+        };
+        let request = Request::Within { thread: thread.thread(), subject, needle };
+        let asked = self.cockpit.update(cx, |cockpit, _| cockpit.search(thread.machine(), request));
+        self.when_answered(
+            asked,
+            move |view, answer, cx| {
+                let told = match answer {
+                    Ok(Reply::Within(mut told)) => {
+                        if let Some(first) = view.side_chat_begins(thread, cx) {
+                            told.rows.retain(|(row, _)| first.is_some_and(|first| *row >= first));
+                        }
+                        Some(told)
+                    }
+                    _ => None,
+                };
+                transcript.update(cx, |transcript, cx| transcript.found(told, cx));
+            },
+            cx,
+        );
+    }
+
+    /// The first row of the side chat whose fork `thread` is, once it was asked
+    /// something. `None` for any other Thread.
+    fn side_chat_begins(&self, thread: ThreadKey, cx: &App) -> Option<Option<BlockId>> {
+        let began = self.panel.side_chat.read(cx).began(thread)?;
+        let open = self.cockpit.read(cx).thread(thread)?;
+        Some(began.first(&open.rows(&Subject::Main)))
     }
 
     pub(super) fn transcript_event(
@@ -836,15 +884,35 @@ impl CockpitView {
         event: &ferrite_pane::transcript::TranscriptEvent,
         cx: &mut Context<Self>,
     ) {
-        let Some(index) = self.panes.iter().position(|pane| {
-            pane.read(cx).transcripts
-                .values()
-                .any(|transcript| transcript == &entity)
+        let Some((index, subject)) = self.panes.iter().enumerate().find_map(|(index, pane)| {
+            let mut transcripts = pane.read(cx).transcripts.iter();
+            let (subject, _) = transcripts.find(|(_, transcript)| **transcript == entity)?;
+            Some((index, subject.clone()))
         }) else {
             return;
         };
         match event {
-            ferrite_pane::transcript::TranscriptEvent::ToggleDisclosure(call) => {
+            TranscriptEvent::Look(look) => self.look(index, &subject, look.clone(), cx),
+            TranscriptEvent::Find(needle) => self.find_within(index, subject, entity, needle.clone(), cx),
+            TranscriptEvent::ReadAgain => {
+                if let Some(thread) = self.panes[index].thread() {
+                    self.cockpit.update(cx, |cockpit, _| cockpit.read_history_again(thread));
+                    self.sync_transcript(index, cx);
+                }
+            }
+            TranscriptEvent::MessageGone => {
+                if let Some(thread) = self.panes[index].thread() {
+                    let gone = "That message is no longer in this thread".into();
+                    self.cockpit.update(cx, |cockpit, _| cockpit.say(thread, gone));
+                }
+            }
+            TranscriptEvent::SourceGone(block) => {
+                if let Some(thread) = self.panes[index].thread() {
+                    let source = ferrite_core::replies::Source { thread: thread.thread(), block: *block };
+                    self.panes[index].composer(cx).update(cx, |composer, cx| composer.source_missing(source, cx));
+                }
+            }
+            TranscriptEvent::ToggleDisclosure(call) => {
                 // A click just opens or closes the row; the keyboard ring is
                 // Tab's alone, so a click never leaves one behind.
                 self.focus_pane(index, cx);
@@ -852,37 +920,35 @@ impl CockpitView {
                 self.panes[index].update(cx, |pane, _| pane.toggle_tool(call));
                 cx.notify();
             }
-            ferrite_pane::transcript::TranscriptEvent::HoldOpen(fold) => {
+            TranscriptEvent::HoldOpen(fold) => {
                 self.panes[index].update(cx, |pane, _| pane.open_tool(fold));
                 cx.notify();
             }
-            ferrite_pane::transcript::TranscriptEvent::OpenReader { path, line } => {
+            TranscriptEvent::OpenReader { path, line } => {
                 // ⌘-click on a path: the Thread's preview, in the Panel.
                 let index = self.panel_owner_of(index, cx);
                 self.focus_pane(index, cx);
                 self.open_preview_from(index, path.clone(), *line, cx);
             }
-            ferrite_pane::transcript::TranscriptEvent::OpenAgent(call) => {
+            TranscriptEvent::OpenAgent(call) => {
                 self.open_agent_from(index, call.clone(), cx);
             }
-            ferrite_pane::transcript::TranscriptEvent::Edit(block) => {
+            TranscriptEvent::Edit(block) => {
                 self.focus_pane(index, cx);
                 if let Some(thread) = self.panes[index].thread() {
                     self.cut_at_prompt(thread, *block, false, cx);
                 }
             }
-            ferrite_pane::transcript::TranscriptEvent::Unread(id, act) => {
+            TranscriptEvent::Unread(id, act) => {
                 if let Some(thread) = self.panes[index].thread() {
                     self.act_on_queued(index, thread, id, *act, cx);
                 }
             }
             // The reply waits in the Pane's tray as a quote chip, naming its
             // source; the focus pump hands the Composer the keyboard.
-            ferrite_pane::transcript::TranscriptEvent::Reply(reply, block, anchor) => {
+            TranscriptEvent::Reply(reply, block, anchor) => {
                 let mut reply = reply.clone();
-                // A passage's Blocks are gone with it: they name no source.
-                let block = block.filter(|_| self.panes[index].read(cx).shown_passage().is_none());
-                if let Some((thread, block)) = self.panes[index].thread().zip(block) {
+                if let Some((thread, block)) = self.panes[index].thread().zip(*block) {
                     reply = reply.cited_from(ferrite_core::replies::Source { thread: thread.thread(), block });
                 }
                 self.focus_pane(index, cx);
@@ -891,17 +957,12 @@ impl CockpitView {
                     .update(cx, |composer, cx| composer.cite_with_comment(reply, anchor.clone(), cx));
                 cx.notify();
             }
-            ferrite_pane::transcript::TranscriptEvent::AskAside(reply) => {
+            TranscriptEvent::AskAside(reply) => {
                 if let Some(thread) = self.panes[index].thread() {
                     self.ask_in_side_chat(thread, reply.clone(), cx);
                 }
             }
-            ferrite_pane::transcript::TranscriptEvent::CopyFullHistory => {
-                if let Some(thread) = self.panes[index].thread() {
-                    self.copy_transcript(thread, cx);
-                }
-            }
-            ferrite_pane::transcript::TranscriptEvent::OpenParent => {
+            TranscriptEvent::OpenParent => {
                 if let Some(from) = self.panes[index]
                     .thread()
                     .and_then(|thread| self.facts.get(thread)?.delegated_from.clone())
@@ -909,32 +970,31 @@ impl CockpitView {
                     self.open_elsewhere(&from.server, from.thread, cx);
                 }
             }
-            ferrite_pane::transcript::TranscriptEvent::LeavePassage => self.leave_passage(index, cx),
-            ferrite_pane::transcript::TranscriptEvent::FindPressed => {
+            TranscriptEvent::FindPressed => {
                 self.focus_pane(index, cx);
                 cx.notify();
             }
             // A next step: its words go as the next prompt.
-            ferrite_pane::transcript::TranscriptEvent::Send(words) => {
+            TranscriptEvent::Send(words) => {
                 self.focus_pane(index, cx);
                 if let Some(thread) = self.panes[index].thread() {
                     let _ = self.cockpit.update(cx, |cockpit, _| cockpit.send(thread, words.clone()));
                 }
                 cx.notify();
             }
-            ferrite_pane::transcript::TranscriptEvent::OpenThread(thread) => {
+            TranscriptEvent::OpenThread(thread) => {
                 if let Some(here) = self.panes[index].thread() {
                     self.focus_thread(here.sibling(*thread), cx);
                 }
             }
-            ferrite_pane::transcript::TranscriptEvent::OpenPullRequest { number, url } => {
+            TranscriptEvent::OpenPullRequest { number, url } => {
                 let index = self.panel_owner_of(index, cx);
                 self.focus_pane(index, cx);
                 if let Some(thread) = self.panes[index].thread() {
                     self.open_named_pr(thread, *number, url.clone(), cx);
                 }
             }
-            ferrite_pane::transcript::TranscriptEvent::OpenBackground => {
+            TranscriptEvent::OpenBackground => {
                 let Some(thread) = self.panes[index].thread() else {
                     return;
                 };
@@ -953,7 +1013,8 @@ impl CockpitView {
 
     /// Transcript membership changes only through the pump. Forget the
     /// disclosures nothing names any more here, once per changed Thread,
-    /// never per frame.
+    /// never per frame. Where only some of the rows are here, the others name
+    /// the rest.
     pub(super) fn prune_tool_disclosures(&mut self, thread: ThreadKey, cx: &mut gpui::App) {
         let Some(index) = self.pane_for(thread) else {
             return;
@@ -968,13 +1029,9 @@ impl CockpitView {
         if open.is_some_and(|open| open.awaits(&pane.selected)) {
             return;
         }
-        // What a passage stands in for is drawn again once it goes.
-        let last = open.into_iter().flat_map(|open| open.last(&pane.selected).rows);
-        // It can draw older pages than those.
-        let older = pane.transcript().into_iter().flat_map(|transcript| transcript.read(cx).older_blocks());
-        let passage = pane.passage.iter().flat_map(|passage| passage.blocks.iter());
+        let drawn = open.and_then(|open| open.drawn(&pane.selected)).unwrap_or_default();
         let mut read = Vec::new();
-        for block in last.chain(older).chain(passage) {
+        for block in drawn.rows() {
             if gone.is_empty() {
                 break;
             }
@@ -991,7 +1048,11 @@ impl CockpitView {
         for waiting in queued.chain(landing).map(pane::DisclosureId::Unread) {
             gone.retain(|id| *id != waiting);
         }
-        self.panes[index].update(cx, |pane, _| pane.prune_tools(&gone, read));
+        let undrawn = gone.clone();
+        if !(drawn.starts && drawn.ends) {
+            gone.retain(|id| matches!(id, pane::DisclosureId::Unread(_)));
+        }
+        self.panes[index].update(cx, |pane, _| pane.prune_tools(&gone, &undrawn, read));
     }
 
     /// The Panes on screen, as indices into the mirror — the roster's
@@ -1218,8 +1279,8 @@ impl CockpitView {
 }
 
 impl CockpitView {
-    /// A quote chip's Go to source: the Pane's transcript scrolls to the
-    /// message it was cited from, or the chip says that message is gone.
+    /// A quote chip under the pointer: the passage it was cited from is marked,
+    /// where that is on screen.
     pub(super) fn composer_comment_opened(&mut self, composer: Entity<Composer>, opened: &ferrite_pane::composer::CommentOpened, cx: &mut Context<Self>) {
         let Some(reply) = composer.read(cx).replies().get(opened.index).cloned() else { return; };
         let Some(source) = reply.source else { return; };
@@ -1247,6 +1308,9 @@ impl CockpitView {
         });
     }
 
+    /// A quote chip's Go to source: the Pane's transcript goes to the message it
+    /// was cited from, or the chip says that message is gone
+    /// (`TranscriptEvent::SourceGone`).
     pub(super) fn composer_opens_source(
         &mut self,
         composer: Entity<Composer>,
@@ -1256,14 +1320,13 @@ impl CockpitView {
         let Some(index) = self.panes.iter().position(|pane| pane.read(cx).composer == composer) else {
             return;
         };
-        self.leave_passage(index, cx);
         let pane = &self.panes[index];
-        let found = pane.thread().is_some_and(|key| key.thread() == source.thread)
-            && pane.read(cx).transcript().is_some_and(|transcript| {
-                transcript.update(cx, |transcript, cx| transcript.reveal_passage(source.block, quote, cx))
-            });
-        if !found {
-            composer.update(cx, |composer, cx| composer.source_missing(*source, cx));
+        let shown = pane.thread().is_some_and(|key| key.thread() == source.thread);
+        match pane.read(cx).transcript().filter(|_| shown) {
+            Some(transcript) => {
+                transcript.update(cx, |transcript, cx| transcript.go_to_cited(source.block, quote, cx))
+            }
+            None => composer.update(cx, |composer, cx| composer.source_missing(*source, cx)),
         }
     }
 

@@ -15,7 +15,9 @@ use crate::store::Store;
 
 /// The Thread of seed `seed`, opened somewhere in it.
 fn made_up(seed: u64) -> Vec<Step> {
-    let store = Store::open(scratch("made-up")).unwrap();
+    // Both sweeps may run in one process.
+    let dir = scratch(&format!("made-up-{:?}", std::thread::current().id()));
+    let store = Store::open(dir).unwrap();
     let id = World::write(&store, seed, 1 + seed as usize % 9);
     let log = std::fs::read_to_string(store.log_path(id)).unwrap();
     let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
@@ -147,6 +149,7 @@ fn meanwhile(rng: &mut Rng) -> Vec<Step> {
                 Step::Hear(Input::Event(SessionEvent::TextDelta { text }))
             })
             .into(),
+        54..=56 => vec![Step::Jump(at, rng.below(5) as usize)],
         _ => vec![],
     }
 }
@@ -164,7 +167,13 @@ fn every_seed_lives(seeds: std::ops::Range<u64>, links: &[Link]) -> Answers {
                 all.taken += answers.taken;
                 all.dropped += answers.dropped;
             }
-            Err(differs) => kinds.entry(differs.what).or_insert((0, seed)).0 += 1,
+            Err(differs) => {
+                // Finding the fewest steps takes many times as long.
+                if !kinds.contains_key(&differs.what) {
+                    eprintln!("seed {seed}: {}", differs.what);
+                }
+                kinds.entry(differs.what).or_insert((0, seed)).0 += 1
+            }
         }
     }
     let told: Vec<String> = kinds

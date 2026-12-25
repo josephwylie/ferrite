@@ -245,11 +245,11 @@ pub(crate) enum Act {
     },
     /// No machine can take a Project: Settings › Connections.
     ConnectMachine,
-    /// Go to the message that began at `at` in the Thread's log, the words
+    /// Go to the message on the lines `lines` of the Thread's log, the words
     /// `typed` marked in it.
     Message {
         thread: ThreadKey,
-        at: u64,
+        lines: std::ops::Range<ferrite_core::thread_log::page::Place>,
         typed: String,
     },
 }
@@ -549,7 +549,7 @@ impl Palette {
         let (message, _) = self.messages.rows().get(self.cursor.checked_sub(self.shown.len())?)?;
         Some(Act::Message {
             thread: message.thread,
-            at: message.hit.at,
+            lines: message.hit.lines.clone(),
             typed: self.messages.typed()?.to_string(),
         })
     }

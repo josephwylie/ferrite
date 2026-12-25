@@ -1118,7 +1118,7 @@ fn keyboard_cycles_tool_controls_and_enter_toggles_without_submitting(cx: &mut T
         cx,
         |view, cx| assert!(view.panes[0].read(cx).tool_targeted("toolu_9")),
     );
-    for line in 0..200 {
+    for line in 0..3 * ferrite_core::activity::DRAWN {
         fake.streams.borrow()[0]
             .send(SessionEvent::TextDelta {
                 text: format!("later block {line}\n\n"),

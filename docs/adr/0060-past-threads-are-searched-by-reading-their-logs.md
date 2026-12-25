@@ -6,9 +6,8 @@ date: 2026-12-23
 # Past Threads are searched by reading their logs
 
 ⌘K finds a message in any Thread that says the words typed, and ⏎ goes to
-it. A message can be older than what a transcript draws (200 Blocks) or
-holds (2000 Blocks or 4 MiB, ADR 0025), so neither the search nor the jump
-can ask the transcript.
+it. A window holds only the rows around where it looks (ADR 0061), so the
+search cannot ask it.
 
 ## Decision
 
@@ -30,30 +29,23 @@ rule, and not a length or a time alone.
 **Off the pump.** The Server answers on a thread of its own and holds no
 lock the pump takes.
 
-**A message's name is its Thread and where its first line begins**, in
-bytes past the log's header line. The log only grows, so that survives a
-revival, a rewind and the fold's limits. It survives an upgrade to a new
-schema too, which writes the header anew and keeps every byte after it:
-going to a message opens its Thread, and that upgrades an older log. A log
-written anew by anything else can put another line there, so the Server
-checks that a message still begins at that byte, and else answers that it
-is gone. It reads the message from the file it checked, never from one an
-upgrade has put in its place since.
+**A message's name is its Thread and the lines it is on** (`Hit::lines`), as
+rows are named (ADR 0061). The log only grows, so that survives a revival, a
+rewind and an upgrade to a new schema: going to a message opens its Thread,
+and that upgrades an older log. A log written anew by anything else can put
+another line there.
 
 **A prompt is said once an agent has it** (schema 21). Its `prompt` line is
 the message. The lines that hold it, hand it over or let it go
 (`prompt_held`, `prompt_handed`, `prompts_let_go`) say nothing, as a
 transcript draws nothing of them, and do not part an answer they stand in.
 
-**A jump is drawn from the log where the live rows do not hold the
-message.** The window asks for what stood round it (`search::Request::Around`:
-up to 20 messages and 512 KiB on each side) and replays those records into
-Blocks of their own. When the live rows hold the same message, the window
-goes to it there. Else the Pane draws the passage (`ferrite_pane::passage`)
-in place of the live rows, says at both ends that more is not shown, and
-keeps the pill up as the way back. A passage never takes an action on a
-live Block: its Blocks' ids are set apart (`Block::apart`). A send, End
-and the pill leave it.
+**A jump goes to the message's row** (`Look::To`), however old it is, as
+Home, Find and Go to source do. The rows round it come as a page, and the
+transcript is the same one, so each row there can be acted on. Where no row on
+those lines says anything any more, the Thread says that the message is no
+longer in it, and the window goes to the next row there is. A send, End and
+the pill go back to the live end.
 
 **Every machine is asked, and none is waited for.** One request, `search`,
 answered `search`. A Server from before it refuses, and lists nothing. The

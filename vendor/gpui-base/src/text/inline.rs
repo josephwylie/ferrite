@@ -12,7 +12,7 @@ use gpui::{
     HitboxBehavior, InspectorElementId, InteractiveElement as _, IntoElement, LayoutId,
     MouseButton, MouseClickEvent, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
     Role, SharedString, StatefulInteractiveElement as _, StyledText, Styled as _, TextLayout,
-    Window, div, point, px, quad, size,
+    Window, WrappedLineLayout, div, point, px, quad, size,
 };
 
 use crate::{
@@ -401,6 +401,46 @@ fn line_bounds(
     lines
 }
 
+/// Ferrite: where a press begins a selection: the visual rows of `lines`,
+/// laid out from `origin`, inside `mask`. A row that breaks reaches half a
+/// line height past its last glyph, so an empty one can be pressed too. Read
+/// off the wrap boundaries: a position by index walks every glyph before it.
+fn row_bounds(
+    lines: &[Arc<WrappedLineLayout>],
+    origin: Point<Pixels>,
+    line_height: Pixels,
+    mask: Bounds<Pixels>,
+) -> Vec<Bounds<Pixels>> {
+    let mut bounds = Vec::new();
+    let mut top = origin.y;
+    for (ix, line) in lines.iter().enumerate() {
+        let wraps = &line.wrap_boundaries;
+        let start = |row: usize| row.checked_sub(1).map_or(px(0.), |wrap| wraps[wrap].x);
+        let rows = wraps.len() + 1;
+        let first = ((mask.top() - top) / line_height).max(0.) as usize;
+        let last = ((mask.bottom() - top) / line_height).ceil().max(0.) as usize;
+        for row in first..last.min(rows) {
+            let width = match row + 1 {
+                next if next < rows => start(next) - start(row) + line_height.half(),
+                _ if ix + 1 < lines.len() => {
+                    line.unwrapped_layout.width - start(row) + line_height.half()
+                }
+                _ => line.unwrapped_layout.width - start(row),
+            };
+            let row = Bounds::new(
+                point(origin.x, top + line_height * row as f32),
+                size(width, line_height),
+            )
+            .intersect(&mask);
+            if row.size.width > px(0.) && row.size.height > px(0.) {
+                bounds.push(row);
+            }
+        }
+        top += line_height * rows as f32;
+    }
+    bounds
+}
+
 /// Ferrite: the per-line spans an underline over `range` draws, as `(line
 /// top, left, right)`, each ending at the right edge of its line's last
 /// non-whitespace glyph — a wrapped link's underline never runs on under
@@ -699,64 +739,6 @@ impl Inline {
                 line_height,
             ),
         )
-    }
-
-    fn text_line_bounds(
-        &self,
-        text_layout: &TextLayout,
-        line_height: Pixels,
-        mask_bounds: Bounds<Pixels>,
-    ) -> Vec<Bounds<Pixels>> {
-        // Ferrite: only visible text can start a selection. Avoid walking every
-        // glyph in clipped paragraphs; selection/copy still use layout_selections.
-        let visible = text_layout.bounds().intersect(&mask_bounds);
-        if visible.size.width <= px(0.) || visible.size.height <= px(0.) {
-            return Vec::new();
-        }
-
-        let mut line_bounds = Vec::new();
-        let mut current_line_y = None;
-        let mut current_bounds: Option<Bounds<Pixels>> = None;
-        let mut offset = 0;
-
-        for c in self.text.chars() {
-            let next_offset = offset + c.len_utf8();
-            let Some(pos) = text_layout.position_for_index(offset) else {
-                offset = next_offset;
-                continue;
-            };
-
-            let mut char_width = line_height.half();
-            if let Some(next_pos) = text_layout.position_for_index(next_offset) {
-                if next_pos.y == pos.y {
-                    char_width = next_pos.x - pos.x;
-                }
-            }
-
-            let bounds = Bounds::from_corners(pos, point(pos.x + char_width, pos.y + line_height))
-                .intersect(&mask_bounds);
-            if bounds.size.width > px(0.) && bounds.size.height > px(0.) {
-                if current_line_y == Some(pos.y) {
-                    if let Some(current) = current_bounds.as_mut() {
-                        *current = current.union(&bounds);
-                    }
-                } else {
-                    if let Some(current) = current_bounds.take() {
-                        line_bounds.push(current);
-                    }
-                    current_line_y = Some(pos.y);
-                    current_bounds = Some(bounds);
-                }
-            }
-
-            offset = next_offset;
-        }
-
-        if let Some(current) = current_bounds {
-            line_bounds.push(current);
-        }
-
-        line_bounds
     }
 
     /// Paints `wash` under every inline code run (the highlights carrying
@@ -1279,8 +1261,9 @@ impl Element for Inline {
 
         if is_selectable {
             if let Some(text_view_state) = GlobalState::global(cx).text_view_state().cloned() {
-                let text_bounds = self.text_line_bounds(
-                    &text_layout,
+                let text_bounds = row_bounds(
+                    &text_layout.line_layouts(),
+                    text_layout.bounds().origin,
                     text_layout.line_height(),
                     window.content_mask().bounds,
                 );
@@ -1583,7 +1566,9 @@ mod tests {
         selection_for_document_range, underline_spans,
     };
     use crate::{TextSelectionContentKey, text_selection::TextSelectionDocumentRange};
-    use gpui::{Bounds, Pixels, Point, point, px};
+    use gpui::{
+        Bounds, LineLayout, Pixels, Point, WrapBoundary, WrappedLineLayout, point, px,
+    };
     use std::sync::{Arc, Mutex};
 
     /// "a `code` b" laid out as `apply_padding_to_layout` lays it: each
@@ -1649,6 +1634,49 @@ mod tests {
             vec![(px(0.), px(0.), px(10.)), (px(20.), px(0.), px(10.))],
             "the first line's stroke stops at `b`'s right edge, not the space's"
         );
+    }
+
+    /// Two lines, the first of `glyphs` glyphs 10 wide wrapped every 4.
+    fn wrapped(glyphs: usize) -> [Arc<WrappedLineLayout>; 2] {
+        let x = |glyphs: usize| px(10. * glyphs as f32);
+        let line = |len: usize| {
+            Arc::new(WrappedLineLayout {
+                unwrapped_layout: Arc::new(LineLayout { width: x(len), len, ..Default::default() }),
+                wrap_boundaries: (4..len)
+                    .step_by(4)
+                    .map(|glyph_ix| WrapBoundary { run_ix: 0, glyph_ix, x: x(glyph_ix) })
+                    .collect(),
+                wrap_width: Some(px(40.)),
+            })
+        };
+        [line(glyphs), line(2)]
+    }
+
+    #[test]
+    fn a_selection_begins_on_the_rows_in_view() {
+        let row = |top: f32, bottom: f32, right: f32| {
+            Bounds::from_corners(point(px(5.), px(top)), point(px(right), px(bottom)))
+        };
+        let rows = |top: f32, bottom: f32| {
+            let mask = Bounds::from_corners(point(px(0.), px(top)), point(px(500.), px(bottom)));
+            super::row_bounds(&wrapped(10), point(px(5.), px(100.)), px(20.), mask)
+        };
+        let all = [row(100., 120., 55.), row(120., 140., 55.), row(140., 160., 35.), row(160., 180., 25.)];
+        assert_eq!(rows(0., 500.), all);
+        assert_eq!(rows(130., 150.), [row(130., 140., 55.), row(140., 150., 35.)]);
+        assert_eq!(rows(0., 100.), []);
+        assert_eq!(rows(180., 500.), []);
+    }
+
+    /// One long word fills the screen for as many frames as it is scrolled
+    /// through, whatever its length.
+    #[test]
+    fn the_rows_in_view_of_a_megabyte_are_found_at_once() {
+        let lines = wrapped(1 << 20);
+        let mask = Bounds::from_corners(point(px(0.), px(1e6)), point(px(500.), px(1e6 + 800.)));
+        let started = std::time::Instant::now();
+        assert_eq!(super::row_bounds(&lines, point(px(0.), px(0.)), px(20.), mask).len(), 40);
+        assert!(started.elapsed() < std::time::Duration::from_millis(50));
     }
 
     /// A veil's range is counted against the text an earlier frame painted

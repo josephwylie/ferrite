@@ -133,7 +133,7 @@ impl Messages {
 impl Message {
     /// Which message it is, whatever words found it.
     pub(super) fn place(&self) -> (ThreadKey, u64) {
-        (self.thread, self.hit.at)
+        (self.thread, self.hit.lines.start.offset())
     }
 
     /// Its row: who said it, its Thread, its words round the match with
@@ -168,6 +168,7 @@ impl Message {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ferrite_core::thread_log::page::Place;
     use ferrite_core::ThreadId;
 
     fn message(machine: u32, at: u64, said_ms: i64, line: &str) -> Message {
@@ -175,7 +176,7 @@ mod tests {
         Message {
             hit: Hit {
                 thread: ThreadId::new(1),
-                at,
+                lines: Place::at(at)..Place::LAST,
                 who: Who::You,
                 line: line.into(),
                 said_ms: Some(said_ms),

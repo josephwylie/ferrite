@@ -28,6 +28,8 @@ gpui = { package = "gpui-kit", version = "=0.6.0" }
 serde = { workspace = true }
 
 [dev-dependencies]
+# A side chat as `panel.json` keeps it.
+serde_json = { workspace = true }
 # `ThreadKey::fixture`: a Thread with no Cockpit behind it.
 ferrite-core = { path = "../ferrite-core", features = ["test-support"] }
 # The tests open each view in a window of its own (`ferrite_ui::testing`).

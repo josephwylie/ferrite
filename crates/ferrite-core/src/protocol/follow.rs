@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 use super::*;
-use crate::activity::{ActivityInput, ActivityUpdate, Reader};
+use crate::activity::{ActivityInput, ActivityUpdate, Look, Reader, DRAWN};
 use crate::clock;
 use crate::thread_log::heard::Heard;
 use crate::thread_log::page::Place;
@@ -69,7 +69,7 @@ pub enum Told {
 impl Default for Follower {
     fn default() -> Self {
         Self {
-            reader: Reader::starting(Place::at(0)),
+            reader: Reader::starting(Place::at(0)).drawing(DRAWN),
             opened: false,
             shows: BTreeSet::new(),
             stands: Stands::Unwatched,
@@ -114,10 +114,12 @@ impl Follower {
         }
     }
 
-    /// Let go of all it holds.
+    /// Let go of all it holds, but for where it looks.
     pub fn unwatch(&mut self) {
         let shows = std::mem::take(&mut self.shows);
-        *self = Self { shows, paged: self.paged + 1, ..Self::default() };
+        let before = std::mem::replace(self, Self { shows, paged: self.paged + 1, ..Self::default() });
+        self.shows.iter().for_each(|subject| self.reader.show(subject));
+        self.reader.look_as(&before.reader);
     }
 
     /// The window reached its Server on another connection, which was told
@@ -139,6 +141,20 @@ impl Follower {
         if self.opened {
             self.reader.show(subject);
         }
+        self.ask_again();
+    }
+
+    /// The window looks elsewhere in `subject` now. Answers whether what it
+    /// draws of it is another (`Reader::drawn`). Before it is opened that is
+    /// where its opening goes to.
+    pub fn look(&mut self, subject: &Subject, look: Look) -> bool {
+        let other = self.reader.look(subject, look);
+        self.paged += u64::from(other);
+        other
+    }
+
+    /// Ask at once for what could not be read.
+    pub fn ask_again(&mut self) {
         if let Some(again) = self.unread.as_mut().and_then(|unread| unread.again.as_mut()) {
             *again = clock::instant();
         }
@@ -189,7 +205,7 @@ impl Follower {
         }
         match message {
             ServerMessage::Opening { seq, opening, .. } => {
-                self.open(Reader::open(opening.open(boot)));
+                self.open(Reader::open(opening.open(boot)).drawing(DRAWN));
                 self.opened = true;
                 self.paged += 1;
                 self.stands = Stands::Follows { seq };
@@ -244,6 +260,7 @@ impl Follower {
                 self.reader.show(subject);
             }
         }
+        self.reader.look_as(&before);
     }
 
     fn input(&mut self, heard: WireHeard, boot: Instant, told: &mut dyn FnMut(Told)) {

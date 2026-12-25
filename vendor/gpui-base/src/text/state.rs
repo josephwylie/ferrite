@@ -39,6 +39,10 @@ const MAX_COALESCED_UPDATES_PER_PARSE: usize = 64;
 // text in the frame that carried it, while bounding the amount of source
 // parsed synchronously on the UI thread.
 const MAX_SYNC_PARSE_BYTES: usize = 4 * 1024;
+// Ferrite: a text with nothing drawn of it yet is measured at its true height
+// up to here (80 ms of parsing; 64 KB is 15). Measured before it is parsed it
+// has no height, and a list scrolled up to it runs past all it says.
+const MAX_FIRST_PARSE_BYTES: usize = 256 * 1024;
 
 pub(crate) fn init(cx: &mut App) {
     cx.bind_keys(vec![
@@ -423,11 +427,12 @@ impl TextViewState {
         } else {
             Some(text.len())
         };
+        let most = if self.revision == 0 { MAX_FIRST_PARSE_BYTES } else { MAX_SYNC_PARSE_BYTES };
         self.revision += 1;
         if !append {
             self.selection_revision = self.selection_revision.wrapping_add(1);
         }
-        let parse_synchronously = parse_len.is_some_and(|len| len <= MAX_SYNC_PARSE_BYTES);
+        let parse_synchronously = parse_len.is_some_and(|len| len <= most);
         let update_options = UpdateOptions {
             revision: self.revision,
             append,
@@ -967,10 +972,12 @@ mod tests {
 
         let (markdown_state, html_state) = cx.update(|cx| {
             (
-                cx.new(|cx| TextViewState::markdown(&markdown, cx)),
-                cx.new(|cx| TextViewState::html(&html, cx)),
+                cx.new(|cx| TextViewState::markdown("", cx)),
+                cx.new(|cx| TextViewState::html("", cx)),
             )
         });
+        markdown_state.update(cx, |state, cx| state.set_text(&markdown, cx));
+        html_state.update(cx, |state, cx| state.set_text(&html, cx));
 
         markdown_state.read_with(cx, |state, _| {
             assert_eq!(state.text.as_str(), markdown.as_str());
@@ -980,7 +987,6 @@ mod tests {
         html_state.read_with(cx, |state, _| {
             assert_eq!(state.text.as_str(), html.as_str());
             assert!(state.source().as_str().is_empty());
-            assert!(state.parsed_content.document.blocks.is_empty());
         });
 
         cx.run_until_parked();
@@ -992,6 +998,16 @@ mod tests {
         html_state.read_with(cx, |state, _| {
             assert_eq!(state.source().as_str(), html.as_str());
             assert!(!state.parsed_content.document.blocks.is_empty());
+        });
+    }
+
+    #[gpui::test]
+    fn a_long_text_never_drawn_is_parsed_at_once(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let long = "# x\n\n".repeat(MAX_SYNC_PARSE_BYTES);
+        let state = cx.update(|cx| cx.new(|cx| TextViewState::markdown(&long, cx)));
+        state.read_with(cx, |state, _| {
+            assert_eq!(state.parsed_content.document.blocks.len(), MAX_SYNC_PARSE_BYTES);
         });
     }
 

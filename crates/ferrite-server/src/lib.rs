@@ -1397,10 +1397,22 @@ impl Server {
                 return None;
             }
             Op::Search { request: asked } => {
-                let (asked, said, store) = (asked.clone(), self.said.clone(), self.engine.store().clone());
-                self.read_off_pump(id, request, move || {
-                    said.answer(&store, &asked).map(|reply| Some(Done::Search { reply })).map_err(failed)
-                });
+                match asked.clone() {
+                    ferrite_core::search::Request::Find { query } => {
+                        let (said, store) = (self.said.clone(), self.engine.store().clone());
+                        self.read_off_pump(id, request, move || {
+                            let found = said.find(&store, &query).map_err(failed)?;
+                            Ok(Some(Done::Search { reply: ferrite_core::search::Reply::Found(found) }))
+                        });
+                    }
+                    ferrite_core::search::Request::Within { thread, subject, needle } => {
+                        let rows = self.engine.find_within(thread, subject, needle, |rows| rows);
+                        self.read_off_pump(id, request, move || {
+                            let rows = rows.recv().map_err(|_| failed("its history was closed"))?;
+                            Ok(Some(Done::Search { reply: ferrite_core::search::Reply::Within(rows.map_err(failed)?) }))
+                        });
+                    }
+                }
                 return None;
             }
             Op::FileOperation { request: operation } => {

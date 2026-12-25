@@ -4,13 +4,16 @@
 
 use super::*;
 use ferrite_core::activity::{
-    Activity, ActivityEvent, ActivityLimits, AgentInfo, AgentKey, ExecutionEvent, Subject,
-    TranscriptCoverage,
+    Activity, ActivityEvent, ActivityLimits, AgentInfo, AgentKey, ExecutionEvent, Look, Subject,
+    TranscriptCoverage, DRAWN,
 };
 use ferrite_core::disk::slow;
-use ferrite_core::pane_update::DRAWN_ROWS;
 use ferrite_core::thread_log::SCHEMA_VERSION;
 use ferrite_core::{ToolResult, TurnOutcome};
+
+/// What a long Subagent says far from its end, and last.
+const FAR_BACK: &str = "text 100.";
+const LAST: &str = "text 999.";
 
 struct Scene {
     harness: Harness,
@@ -57,6 +60,42 @@ impl Scene {
         self.says(SessionEvent::Activity(ActivityEvent::Content { key: child(), id, event }));
     }
 
+    /// A window that read a long Subagent back from `LAST` to `FAR_BACK`.
+    fn read_far_back(name: &str) -> (Self, Subject) {
+        let mut scene = Self::new(name);
+        let mut info = AgentInfo::new(child());
+        info.parent = Some(Subject::Main);
+        info.coverage = TranscriptCoverage::Live;
+        scene.says(SessionEvent::Activity(ActivityEvent::Discovered(info)));
+        let subject = Subject::Subagent(child());
+        let thread = scene.thread;
+        for said in 0..10 * DRAWN {
+            scene.child(ExecutionEvent::Text { text: format!("text {said}.\n\n") });
+        }
+        scene.window.watch(thread);
+        scene.window.until(|window| {
+            let view = window.mirrors.view(thread);
+            view.is_some_and(|view| view.activity().subject(&subject).is_some())
+        });
+        scene.window.mirrors.show(thread, &subject);
+        scene.window.say();
+        scene.window.until(|window| heard(window, thread, &subject, LAST));
+        while !heard(&scene.window, thread, &subject, FAR_BACK) {
+            let first = |window: &Window| {
+                let view = window.mirrors.view(thread).unwrap();
+                let drawn = view.drawn(&subject).unwrap();
+                let id = drawn.rows().next().unwrap().id;
+                id
+            };
+            let was = first(&scene.window);
+            scene.window.mirrors.look(thread, &subject, Look::Rows(was..=was));
+            scene.window.say();
+            scene.window.until(|window| first(window) != was);
+        }
+        assert!(!heard(&scene.window, thread, &subject, LAST));
+        (scene, subject)
+    }
+
     /// End the turn, and hold what the window shows of `subject` to a replay.
     fn shows_the_log(mut self, subject: &Subject) -> Window {
         self.says(text("THE END\n\n"));
@@ -67,8 +106,8 @@ impl Scene {
             let ended = main.last_chunk().is_some_and(|[words, end]| {
                 words.contains("THE END") && end.starts_with("TurnEnd(")
             });
-            let last = window.mirrors.view(thread).unwrap().last(subject);
-            ended && (last.starts || last.rows.len() == DRAWN_ROWS)
+            let drawn = window.mirrors.view(thread).unwrap().drawn(subject).unwrap();
+            ended && (drawn.starts || drawn.rows().count() >= 2 * DRAWN)
         });
         let store = Store::open(self.harness.dir.join("threads")).unwrap();
         store.settle_all();
@@ -95,7 +134,8 @@ fn child() -> AgentKey {
 
 fn rows(window: &Window, thread: ThreadId, subject: &Subject) -> Vec<String> {
     let view = window.mirrors.view(thread).unwrap();
-    view.last(subject).rows.iter().map(|row| format!("{:?}", row.body)).collect()
+    let drawn = view.drawn(subject).unwrap_or_default();
+    drawn.rows().map(|row| format!("{:?}", row.body)).collect()
 }
 
 fn heard(window: &Window, thread: ThreadId, subject: &Subject, words: &str) -> bool {
@@ -111,7 +151,7 @@ fn an_older_page_comes_while_lines_do() {
     scene.window.watch(scene.thread);
     let thread = scene.thread;
     scene.window.until(|window| window.openings == 1);
-    assert!(rows(&scene.window, thread, &Subject::Main).len() < DRAWN_ROWS, "it has to ask");
+    assert!(rows(&scene.window, thread, &Subject::Main).len() < 2 * DRAWN, "it has to ask");
     scene.works(300..310);
     let window = scene.shows_the_log(&Subject::Main);
     assert!(window.answers > 0, "a page came");
@@ -180,7 +220,7 @@ fn an_opening_that_crosses_a_window_that_left_shows_nothing() {
     scene.window.mirrors.watch_only(&[]);
     scene.window.command(1, Op::Composing { thread, unsent: false });
     let view = scene.window.mirrors.view(thread).unwrap();
-    assert!(!view.history_loaded() && view.last(&Subject::Main).rows.is_empty());
+    assert!(!view.history_loaded() && view.drawn(&Subject::Main).unwrap().rows().next().is_none());
 
     scene.window.watch(thread);
     scene.window.command(2, Op::Park { thread });
@@ -251,6 +291,40 @@ fn a_subagent_shows_while_it_talks() {
     scene.window.until(|window| heard(window, thread, &subject, "99 words"));
     let window = scene.shows_the_log(&subject);
     assert!(heard(&window, thread, &subject, "0 words"));
+}
+
+/// A Thread left and shown again shows its Subagent where the window read it
+/// last, not at its end.
+#[test]
+fn a_subagent_read_far_back_shows_there_again() {
+    let (mut scene, subject) = Scene::read_far_back("page-subagent-again");
+    let thread = scene.thread;
+    scene.window.unwatch();
+    scene.window.watch(thread);
+    scene.window.until(|window| window.openings == 2);
+    scene.window.until(|window| heard(window, thread, &subject, FAR_BACK));
+    assert!(!heard(&scene.window, thread, &subject, LAST));
+}
+
+/// A Server that was started again is on a boot of its own, and opens its
+/// Threads one by one while windows attach. The rows have the names they had,
+/// so the window reads on where it was.
+#[test]
+fn a_server_started_again_leaves_the_window_where_it_read() {
+    let (mut scene, subject) = Scene::read_far_back("page-another-boot");
+    let thread = scene.thread;
+    let mut left = std::mem::replace(&mut scene.window, attach(&scene.harness.address));
+    scene.window.boot_id = "another boot".into();
+    scene.window.command(1, Op::Park { thread });
+    // It watches no Thread that is not open.
+    left.watched.clear();
+    scene.window.go_on(left);
+    scene.window.command(2, Op::Revive { thread });
+    scene.window.until(|window| window.mirrors.view(thread).is_some());
+    scene.window.watch(thread);
+    scene.window.until(|window| window.openings == 1);
+    scene.window.until(|window| heard(window, thread, &subject, FAR_BACK));
+    assert!(!heard(&scene.window, thread, &subject, LAST));
 }
 
 /// What began when, and how long it took, is what the Server says, by a
@@ -350,9 +424,10 @@ fn a_window_of_another_version_is_refused_before_it_sees_anything() {
         let hello = ClientMessage::Hello { generation: 1, client, capabilities, history };
         Client::attach(&harness.address, hello)
     };
-    // The second counted each place from the start of the log's file.
-    let others = [serde_json::json!({ "pages": 0, "log": 1 }), serde_json::json!({ "pages": 1, "log": SCHEMA_VERSION })];
-    let others = others.map(|other| Some(serde_json::from_value(other).unwrap()));
+    // The second counted each place from the start of the log's file, and the
+    // third asks for older pages otherwise.
+    let others = [(0, 1), (1, SCHEMA_VERSION), (2, SCHEMA_VERSION)];
+    let others = others.map(|(pages, log)| Some(serde_json::from_value(serde_json::json!({ "pages": pages, "log": log })).unwrap()));
     for history in [None].into_iter().chain(others) {
         let refused = says(history, vec![Capability::ParkedThreads]).err().expect("it is let go");
         assert_eq!(refused.kind(), io::ErrorKind::Unsupported);

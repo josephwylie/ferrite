@@ -26,6 +26,7 @@ use gpui::{
     Point, SharedString, Size, Window,
 };
 
+use super::look::Goal;
 use super::{Navigate, TranscriptEvent, TranscriptView};
 use crate::select::FindMarks;
 use ferrite_core::replies::Reply;
@@ -284,15 +285,23 @@ impl TranscriptView {
         Some((self.document.clone(), self.texts.rows()[row].texts.iter().map(|text| text.key.clone()).collect()))
     }
 
-    /// Bring the cited `passage` of the row holding `block` into view: left
+    /// Go to the source of `quote`, cited from the row holding `block`, once
+    /// that is here (`show_cited`).
+    pub fn go_to_cited(&mut self, block: BlockId, quote: &str, cx: &mut Context<Self>) {
+        self.go(Goal::Passage { row: block, quote: quote.to_owned() }, cx);
+    }
+
+    /// Bring the cited `quote` of the row holding `block` into view: left
     /// where it lies when it is fully readable, else settled a third of the
-    /// way down the view as a Find hit is, and marked. A passage the row's
-    /// text does not hold lands the row's top at the top instead.
-    /// Says whether the Block is still in this transcript (a replayed or
-    /// evicted history may have dropped it).
-    pub fn reveal_passage(&mut self, block: BlockId, quote: &str, cx: &mut Context<Self>) -> bool {
+    /// way down the view as a Find hit is, and marked. A quote the row's
+    /// text does not hold lands the row's top at the top instead. A Block
+    /// that is no more has its Quote rows and chips say so.
+    pub(super) fn show_cited(&mut self, block: BlockId, quote: &str, cx: &mut Context<Self>) {
+        cx.notify();
         let Some(row) = self.row_holding(block) else {
-            return false;
+            self.missing_sources.insert(block);
+            cx.emit(TranscriptEvent::SourceGone(block));
+            return;
         };
         let query = crate::find::Query::new(quote);
         let holder = self.texts.rows()[row]
@@ -304,8 +313,6 @@ impl TranscriptView {
             Some(key) => self.mark_passage(row, (key, 0), query, cx),
             None => self.navigate(Navigate::Cite { row }, cx),
         }
-        cx.notify();
-        true
     }
 
     /// Bring `row` into view, the occurrence `active` of `query` (the key of
@@ -407,15 +414,6 @@ impl TranscriptView {
             .bounds_for_item(self.row_holding(block)?)
     }
 
-    /// A sent Quote row's Go to source: scroll to the Block it was cited
-    /// from, or have the row say it is gone.
-    fn open_cited(&mut self, block: BlockId, quote: &str, cx: &mut Context<Self>) {
-        if !self.reveal_passage(block, quote, cx) {
-            self.missing_sources.insert(block);
-            cx.notify();
-        }
-    }
-
     /// Where each Quote row of the prompt `line` was cited from.
     pub(super) fn quote_sources(
         &self,
@@ -436,7 +434,7 @@ impl TranscriptView {
                 Some(crate::attachments::QuoteSource {
                     missing: self.missing_sources.contains(&block),
                     go: std::rc::Rc::new(move |_, cx| {
-                        let _ = view.update(cx, |transcript, cx| transcript.open_cited(block, &quote, cx));
+                        let _ = view.update(cx, |transcript, cx| transcript.go_to_cited(block, &quote, cx));
                     }),
                 })
             })

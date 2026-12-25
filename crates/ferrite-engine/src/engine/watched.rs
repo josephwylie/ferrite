@@ -1,10 +1,13 @@
 //! The Threads windows watch: what each is told of the history it lacks, and
 //! what is let go of once nobody watches.
 
+use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
+use std::sync::{mpsc, Mutex, PoisonError};
 
 use ferrite_core::activity::Live;
 use ferrite_core::protocol::WireOpening;
+use ferrite_core::search::{Needle, Occurrences};
 use ferrite_core::thread_log::page::{Page, Place, Question};
 use ferrite_core::transcript::BlockId;
 
@@ -17,6 +20,43 @@ use crate::store::{LogPages, Unread};
 /// revive counts as a read back: the window that revived a Thread watches
 /// it next, and finds it still held.
 pub(super) const HOLD_AT_LEAST: Duration = Duration::from_secs(60);
+
+/// How many pages are searched at once.
+const SEARCHERS: usize = 4;
+
+/// Every row that says `needle` on the pages `before` gives, newest first: each
+/// the one that ends where the last one it gave starts.
+pub(crate) fn occurrences(
+    mut before: impl FnMut(Option<Place>) -> Result<Option<Page>, String>,
+    needle: &Needle,
+) -> Result<Occurrences, String> {
+    let (page, pages) = mpsc::sync_channel::<Page>(SEARCHERS);
+    let pages = Mutex::new(pages);
+    // By name: a page is read of the log as it is by then, and may start
+    // earlier than the one before it ended.
+    let rows = Mutex::new(BTreeMap::new());
+    let search = || loop {
+        let next = pages.lock().unwrap_or_else(PoisonError::into_inner).recv();
+        let Ok(page) = next else { return };
+        let said = page.rows().0.into_iter().map(|row| (row.id, needle.count(&row)));
+        let said: Vec<_> = said.filter(|(_, times)| *times > 0).collect();
+        rows.lock().unwrap_or_else(PoisonError::into_inner).extend(said);
+    };
+    let read = std::thread::scope(|scope| {
+        (0..SEARCHERS).for_each(|_| drop(scope.spawn(search)));
+        let (mut read, mut start) = (None, None);
+        // Goes at the end, and the searchers with it.
+        let page = page;
+        while let Some(next) = before(start)? {
+            start = Some(next.span().start);
+            read.get_or_insert(next.span().read);
+            page.send(next).map_err(|_| "it could not be searched")?;
+        }
+        Ok::<_, String>(read)
+    })?;
+    let rows = rows.into_inner().unwrap_or_else(PoisonError::into_inner);
+    Ok(Occurrences { read: read.unwrap_or(Place::at(0)), rows: rows.into_iter().collect() })
+}
 
 impl Engine {
     /// Have what opens `thread` made for a window that has nothing of it, off
@@ -82,6 +122,34 @@ impl Engine {
                 Err(why) => Err(why.to_string()),
             })
         })
+    }
+
+    /// Have every row of `subject` that says `needle` found, off the pump.
+    /// `told` makes the answer, as that of `read_rows`.
+    pub fn find_within<T: Send + 'static>(
+        &self,
+        thread: ThreadId,
+        subject: Subject,
+        needle: Needle,
+        told: impl FnOnce(Result<Occurrences, String>) -> T + Send + 'static,
+    ) -> Receiver<T> {
+        let (answer, answered) = ferrite_core::doorbell::channel();
+        match self.threads.get(&thread) {
+            Some(state) => {
+                let (desk, end) = (state.desk.clone(), state.writer.end());
+                std::thread::spawn(move || {
+                    // Between what windows ask of the log.
+                    let page = |before| {
+                        let subject = subject.clone();
+                        let page = desk.ask(move |pages| pages.page_before(&subject, before, end)).recv();
+                        page.map_err(|_| "its history was closed")?.map_err(|why| why.to_string())
+                    };
+                    drop(answer.send(told(occurrences(page, &needle))));
+                });
+            }
+            None => drop(answer.send(told(Err("the thread is not open".into())))),
+        }
+        answered
     }
 
     /// What a Server's windows watch now. A Thread newly watched is held

@@ -2,21 +2,24 @@
 //! what hides it opens, its row comes into view and the words looked for
 //! are marked in it, as a Go to source marks a quote.
 
+use std::ops::Range;
 use std::rc::Rc;
 
 use ferrite_core::search::Query;
-use ferrite_core::transcript::{Block, BlockId};
+use ferrite_core::thread_log::page::Place;
+use ferrite_core::transcript::{Block, BlockId, Body};
 use gpui::Context;
 
+use super::look::Goal;
 use super::rows::joined;
-use super::{Navigate, TranscriptRows, TranscriptView};
+use super::{Navigate, TranscriptEvent, TranscriptRows, TranscriptView};
 use crate::find::Said;
 use crate::pane::{DisclosureId, DisclosureState};
 use crate::select::RunText;
 
 pub(super) struct Landing {
-    /// The Blocks of the message, in order.
-    message: Vec<BlockId>,
+    /// The lines of the log the message is on.
+    pub(super) message: Range<Place>,
     words: Rc<Query>,
     /// The disclosures already asked to open: a toggle is never asked twice.
     opening: Vec<DisclosureId>,
@@ -37,10 +40,11 @@ struct Part {
 }
 
 impl TranscriptView {
-    /// Bring where `message` says `words` into view, marked.
-    pub fn land_on(&mut self, message: Vec<BlockId>, words: Rc<Query>, cx: &mut Context<Self>) {
-        self.landing = Some(Landing { message, words, opening: Vec::new(), open: TranscriptRows::default() });
-        self.land(cx);
+    /// Bring where the message on the lines of `message` says `words` into
+    /// view, marked, once its rows are here.
+    pub fn land_on(&mut self, message: Range<Place>, words: Rc<Query>, cx: &mut Context<Self>) {
+        let landing = Landing { message, words, opening: Vec::new(), open: TranscriptRows::default() };
+        self.go(Goal::Message(landing), cx);
         cx.notify();
     }
 
@@ -48,12 +52,13 @@ impl TranscriptView {
     /// to the first text of it that says the words together, or else all of
     /// them, or else any. Words it holds only in its markup are not drawn,
     /// so none is marked and the message's top is brought to the top.
-    pub(super) fn land(&mut self, cx: &mut Context<Self>) {
-        let Some(mut landing) = self.landing.take() else {
-            return;
-        };
+    pub(super) fn land(&mut self, mut landing: Landing, cx: &mut Context<Self>) {
         landing.open.reconcile(self.rows.pages(), &self.open_shape(), self.grid().size);
-        let parts = self.parts_of(&landing.message, &landing.open);
+        // What was thought or done before the next message was not searched.
+        let says = |block: &&Block| matches!(block.body, Body::Prompt(_)) || block.markdown.is_some();
+        let of_it = |block: &&Block| landing.message.contains(&block.id.line());
+        let message: Vec<_> = self.rows.blocks().filter(of_it).filter(says).map(|block| block.id).collect();
+        let parts = self.parts_of(&message, &landing.open);
         let words = &landing.words;
         let first = |says: &dyn Fn(&str) -> bool| parts.iter().find(|part| says(&part.said));
         let together = first(&|text| text.lines().any(|line| !words.phrases(line).is_empty()));
@@ -62,8 +67,10 @@ impl TranscriptView {
             .or_else(|| first(&|text| !words.words(text).is_empty()));
         let together = together.is_some();
         let Some(shown) = holding.or(parts.first()) else {
-            // Nothing of it is text: its row is what there is to go to.
-            if let Some(row) = landing.message.iter().find_map(|block| self.row_holding(*block)) {
+            // What stands there now is what there is to go to.
+            cx.emit(TranscriptEvent::MessageGone);
+            let after = self.rows.blocks().find(|block| block.id.line() >= landing.message.start);
+            if let Some(row) = after.and_then(|block| self.row_holding(block.id)) {
                 self.navigate(Navigate::Cite { row }, cx);
             }
             return;
@@ -76,7 +83,7 @@ impl TranscriptView {
             for id in shut {
                 self.toggle_disclosure(id, cx);
             }
-            self.landing = Some(landing);
+            self.goal = Some(Goal::Message(landing));
             return;
         }
         let Some(row) = self.row_holding(shown.block) else {

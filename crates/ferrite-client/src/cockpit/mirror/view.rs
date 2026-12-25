@@ -5,10 +5,9 @@ use std::borrow::Cow;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
-use ferrite_core::activity::{ActivityView, Last, PendingDecision, ToolTiming};
+use ferrite_core::activity::{ActivityView, Drawn, PendingDecision, ToolTiming};
 use ferrite_core::checkout::WorkspaceBinding;
 use ferrite_core::digest::Turn;
-use ferrite_core::pane_update::DRAWN_ROWS;
 use ferrite_core::prompt_queue::{Delivery, FollowUp, QueueItem};
 use ferrite_core::provider::Provider;
 use ferrite_core::transcript::{Block, BlockId, Row, Transcript};
@@ -199,16 +198,17 @@ impl<'a> ThreadView<'a> {
     }
 
     /// Who is in the Thread and how each Subject stands. Of a Transcript it
-    /// has only the newest page: what a Pane draws is `last`.
+    /// has only the newest page: what a Pane draws is `drawn`.
     pub fn activity(&self) -> ActivityView<'a> {
         self.history.reader().view()
     }
 
-    /// The rows a Pane draws of `subject`: its last, none between them
-    /// missing. Until its history is here nothing says that it starts there.
-    pub fn last(&self, subject: &Subject) -> Last<'a> {
-        let last = self.history.reader().last(subject, DRAWN_ROWS);
-        Last { starts: last.starts && self.history_loaded(), ..last }
+    /// The rows a Pane draws of `subject`: those around where it looks
+    /// (`Cockpit::look`), none between them missing. Until its history is here
+    /// nothing says that it starts there. `None`: what it drew last stands.
+    pub fn drawn(&self, subject: &Subject) -> Option<Drawn<'a>> {
+        let drawn = self.history.reader().drawn(subject)?;
+        Some(Drawn { starts: drawn.starts && self.history_loaded(), ..drawn })
     }
 
     /// Every row of `subject`'s history that says something, whether this
@@ -224,7 +224,7 @@ impl<'a> ThreadView<'a> {
         self.history.reader().rows_of(subject, names)
     }
 
-    /// Another whenever `last` or `timing` of `subject` may say otherwise.
+    /// Another whenever `drawn` or `timing` of `subject` may say otherwise.
     pub fn presentation_revision(&self, subject: &Subject) -> (u64, u64, u64) {
         let subject = self.activity().subject(subject);
         let (rows, timings) = subject.map_or((0, 0), |subject| subject.presentation_revision());
@@ -233,15 +233,15 @@ impl<'a> ThreadView<'a> {
 
     /// Whether nothing was ever said in it, and this window knows that.
     pub fn is_blank(&self) -> bool {
-        let last = self.last(&Subject::Main);
-        last.starts && last.rows.is_empty()
+        let main = self.activity().main();
+        self.history_loaded() && main.is_whole() && main.transcript().blocks().is_empty()
     }
 
     /// Whether it still offers adopting a CLI session: at rest, and no
     /// conversation in it yet. One predicate for every surface that opens the
     /// door, so no two can disagree.
     pub fn offers_import(&self) -> bool {
-        self.last(&Subject::Main).starts && self.transcript().offers_import()
+        self.history_loaded() && self.activity().main().is_whole() && self.transcript().offers_import()
     }
 
     /// How long `call` of `subject` took, or since when it runs. `None`: it
@@ -251,7 +251,7 @@ impl<'a> ThreadView<'a> {
     }
 
     /// Whether the last rows of `subject` are still on their way, so that what
-    /// `last` has says nothing of them.
+    /// `drawn` has says nothing of them.
     pub fn awaits(&self, subject: &Subject) -> bool {
         let held = self.activity().subject(subject).is_some_and(|it| it.retained());
         self.history_unread().is_none() && !(self.history_loaded() && held)

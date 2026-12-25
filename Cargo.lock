@@ -2536,6 +2536,7 @@ dependencies = [
  "gpui-kit",
  "libc",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

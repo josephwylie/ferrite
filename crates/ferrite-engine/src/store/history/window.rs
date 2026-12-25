@@ -10,9 +10,10 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::time::Instant;
 
-use ferrite_core::activity::{Activity, ActivityUpdate, ActivityView, Live, Reader, Subject};
+use ferrite_core::activity::{Activity, ActivityUpdate, ActivityView, Live, Look, Reader, Subject};
 use ferrite_core::clock;
 use ferrite_core::protocol::{self, ClientMessage, Follower, ServerMessage, Told};
+use ferrite_core::search::Needle;
 use ferrite_core::thread_log::heard::Heard;
 use ferrite_core::thread_log::page::{Place, Question};
 use ferrite_core::transcript::{Block, BlockId};
@@ -21,7 +22,7 @@ use ferrite_core::ThreadId;
 use super::check::{roster, subjects, Report};
 use super::{Cuts, LogPages};
 use crate::connection::{Connection, Owed, Ring};
-use crate::engine::{answer, opening, tell};
+use crate::engine::{answer, occurrences, opening, tell};
 
 const THREAD: ThreadId = ThreadId::new(1);
 const BOOT: &str = "a boot";
@@ -102,27 +103,37 @@ enum Job {
 }
 
 /// How many rows a window that scrolls shows at once.
-pub(super) const VIEWPORT: usize = 3;
+const VIEWPORT: usize = 3;
 
-/// How many rows a Pane draws: the last, wherever its window looks.
-const DRAWS: usize = 7;
+/// How many rows a window has drawn on either side of those.
+const DRAWS: usize = 5;
 
-/// The rows a window drew of each Subject: it knows what its Reader's
-/// updates tell it and no more.
-type Drawn = BTreeMap<Subject, BTreeMap<BlockId, Option<Block>>>;
+/// How long in the log a turn is that it draws whole.
+const WHOLE: u64 = 3000;
+
+/// What a window drew of a Subject, and whether that was from the first row
+/// there is, and to the last.
+#[derive(Debug, PartialEq)]
+struct Drawn {
+    rows: Vec<Block>,
+    starts: bool,
+    ends: bool,
+}
 
 /// One window, and the Server's side that answers it.
 pub(super) struct Paged {
     pub cuts: Cuts,
     most: usize,
-    /// It draws the last rows of each Subject, as a Pane does. Any other goes
-    /// through all of them, a few at a time.
-    pub pane: bool,
+    /// It stays at the end of each Subject. Any other goes through all of its
+    /// rows, a few at a time.
+    pub stays: bool,
     link: Link,
     history: LogPages,
     follower: Follower,
-    window: Drawn,
-    /// The first row the window looks at, of each Subject it scrolled.
+    /// What it drew of each Subject: again only where it was told to.
+    window: BTreeMap<Subject, Drawn>,
+    /// The first row the window looks at, or went to, of each Subject it
+    /// scrolled.
     looks: BTreeMap<Subject, BlockId>,
     /// The Server's clock zero.
     boot: Instant,
@@ -146,16 +157,13 @@ pub(super) struct Paged {
     asked: usize,
     came: usize,
     pub answers: Answers,
-    /// For each Subject that shows, how many rows were not here then. Whatever
-    /// it hears later, no more than those may be missing.
-    pub missing: BTreeMap<Subject, usize>,
 }
 
 impl Paged {
     pub fn open(
         history: LogPages,
         (cuts, most): (Cuts, usize),
-        pane: bool,
+        stays: bool,
         link: Link,
         serves: &Serves,
     ) -> Self {
@@ -164,7 +172,7 @@ impl Paged {
         let mut paged = Self {
             cuts,
             most,
-            pane,
+            stays,
             link,
             history,
             follower,
@@ -182,7 +190,6 @@ impl Paged {
             asked: 0,
             came: 0,
             answers: Answers::default(),
-            missing: BTreeMap::new(),
         };
         paged.settle(serves).unwrap();
         paged
@@ -190,7 +197,7 @@ impl Paged {
 
     pub fn way(&self) -> String {
         let (cuts, link) = (self.cuts, self.link);
-        let shows = if self.pane { "a Pane" } else { "scrolls" };
+        let shows = if self.stays { "stays" } else { "scrolls" };
         format!("{cuts:?}, {} Blocks at most, {shows}, {link:?}", self.most)
     }
 
@@ -207,7 +214,10 @@ impl Paged {
     pub fn attach(&mut self, serves: &Serves) {
         self.follower.unwatch();
         self.follower.watch();
-        self.forget();
+        self.window.clear();
+        for subject in std::mem::take(&mut self.looks).into_keys() {
+            self.follower.look(&subject, Look::End);
+        }
         self.last = None;
         self.ask(serves);
     }
@@ -221,13 +231,6 @@ impl Paged {
         (self.early, self.late, self.lost, self.last) = (None, None, None, None);
         self.follower.attached(true);
         self.ask(serves);
-    }
-
-    /// The window has yet to draw the Thread.
-    fn forget(&mut self) {
-        self.window.clear();
-        self.looks.clear();
-        self.missing.clear();
     }
 
     /// Its Thread heard this.
@@ -303,9 +306,6 @@ impl Paged {
 
     /// Tell the Server what the window has to, if anything.
     fn ask(&mut self, serves: &Serves) -> bool {
-        if self.pane {
-            self.reader().look_at_last(DRAWS);
-        }
         let Some(says) = self.follower.say(THREAD, Some(BOOT)) else {
             return false;
         };
@@ -373,19 +373,29 @@ impl Paged {
         for change in told {
             match change {
                 Told::Opened => self.opened(),
-                Told::Changed { update, .. } => self.draw(update)?,
+                Told::Changed { update, .. } => self.draw(update),
             }
         }
         Ok(())
     }
 
     fn opened(&mut self) {
-        self.forget();
         let most = self.most;
         self.reader().grow_to(most);
-        let rows = self.reader().rows(&Subject::Main).into_iter();
-        let rows = rows.map(|(row, block)| (row, block.cloned())).collect();
-        self.window.insert(Subject::Main, rows);
+        self.reader().draw(DRAWS, WHOLE);
+        let shown: Vec<_> = self.reader().shown().into_iter().cloned().collect();
+        shown.iter().for_each(|subject| self.redraw(subject));
+    }
+
+    /// Draw `subject` as it is now. Where nothing is there to draw yet, what
+    /// was drawn stays.
+    fn redraw(&mut self, subject: &Subject) {
+        let Some(drawn) = self.follower.reader().drawn(subject) else {
+            return;
+        };
+        let rows = drawn.rows().cloned().collect();
+        let drawn = Drawn { rows, starts: drawn.starts, ends: drawn.ends };
+        self.window.insert(subject.clone(), drawn);
     }
 
     /// An answer came, to `its` latest question or another, and the window
@@ -407,30 +417,20 @@ impl Paged {
     }
 
     /// Draw what `update` says changed.
-    pub fn draw(&mut self, update: ActivityUpdate) -> Result<(), String> {
-        for (from, _) in update.redirects {
-            self.window.remove(&Subject::Subagent(from));
-        }
-        for (subject, blocks) in update.blocks {
-            if !self.reader().shown().contains(&subject) {
-                self.window.remove(&subject);
-                continue;
-            }
-            let reader = self.follower.reader();
-            let rows: BTreeMap<_, _> = reader.rows(&subject).into_iter().collect();
-            let window = self.window.entry(subject).or_default();
-            for row in &blocks.evicted {
-                window.remove(row);
-            }
-            for row in blocks.dirty {
-                match rows.get(&row) {
-                    Some(block) => drop(window.insert(row, block.cloned())),
-                    None if blocks.evicted.contains(&row) => {}
-                    None => return Err("an update names a row that is not there".into()),
-                }
+    pub fn draw(&mut self, update: ActivityUpdate) {
+        for (from, to) in update.redirects {
+            let [from, to] = [from, to].map(Subject::Subagent);
+            self.window.remove(&from);
+            if let Some(looks) = self.looks.remove(&from) {
+                self.looks.entry(to).or_insert(looks);
             }
         }
-        Ok(())
+        for (subject, _) in update.blocks {
+            match self.reader().shown().contains(&subject) {
+                true => self.redraw(&subject),
+                false => drop(self.window.remove(&subject)),
+            }
+        }
     }
 
     /// Have all it was sent, and all it asks for.
@@ -453,47 +453,87 @@ impl Paged {
         Err("it asks for ever".into())
     }
 
-    /// Look at the rows of `subject` from the one at `first` on.
-    pub fn look(&mut self, subject: &Subject, first: usize) {
-        if self.pane {
-            return;
-        }
-        let rows = self.reader().rows(subject);
+    /// Look at the rows it drew of `subject` from the one at `first` on.
+    fn look(&mut self, subject: &Subject, first: usize) {
+        let rows = self.window.get(subject).map_or(&[][..], |drawn| &drawn.rows);
         let last = (first + VIEWPORT).min(rows.len());
-        let Some(shown) = rows.get(first..last).filter(|rows| !rows.is_empty()) else {
-            return;
-        };
-        let (first, last) = (shown[0].0, shown[shown.len() - 1].0);
-        self.reader().look(subject, first..=last);
-        self.looks.insert(subject.clone(), first);
+        if let (Some([first, .., last]), false) = (rows.get(first..last), self.stays) {
+            let looks = first.id..=last.id;
+            self.looks.insert(subject.clone(), first.id);
+            self.go(subject, Look::Rows(looks));
+        }
     }
 
-    /// Where the window looks in `subject`.
-    fn at(&mut self, subject: &Subject) -> usize {
-        let looks = self.looks.get(subject).copied();
-        let rows = self.reader().rows(subject);
-        looks.map_or(rows.len(), |first| {
-            rows.partition_point(|(row, _)| *row < first)
-        })
+    /// Look at every row of `subject` above where the window looks, or below,
+    /// a few at a time and none between them passed over. Answers them.
+    pub fn through(&mut self, subject: &Subject, up: bool, serves: &Serves) -> Result<Vec<Block>, String> {
+        let mut seen: VecDeque<Block> = VecDeque::new();
+        loop {
+            self.settle(serves)?;
+            let drawn = self.window.get(subject).ok_or("it draws nothing")?;
+            let next: Vec<Block> = match up {
+                true => {
+                    let above = drawn.rows.iter().rev().filter(|row| seen.front().is_none_or(|seen| row.id < seen.id));
+                    above.take(VIEWPORT).cloned().collect()
+                }
+                false => {
+                    let below = drawn.rows.iter().filter(|row| seen.back().is_none_or(|seen| row.id > seen.id));
+                    below.take(VIEWPORT).cloned().collect()
+                }
+            };
+            let ends = if up { drawn.starts } else { drawn.ends };
+            let ids = next.iter().map(|row| row.id);
+            let Some((first, last)) = ids.clone().min().zip(ids.max()) else {
+                let stops = Err("no more rows come, and there are more".into());
+                return if ends { Ok(seen.into()) } else { stops };
+            };
+            self.looks.insert(subject.clone(), first);
+            self.go(subject, Look::Rows(first..=last));
+            match up {
+                true => next.into_iter().for_each(|row| seen.push_front(row)),
+                false => seen.extend(next),
+            }
+        }
+    }
+
+    /// Go to the row `at` in `subject`, wherever that is.
+    pub fn jump(&mut self, subject: &Subject, at: BlockId) {
+        if !self.stays && self.reader().shown().contains(subject) {
+            self.looks.insert(subject.clone(), at);
+            self.go(subject, Look::To(at));
+        }
+    }
+
+    fn go(&mut self, subject: &Subject, look: Look) {
+        if self.follower.look(subject, look) {
+            self.redraw(subject);
+        }
+    }
+
+    /// Where in what it drew of `subject` the window looks.
+    fn at(&self, subject: &Subject) -> usize {
+        let rows = self.window.get(subject).map_or(&[][..], |drawn| &drawn.rows);
+        let looks = self.looks.get(subject);
+        looks.map_or(rows.len(), |first| rows.partition_point(|row| row.id < *first))
     }
 
     pub fn load(&mut self, subject: &Subject) {
         if self.reader().shown().contains(subject) {
             let up = self.at(subject).saturating_sub(VIEWPORT);
-            return self.look(subject, up);
+            self.look(subject, up);
+            return;
         }
         self.follower.show(subject);
     }
 
     pub fn down(&mut self, subject: &Subject) {
-        let rows = self.reader().rows(subject).len();
-        self.look(subject, rows.saturating_sub(VIEWPORT));
+        self.looks.remove(subject);
+        self.go(subject, Look::End);
     }
 
     pub fn hide(&mut self, subject: &Subject) {
         if *subject != Subject::Main {
             self.follower.hide(subject);
-            self.missing.remove(subject);
             self.window.remove(subject);
             self.looks.remove(subject);
         }
@@ -509,39 +549,35 @@ impl Paged {
         report.facts(whole, reader.view());
         let reopens = self.history.check_reopening(reloaded, &mut report);
         reopens.expect("a log that reads");
+        let end = Place::at(self.history.end);
         for subject in subjects(whole.view()) {
-            report.subject(whole, reader, &subject);
-            report.reloads(reloaded, reader, &subject);
+            let after = report.reloads(reloaded, reader, &subject);
+            report.subject(whole, reader, &subject, after);
             if !reader.shown().contains(&subject) {
                 continue;
             }
-            let rows = reader.rows(&subject);
-            let drawn = self.window.get(&subject).into_iter().flatten();
-            let drawn: Vec<_> = drawn.collect();
-            let names = |rows: &[(BlockId, Option<&Block>)]| -> Vec<_> {
-                rows.iter().map(|(row, _)| *row).collect()
-            };
-            let drawn_names: Vec<_> = drawn.iter().map(|(row, _)| **row).collect();
-            if names(&rows) != drawn_names {
-                let what = "a row came or went and no update said so";
-                report.differ(what.into(), names(&rows), drawn_names);
+            let all = reloaded.view().subject(&subject).expect("listed").transcript().blocks();
+            let needle = Needle { text: "a".into(), match_case: false };
+            let pages = |before| self.history.page_before(&subject, before, end).map_err(|why| why.to_string());
+            let found = occurrences(pages, &needle).map(|found| found.rows);
+            let says = all.iter().map(|row| (row.id, needle.count(row))).filter(|(_, times)| *times > 0);
+            let says = Ok(says.collect::<Vec<_>>());
+            if found != says {
+                report.differ("a search finds other rows".into(), found, says);
             }
-            for ((_, has), (_, drawn)) in rows.iter().zip(drawn) {
-                if has.is_some() && *has != drawn.as_ref() {
-                    report.differ("a row changed and no update said so".into(), has, drawn);
-                }
+            let looks = self.looks.get(&subject).copied();
+            report.drawn(reloaded, reader, &subject, looks, (DRAWS, WHOLE));
+            // A rewind may have dropped it.
+            let looks = looks.filter(|looks| all.iter().any(|row| row.id == *looks));
+            let drawn = reader.drawn(&subject);
+            let drawn = drawn.map(|it| Drawn { rows: it.rows().cloned().collect(), starts: it.starts, ends: it.ends });
+            let window = self.window.get(&subject);
+            if drawn.as_ref() != window {
+                report.differ("it draws something else and nothing said so".into(), drawn, window);
             }
-            let whole = whole.view().subject(&subject).expect("listed");
-            let all = whole.transcript().blocks().len();
-            if self.pane {
-                report.last_rows(reader, &subject, DRAWS, all);
+            if looks.is_some_and(|looks| !reader.rows(&subject).iter().any(|row| row.id == looks)) {
+                report.differ("the row it looks at went".into(), looks, "");
             }
-            let now = all.saturating_sub(rows.len());
-            let missing = self.missing.entry(subject).or_insert(now);
-            if now > *missing {
-                report.differ("rows that showed went".into(), *missing, now);
-            }
-            *missing = now;
         }
         report
     }

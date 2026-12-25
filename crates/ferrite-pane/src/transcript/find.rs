@@ -4,15 +4,22 @@
 //! or folded: the texts the rows would draw with every disclosure open (a
 //! shut turn's work, a shut group's calls, a call's output, a thought, a
 //! long prompt's clamp), each with the disclosures that hide it while shut.
+//! Where the history goes on past the rows here, its Server counts the hits in
+//! all of it (`TranscriptEvent::Find`, `found`), and those are the ones the bar
+//! counts and steps through: rows coming and going renumber none.
 //! Stepping to a hit opens what hides it (`reveal_found`), and the row it
 //! then draws on is brought in by scrolling to it; once its text has
 //! painted, the active occurrence reports where (`FindReport::revealed`) and
 //! the view settles it a third of the way down.
 
 use std::collections::HashMap;
+use std::ops::RangeInclusive;
 
+use ferrite_core::search::{Needle, Occurrences};
+use ferrite_core::transcript::BlockId;
 use gpui::{prelude::*, AnyElement, Context, Window};
 
+use super::look::Goal;
 use super::rows::Open;
 use super::{Navigate, RowShape, TranscriptEvent, TranscriptRows, TranscriptView};
 use crate::pane::{DisclosureId, DisclosureState};
@@ -55,9 +62,14 @@ pub(super) struct TranscriptFind {
     bar: crate::find::Find,
     /// The rows with every fold, group, call, thought and clamp open.
     open: TranscriptRows,
-    /// What the bar searches, in reading order (`TranscriptView::find_units`).
-    units: Vec<FindUnit>,
-    /// The units are out of date: the blocks changed since they were read.
+    /// What those say, in reading order.
+    drawn: Vec<Said>,
+    /// What the whole history says of the query, where not all of it is here.
+    whole: Whole,
+    /// The rows the bar counts in, in reading order, and how often each says
+    /// the query.
+    units: Vec<(BlockId, usize)>,
+    /// `drawn` is out of date: the blocks changed since it was read.
     pub(super) stale: bool,
     /// Disclosures a step has asked to open and the Pane has not yet opened:
     /// a toggle is never asked twice.
@@ -66,12 +78,112 @@ pub(super) struct TranscriptFind {
     reveal: u8,
 }
 
-/// One text the bar searches: as drawn open, and as a find counts in it
-/// (`RunText::find_text`). A text whose source is unchanged keeps its
-/// rendering, so a keystroke parses only what changed.
-struct FindUnit {
+/// What one row says, as drawn open.
+struct Said {
+    /// Its first Block and its last.
+    row: RangeInclusive<BlockId>,
+    texts: Vec<SaidText>,
+}
+
+/// One text of a row, and as a find counts in it (`RunText::find_text`). A
+/// text whose source is unchanged keeps its rendering, so a keystroke parses
+/// only what changed.
+struct SaidText {
     text: RunText,
     rendered: String,
+    /// How often it holds the query.
+    count: usize,
+}
+
+impl Said {
+    fn count(&self) -> usize {
+        self.texts.iter().map(|text| text.count).sum()
+    }
+}
+
+/// The search of a history not all of which is here, which its Server makes.
+enum Whole {
+    /// Not asked for: all of it is here, or nothing is looked for.
+    Unasked,
+    Coming(Needle),
+    /// Nothing the Thread says after it was read is in it: the rows here say
+    /// that themselves.
+    Told(Needle, Occurrences),
+    Unread(Needle),
+}
+
+impl Whole {
+    /// What is known of `needle`, or on its way.
+    fn is_of(&self, needle: &Needle) -> bool {
+        match self {
+            Self::Unasked => false,
+            Self::Coming(of) | Self::Told(of, _) | Self::Unread(of) => of == needle,
+        }
+    }
+}
+
+impl TranscriptFind {
+    /// The rows to count in: those here, or where `whole` is told, its own,
+    /// which are the same however many of them are here, and after those what
+    /// was said since.
+    fn count(&mut self) {
+        let here = |said: &Said| (*said.row.start(), said.count());
+        self.units = match &self.whole {
+            Whole::Told(_, Occurrences { read, rows }) => {
+                let since = self.drawn.partition_point(|said| said.row.end().line() <= *read);
+                let since = &self.drawn[since..];
+                let told = since.first().map_or(rows.len(), |first| rows.partition_point(|(row, _)| row < first.row.start()));
+                rows[..told].iter().copied().chain(since.iter().map(here)).collect()
+            }
+            _ => self.drawn.iter().map(here).collect(),
+        };
+    }
+
+    /// The row here that holds `block`.
+    fn row_of(&self, block: BlockId) -> Option<&Said> {
+        let at = self.drawn.partition_point(|said| *said.row.end() < block);
+        self.drawn.get(at).filter(|said| said.row.contains(&block))
+    }
+
+    /// The hit the bar is on, as the row here that holds it says it: that row,
+    /// and which it is among the hits in it. Else its unit's row, and which it
+    /// is there.
+    fn on(&self) -> Option<(BlockId, usize)> {
+        let hit = self.bar.active()?;
+        let (row, _) = self.units[hit.unit];
+        let Some(said) = self.row_of(row) else {
+            return Some((row, hit.ordinal));
+        };
+        let before = self.units[..hit.unit].iter().rev().take_while(|(row, _)| said.row.contains(row));
+        Some((*said.row.start(), before.map(|(_, count)| count).sum::<usize>() + hit.ordinal))
+    }
+
+    /// The hit that is the `nth` in the row here that begins with `row`, or in
+    /// that unit.
+    fn nth_in(&self, row: BlockId, mut nth: usize) -> crate::find::Hit {
+        let end = self.row_of(row).map_or(row, |said| *said.row.end());
+        let mut unit = self.units.partition_point(|(at, _)| *at < row);
+        while let Some((_, count)) = self.units.get(unit).filter(|(at, count)| *at <= end && *count <= nth) {
+            nth -= count;
+            unit += 1;
+        }
+        crate::find::Hit { unit, ordinal: nth }
+    }
+
+    /// The text that draws the hit the bar is on, and which it is in that.
+    /// Where a row was counted otherwise than it is drawn, the nearest of its.
+    fn active(&self) -> Option<(&RunText, usize)> {
+        let (row, nth) = self.on()?;
+        let said = self.row_of(row)?;
+        let mut nth = nth.min(said.count().checked_sub(1)?);
+        said.texts.iter().find_map(|text| {
+            if nth < text.count {
+                return Some((&text.text, nth));
+            }
+            nth -= text.count;
+            None
+        })
+    }
 }
 
 impl TranscriptView {
@@ -81,6 +193,8 @@ impl TranscriptView {
             self.find = Some(TranscriptFind {
                 bar: crate::find::Find::new(cx, |view: &mut Self, cx| view.refind(cx)),
                 open: TranscriptRows::default(),
+                drawn: Vec::new(),
+                whole: Whole::Unasked,
                 units: Vec::new(),
                 stale: true,
                 opening: Vec::new(),
@@ -94,7 +208,7 @@ impl TranscriptView {
     }
 
     /// Put `text` on the open bar's line, as typed (a reference scene).
-    #[cfg(feature = "visual-reference")]
+    #[cfg(any(test, feature = "visual-reference"))]
     pub fn type_find(&self, text: &str, cx: &mut gpui::App) {
         if let Some(find) = &self.find {
             find.bar.type_query(text, cx);
@@ -115,84 +229,114 @@ impl TranscriptView {
     /// Search again: the line changed, or the texts under it did. A new
     /// query is brought into view; the same query keeps its place.
     pub(super) fn refind(&mut self, cx: &mut Context<Self>) {
-        let Some(find) = self.find.as_ref() else {
-            return;
-        };
-        // The hit the bar is on, by its text's key: blocks trimmed or added
-        // ahead of it must not move the bar to another occurrence.
-        let on = find
-            .bar
-            .active()
-            .and_then(|hit| Some((find.units.get(hit.unit)?.text.key.clone(), hit.ordinal)));
-        if find.stale {
-            self.find_units();
+        let first_shown = self.scroll.rows_in_view(&self.rows).find_map(|(_, row)| row.blocks().first().map(|block| block.id));
+        let more = self.input.presentation.above.is_some() || self.input.presentation.below.is_some();
+        if self.find.as_ref().is_some_and(|find| find.stale) {
+            self.find_texts();
         }
-        let first_shown = (0..self.rows.len())
-            .find(|&row| self.scroll.item_is_visible(row))
-            .unwrap_or(0);
-        let first_text = {
-            let rows = self.texts.rows();
-            let shown = rows.get(first_shown..).unwrap_or_default();
-            shown.iter().flat_map(|row| &row.texts).next().map(|text| text.key.clone())
-        };
         let Some(find) = self.find.as_mut() else {
             return;
         };
-        let from = first_text
-            .and_then(|key| find.units.iter().position(|unit| unit.text.key == key))
-            .unwrap_or(0);
-        let TranscriptFind { bar, units, .. } = find;
-        let changed = bar.search(units.iter().map(|unit| unit.rendered.as_str()), from, cx);
-        if changed {
-            self.reveal_found(cx);
-        } else if let Some((key, ordinal)) = on {
-            if let Some(unit) = units.iter().position(|unit| unit.text.key == key) {
-                bar.keep(crate::find::Hit { unit, ordinal });
+        // The hit the bar is on, by its row: rows gained or lost ahead of it
+        // must not move the bar to another occurrence.
+        let on = find.on();
+        let query = find.bar.asked(cx);
+        let changed = query != *find.bar.query();
+        for text in find.drawn.iter_mut().flat_map(|said| &mut said.texts) {
+            text.count = query.matches(&text.rendered).len();
+        }
+        let needle = Needle { text: query.needle.to_string(), match_case: query.case_sensitive };
+        if !find.whole.is_of(&needle) {
+            // One search at a time: that under way asks again as it ends.
+            let asks = more && !needle.text.is_empty();
+            match &find.whole {
+                Whole::Coming(_) => {}
+                _ if asks => {
+                    find.whole = Whole::Coming(needle.clone());
+                    cx.emit(TranscriptEvent::Find(needle));
+                }
+                _ => find.whole = Whole::Unasked,
             }
         }
-        if self
-            .find
-            .as_ref()
-            .is_some_and(|find| !find.opening.is_empty())
-        {
+        find.bar.rest = match &find.whole {
+            Whole::Coming(_) if !query.is_empty() => crate::find::Rest::Coming,
+            Whole::Unread(_) => crate::find::Rest::Unread,
+            _ => crate::find::Rest::None,
+        };
+        find.count();
+        let from = first_shown.map_or(0, |shown| find.units.partition_point(|(row, _)| *row < shown));
+        find.bar.take(query, find.units.iter().map(|(_, count)| *count), from);
+        if let Some((row, nth)) = on.filter(|_| !changed) {
+            find.bar.keep(find.nth_in(row, nth));
+        }
+        if changed || !find.opening.is_empty() {
             self.reveal_found(cx);
         }
         cx.notify();
     }
 
-    /// Read again everything the transcript says, in reading order, with
-    /// every fold, group, call, thought and clamp open, each text with what
-    /// hides it. Its keys are those the shut rows draw, so a hit already in
-    /// view is found by its key.
-    fn find_units(&mut self) {
+    /// These are the rows of another history: what was asked is of the last.
+    pub(super) fn forget_search(&mut self) {
+        if let Some(find) = &mut self.find {
+            find.whole = Whole::Unasked;
+        }
+    }
+
+    /// The Server's answer to `TranscriptEvent::Find`; `None` where it could not
+    /// search.
+    pub fn found(&mut self, answer: Option<Occurrences>, cx: &mut Context<Self>) {
+        let Some(find) = self.find.as_mut() else {
+            return;
+        };
+        if let Whole::Coming(needle) = std::mem::replace(&mut find.whole, Whole::Unasked) {
+            find.whole = match answer {
+                Some(said) => Whole::Told(needle, said),
+                None => Whole::Unread(needle),
+            };
+        }
+        let on_none = find.bar.active().is_none();
+        self.refind(cx);
+        if on_none {
+            self.reveal_found(cx);
+        }
+    }
+
+    /// Read again everything the rows here say, in reading order, with every
+    /// fold, group, call, thought and clamp open, each text with what hides
+    /// it. Its keys are those the shut rows draw, so a hit already in view is
+    /// found by its key.
+    fn find_texts(&mut self) {
         let (pages, shape, reading) = (self.rows.pages(), self.open_shape(), self.grid().size);
         let Some(find) = self.find.as_mut() else {
             return;
         };
         find.open.reconcile(pages, &shape, reading);
         find.stale = false;
-        let mut old: HashMap<_, _> = std::mem::take(&mut find.units)
-            .into_iter()
-            .map(|unit| (unit.text.key, (unit.text.source, unit.rendered)))
-            .collect();
+        let old = std::mem::take(&mut find.drawn).into_iter().flat_map(|said| said.texts);
+        let mut old: HashMap<_, _> = old.map(|text| (text.text.key.clone(), text)).collect();
         let open = find.open.clone();
         let selection = self.open_runs(&open);
-        let (_, texts) = selection.capture_members(|| {
-            for row in open.rows() {
+        let said = open.rows().iter().filter_map(|row| {
+            let (_, texts) = selection.capture_members(|| {
                 selection.begin_row();
                 self.collect_row_text(row, &selection, true);
+            });
+            if texts.is_empty() {
+                return None;
             }
+            let texts = texts.into_iter().map(|text| {
+                let rendered = match old.remove(&text.key) {
+                    Some(old) if old.text.source == text.source => old.rendered,
+                    _ => text.find_text(),
+                };
+                SaidText { text, rendered, count: 0 }
+            });
+            let ids = || row.blocks().iter().map(|block| block.id);
+            Some(Said { row: ids().min()?..=ids().max()?, texts: texts.collect() })
         });
-        let units = texts.into_iter().map(|text| {
-            let rendered = match old.remove(&text.key) {
-                Some((source, rendered)) if source == text.source => rendered,
-                _ => text.find_text(),
-            };
-            FindUnit { text, rendered }
-        });
-        let units = units.collect();
+        let drawn = said.collect();
         if let Some(find) = self.find.as_mut() {
-            find.units = units;
+            find.drawn = drawn;
         }
     }
 
@@ -214,6 +358,10 @@ impl TranscriptView {
     pub(super) fn find_step(&mut self, forward: bool, cx: &mut Context<Self>) {
         if let Some(find) = self.find.as_mut() {
             find.opening.clear();
+            if matches!(find.whole, Whole::Unread(_)) {
+                find.whole = Whole::Unasked;
+                self.refind(cx);
+            }
         }
         if self
             .find
@@ -225,19 +373,30 @@ impl TranscriptView {
         }
     }
 
-    /// Bring the active hit into view: open what hides it (the Pane opens
-    /// each and syncs the rows, which asks again), then scroll to its row
-    /// and settle its occurrence once it paints (`settle_found`).
-    fn reveal_found(&mut self, cx: &mut Context<Self>) {
+    /// Bring the active hit into view: its rows, where they are not here;
+    /// then open what hides it (the Pane opens each and syncs the rows, which
+    /// asks again), scroll to its row and settle its occurrence once it
+    /// paints (`settle_found`).
+    pub(super) fn reveal_found(&mut self, cx: &mut Context<Self>) {
         let Some(find) = self.find.as_ref() else {
             return;
         };
-        let Some(unit) = find.bar.active().and_then(|hit| find.units.get(hit.unit)) else {
+        let Some((row, _)) = find.bar.active().map(|hit| find.units[hit.unit]) else {
             return;
         };
-        let key = unit.text.key.clone();
-        let shut: Vec<DisclosureId> = unit
-            .text
+        if !self.covers(row) {
+            return self.go(Goal::Hit(row), cx);
+        }
+        let Some((text, _)) = find.active() else {
+            // It is counted there, and drawn nowhere: its row is what there is
+            // to go to.
+            if let Some(row) = self.row_holding(row) {
+                self.navigate(Navigate::Reveal { row }, cx);
+            }
+            return;
+        };
+        let key = text.key.clone();
+        let shut: Vec<DisclosureId> = text
             .reveals
             .iter()
             .filter(|id| self.tool_state(*id) != DisclosureState::Expanded)
@@ -303,10 +462,7 @@ impl TranscriptView {
         };
         Some(FindMarks {
             query: find.bar.query().clone(),
-            active: find.bar.active().and_then(|hit| {
-                let unit = find.units.get(hit.unit)?;
-                Some((unit.text.key.clone(), hit.ordinal))
-            }),
+            active: find.active().map(|(text, nth)| (text.key.clone(), nth)),
             report: find.bar.report().clone(),
         })
     }
@@ -323,12 +479,199 @@ impl TranscriptView {
         let find = self.find.as_ref()?;
         Some(FindState {
             count: find.bar.count(),
-            row: find
-                .bar
-                .active()
-                .and_then(|hit| find.units.get(hit.unit))
-                .and_then(|unit| self.texts.row_of(&unit.text.key)),
+            row: find.active().and_then(|(text, _)| self.texts.row_of(&text.key)),
             painted: find.bar.report().revealed.get(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::transcript::older::tests::{looks, show};
+    use crate::transcript::tests::{finish, linking_view, say};
+    use ferrite_core::activity::Look;
+    use ferrite_core::thread_log::page::Place;
+    use ferrite_core::transcript::{Block, Input, Transcript};
+    use ferrite_core::{SessionEvent, ToolResult};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use std::sync::Arc;
+
+    /// What its Server tells of `needle` in `rows`.
+    fn told(rows: &[Block], needle: &Needle) -> Occurrences {
+        let counted = rows.iter().map(|row| (row.id, needle.count(row))).filter(|(_, count)| *count > 0);
+        Occurrences { read: Place::at(0), rows: counted.collect() }
+    }
+
+    fn asked(view: &gpui::Entity<TranscriptView>, cx: &mut gpui::VisualTestContext) -> Rc<RefCell<Vec<Needle>>> {
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        cx.update(|_, cx| {
+            let asked = asked.clone();
+            cx.subscribe(view, move |_, event, _| {
+                if let TranscriptEvent::Find(needle) = event {
+                    asked.borrow_mut().push(needle.clone());
+                }
+            })
+            .detach();
+        });
+        asked
+    }
+
+    fn look_for(view: &gpui::Entity<TranscriptView>, text: &str, cx: &mut gpui::VisualTestContext) {
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.open_find(window, cx);
+                view.type_find(text, cx);
+            });
+        });
+        cx.run_until_parked();
+    }
+
+    fn count(view: &gpui::Entity<TranscriptView>, cx: &mut gpui::VisualTestContext) -> String {
+        view.read_with(cx, |view, _| view.find_state().and_then(|find| find.count)).unwrap_or_default().to_string()
+    }
+
+    /// 40 turns; the word is said in four of them, twice in the first.
+    fn harbours() -> Vec<Block> {
+        let mut transcript = Transcript::default();
+        for turn in 0..40 {
+            transcript.apply(Input::Prompt(format!("Step {turn}")));
+            say(&mut transcript, match turn {
+                1 => "The harbour, and the harbour gate.",
+                12 | 25 | 38 => "A harbour.",
+                _ => "Done.",
+            });
+            finish(&mut transcript);
+        }
+        transcript.blocks().to_vec()
+    }
+
+    /// The bar counts the whole history once its Server has, and a hit keeps
+    /// its number whichever pages are here. Stepping to one that is not here
+    /// goes to its row, and marks it once its page comes.
+    #[gpui::test]
+    fn hits_keep_their_numbers_as_pages_come_and_go(cx: &mut gpui::TestAppContext) {
+        let blocks = harbours();
+        let pages: Vec<Arc<[Block]>> = blocks.chunks(20).map(Into::into).collect();
+        let last = pages.len();
+        let (view, cx) = linking_view("whole-find", cx);
+        let (asked, looks) = (asked(&view, cx), looks(&view, cx));
+        show(&view, &pages, last - 2..last, cx);
+        cx.run_until_parked();
+        look_for(&view, "harbour", cx);
+        assert_eq!(count(&view, cx), "1 of 1\u{2026}", "those here, until all are counted");
+        let needle = Needle { text: "harbour".into(), match_case: false };
+        assert_eq!(asked.take(), [needle.clone()]);
+        let whole = told(&blocks, &needle);
+        let rows: Vec<_> = whole.rows.iter().map(|(row, _)| *row).collect();
+        view.update(cx, |view, cx| view.found(Some(whole), cx));
+        cx.run_until_parked();
+        assert_eq!(count(&view, cx), "5 of 5");
+
+        for (to, row, shown) in [(4, rows[2], 2..5), (3, rows[1], 1..4), (2, rows[0], 0..3)] {
+            looks.take();
+            view.update(cx, |view, cx| view.find_step(false, cx));
+            cx.run_until_parked();
+            assert_eq!(count(&view, cx), format!("{to} of 5"));
+            assert_eq!(looks.take(), [Look::To(row)], "hit {to}");
+            show(&view, &pages, shown, cx);
+            cx.run_until_parked();
+            for _ in 0..4 {
+                view.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+            }
+            assert_eq!(count(&view, cx), format!("{to} of 5"), "its page came");
+            let (painted, area) = view.read_with(cx, |view, _| {
+                (view.find_state().and_then(|find| find.painted), view.scroll.bounds())
+            });
+            assert!(painted.is_some_and(|hit| hit.intersects(&area)), "hit {to} at {painted:?} in {area:?}");
+        }
+        assert_eq!(asked.take(), [], "counted once");
+        show(&view, &pages, 0..last, cx);
+        cx.run_until_parked();
+        assert_eq!(count(&view, cx), "2 of 5", "with all of them here");
+    }
+
+    /// A Server that could not search leaves the hits here, and says that they
+    /// are no more than those. A step asks again.
+    #[gpui::test]
+    fn a_search_that_failed_is_asked_for_again_by_a_step(cx: &mut gpui::TestAppContext) {
+        let pages: Vec<Arc<[Block]>> = harbours().chunks(20).map(Into::into).collect();
+        let last = pages.len();
+        let (view, cx) = linking_view("failed-find", cx);
+        let asked = asked(&view, cx);
+        show(&view, &pages, last - 2..last, cx);
+        cx.run_until_parked();
+        look_for(&view, "harbour", cx);
+        view.update(cx, |view, cx| view.found(None, cx));
+        cx.run_until_parked();
+        assert_eq!(count(&view, cx), "1 of 1 here");
+        assert_eq!(asked.take().len(), 1);
+        view.update(cx, |view, cx| view.find_step(true, cx));
+        cx.run_until_parked();
+        assert_eq!(asked.take().len(), 1);
+    }
+
+    /// What a Server counts of a row it draws none of is what the bar counts of
+    /// the row drawn, for every kind of row.
+    #[gpui::test]
+    fn a_server_counts_the_hits_the_bar_would(cx: &mut gpui::TestAppContext) {
+        let mut transcript = Transcript::default();
+        let event = |transcript: &mut Transcript, event| {
+            transcript.apply(Input::Event(event));
+        };
+        let call = |transcript: &mut Transcript, id: &str, name: &str, input: serde_json::Value| {
+            event(transcript, SessionEvent::ToolStarted { id: id.into(), name: name.into(), input });
+        };
+        let done = |transcript: &mut Transcript, id: &str, output: &str, is_error: bool| {
+            let (id, output, result) = (id.into(), output.into(), ToolResult::Opaque);
+            event(transcript, SessionEvent::ToolCompleted { id, output, is_error, result });
+        };
+        transcript.apply(Input::Prompt("> a quoted needle\n\nFind the needle, *needle* and `needle`".into()));
+        event(&mut transcript, SessionEvent::ThinkingDelta { text: "A needle to think of.".into() });
+        call(&mut transcript, "ls", "Bash", serde_json::json!({ "command": "grep needle hay && echo needle" }));
+        done(&mut transcript, "ls", "one needle\nmore needle needle\n", false);
+        call(&mut transcript, "no", "Bash", serde_json::json!({ "command": "cat needle.txt" }));
+        done(&mut transcript, "no", "needle.txt: no such file", true);
+        call(&mut transcript, "read", "Read", serde_json::json!({ "file_path": "src/needle.rs" }));
+        done(&mut transcript, "read", "fn needle() {}", false);
+        call(&mut transcript, "edit", "Edit", serde_json::json!({ "file_path": "src/needle.rs" }));
+        let hunks = vec![ferrite_core::Hunk {
+            old_start: 1,
+            old_lines: 2,
+            new_start: 1,
+            new_lines: 2,
+            lines: vec![" the needle stays".into(), "-old needle".into(), "+new needle, needle".into()],
+            section: None,
+        }];
+        let edits = vec![ferrite_core::FileEdit { path: "src/needle.rs".into(), hunks }];
+        event(&mut transcript, SessionEvent::FileChanges { id: "edit".into(), edits });
+        done(&mut transcript, "edit", "ok", false);
+        say(
+            &mut transcript,
+            "# A needle\n\nThe **needle** and [needle](https://x.test/needle).\n\n- one needle\n- two\n\n```rust\nlet needle = 1; // needle\n```\n\n| needle | b |\n|---|---|\n| 1 | needle |\n\n",
+        );
+        transcript.apply(Input::Notice("A notice of a needle".into()));
+        finish(&mut transcript);
+        let page: Arc<[Block]> = transcript.blocks().into();
+        let (view, cx) = linking_view("counted-find", cx);
+        show(&view, std::slice::from_ref(&page), 0..1, cx);
+        cx.run_until_parked();
+        look_for(&view, "needle", cx);
+        let needle = Needle { text: "needle".into(), match_case: false };
+        view.read_with(cx, |view, _| {
+            let find = view.find.as_ref().expect("the bar");
+            for said in &find.drawn {
+                let rows = page.iter().filter(|row| said.row.contains(&row.id));
+                let server: usize = rows.clone().map(|row| needle.count(row)).sum();
+                let words: Vec<_> = said.texts.iter().map(|text| &text.rendered).collect();
+                let bodies: Vec<_> = rows.map(|row| &row.body).collect();
+                assert_eq!(server, said.count(), "drawn {words:?} of {bodies:?}");
+            }
+            let drawn: usize = find.drawn.iter().map(Said::count).sum();
+            assert_eq!(told(&page, &needle).rows.iter().map(|(_, count)| count).sum::<usize>(), drawn);
+            assert!(drawn > 20, "{drawn} of them");
+        });
     }
 }

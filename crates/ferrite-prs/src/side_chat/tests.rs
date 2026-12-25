@@ -186,6 +186,13 @@ fn a_side_chat_begins_after_the_threads_last_prompt() {
     assert_eq!(Began::after(&rows).first(&rows), None);
     let first = rows.first().map(Row::id);
     assert_eq!(Began::after(&[]).first(&rows), first, "a Thread with no prompt");
+
+    let read = |saved: &str| serde_json::from_str::<Began>(saved).unwrap();
+    for began in [&began, &Began::after(&[])] {
+        assert_eq!(read(&serde_json::to_string(began).unwrap()), *began);
+    }
+    let stamped = read(r#"{"sent_at":"2026-12-22T10:00:00+11:00","same":2}"#);
+    assert_eq!((stamped.first(&held), stamped.first(&rows)), (None, aside), "one saved by its stamp");
 }
 
 /// Bring back asks the window for the shown tab's fork, with where its

@@ -22,7 +22,7 @@ fn window<'a>(
 }
 
 /// One Thread whose agent can fork, holding a finished answer.
-fn answered<'a>(
+pub(super) fn answered<'a>(
     name: &str,
     cx: &'a mut TestAppContext,
 ) -> (Entity<CockpitView>, Fake, &'a mut gpui::VisualTestContext) {
@@ -67,7 +67,7 @@ fn answered_in<'a>(
     (view, cx)
 }
 
-fn open_chat(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext) {
+pub(super) fn open_chat(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext) {
     view.update(cx, |view, cx| {
         let owner = view.board_thread(cx).unwrap();
         view.open_side_chat(owner, cx);
@@ -76,7 +76,7 @@ fn open_chat(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext) {
     tick(cx);
 }
 
-fn owner(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext) -> ferrite_core::ThreadKey {
+pub(super) fn owner(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext) -> ferrite_core::ThreadKey {
     view.read_with(cx, |view, cx| view.board_thread(cx).unwrap())
 }
 
@@ -153,7 +153,7 @@ fn press_composer(view: &Entity<CockpitView>, index: usize, cx: &mut gpui::Visua
 }
 
 /// The side chat shown, its Pane's index.
-fn side_pane(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext) -> usize {
+pub(super) fn side_pane(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext) -> usize {
     view.read_with(cx, |view, cx| view.side_chat_pane(cx)).expect("the side chat has its Pane")
 }
 
@@ -694,7 +694,7 @@ fn a_long_reply_is_brought_back_whole(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("enter");
     tick(cx);
     let send = |event: SessionEvent| fake.streams.borrow()[1].send(event).unwrap();
-    let rows = ferrite_core::pane_update::DRAWN_ROWS + 40;
+    let rows = 2 * ferrite_core::activity::DRAWN + 40;
     for at in 0..rows {
         send(SessionEvent::TextDelta { text: format!("line {at}.\n\n") });
     }

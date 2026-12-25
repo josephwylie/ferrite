@@ -176,7 +176,7 @@ pub(super) fn seams(facts: &[Facts], agents: &[Option<WorkingAgent>], shape: &Ro
             agent: WorkingAgent::named(facts.iter().zip(agents)),
         })
     };
-    let mut sent_above: Option<String> = None;
+    let mut sent_above = shape.sent_above.clone();
     facts
         .iter()
         .enumerate()
@@ -374,7 +374,7 @@ impl Stretch {
                     // under its date.
                     if let Some(sent) = block.sent_at.as_deref().and_then(day_of) {
                         let line = RowId::Divider(block.id);
-                        if day.is_some_and(|day| day != sent) && !shape.withheld.contains(&line) {
+                        if day.is_some_and(|day| day != sent) {
                             rows.push(alone(line, RowKind::Divider));
                         }
                         day = Some(sent);

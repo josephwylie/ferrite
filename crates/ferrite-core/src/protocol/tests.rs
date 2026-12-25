@@ -2447,18 +2447,12 @@ fn samples() -> Vec<(&'static str, Sample)> {
         ("reply_changes_read_revision", Sample::Server(ServerMessage::Reply { id: 318, ok: Some(Done::Changes { reply: crate::changes::Reply::Read { files: vec![], branches: vec![], staged: vec![], revision: Some("1766400000000000000".into()) } }), error: None })),
         ("reply_changes_revision", Sample::Server(ServerMessage::Reply { id: 317, ok: Some(Done::Changes { reply: crate::changes::Reply::Revision { revision: Some("1766400000000000000".into()) } }), error: None })),
         ("command_search_find", command(319, Op::Search { request: crate::search::Request::Find { query: "port forward".into() } })),
-        ("command_search_around", command(320, Op::Search { request: crate::search::Request::Around { thread: ThreadId::new(12), at: 4096 } })),
+        ("command_search_within", command(320, Op::Search { request: crate::search::Request::Within { thread: ThreadId::new(12), subject: Subject::Main, needle: crate::search::Needle { text: "port".into(), match_case: false } } })),
         ("reply_search_found", Sample::Server(ServerMessage::Reply { id: 319, ok: Some(Done::Search { reply: crate::search::Reply::Found(crate::search::Found {
-            hits: vec![crate::search::Hit { thread: ThreadId::new(12), at: 4096, who: crate::search::Who::Agent, line: "the port forward stays open".into(), said_ms: Some(1766400000000), together: true }],
+            hits: vec![crate::search::Hit { thread: ThreadId::new(12), lines: Place::at(4097)..Place::at(5120), who: crate::search::Who::Agent, line: "the port forward stays open".into(), said_ms: Some(1766400000000), together: true }],
             total: 7,
         }) }), error: None })),
-        ("reply_search_around", Sample::Server(ServerMessage::Reply { id: 320, ok: Some(Done::Search { reply: crate::search::Reply::Around { passage: Some(crate::search::Passage {
-            records: vec![WireRecord::Known(Box::new(LogRecord::of(&Input::Prompt("keep the port forward open".into()), None).unwrap()))],
-            message: 0..1,
-            earlier: true,
-            later: false,
-        }) } }), error: None })),
-        ("reply_search_gone", Sample::Server(ServerMessage::Reply { id: 321, ok: Some(Done::Search { reply: crate::search::Reply::Around { passage: None } }), error: None })),
+        ("reply_search_within", Sample::Server(ServerMessage::Reply { id: 320, ok: Some(Done::Search { reply: crate::search::Reply::Within(crate::search::Occurrences { read: Place::at(8192), rows: vec![(BlockId::first(Place::at(4097)), 2)] }) }), error: None })),
         ("reply_changes_stage", Sample::Server(ServerMessage::Reply { id: 316, ok: Some(Done::Changes { reply: crate::changes::Reply::Staged }), error: None })),
         ("command_file_operation_read", command(301, Op::FileOperation {
             request: crate::file_operations::Request::Read { root: "/workspace".into(), path: "/workspace/main.rs".into() },

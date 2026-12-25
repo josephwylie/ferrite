@@ -127,9 +127,6 @@ pub struct PaneView {
     /// The Subagents it left whose transcripts it still has, the latest last.
     left: Vec<Subject>,
     subject_views: HashMap<Subject, TranscriptViewport>,
-    /// What Main's transcript draws in place of its live rows, once the
-    /// operator went to a message those do not hold.
-    pub passage: Option<std::rc::Rc<crate::passage::Passage>>,
     pub selection_scope: gpui::base::TextSelectionScopeId,
     pub transcript_focus: FocusHandle,
     /// A pending Decision takes the keyboard: y and n are answers, not text.
@@ -340,7 +337,6 @@ impl PaneView {
                 focus: cx.focus_handle(),
             },
             disclosure_revision: 0,
-            passage: None,
             geometry: std::rc::Rc::default(),
             details: crate::details::DetailsCard::new(cx),
         }
@@ -390,7 +386,6 @@ impl PaneView {
                 focus: cx.focus_handle(),
             },
             disclosure_revision: 0,
-            passage: None,
             geometry: std::rc::Rc::default(),
             details: crate::details::DetailsCard::new(cx),
         }
@@ -419,11 +414,6 @@ impl PaneView {
 
     pub fn is_main(&self) -> bool {
         self.selected == Subject::Main
-    }
-
-    /// The passage the shown transcript draws, if it draws one.
-    pub fn shown_passage(&self) -> Option<std::rc::Rc<crate::passage::Passage>> {
-        self.passage.clone().filter(|_| self.is_main())
     }
 
     pub fn text_namespace(&self) -> SharedString {
@@ -622,9 +612,15 @@ impl PaneView {
         self.disclosure.expanded.iter().chain(&self.disclosure.target).cloned().collect()
     }
 
-    /// Forget the disclosures `gone`. A message opened while it was unread
-    /// stays open as the prompt it became, which `read` names.
-    pub fn prune_tools(&mut self, gone: &[DisclosureId], read: Vec<(std::rc::Rc<str>, BlockId)>) {
+    /// Forget the disclosures `gone`, and take the keyboard off one that is
+    /// `undrawn`. A message opened while it was unread stays open as the prompt
+    /// it became, which `read` names.
+    pub fn prune_tools(
+        &mut self,
+        gone: &[DisclosureId],
+        undrawn: &[DisclosureId],
+        read: Vec<(std::rc::Rc<str>, BlockId)>,
+    ) {
         let ToolDisclosure { expanded, target, .. } = &mut self.disclosure;
         let mut changed = false;
         for (unread, prompt) in read {
@@ -635,7 +631,7 @@ impl PaneView {
         for id in gone {
             changed |= expanded.remove(id);
         }
-        changed |= target.take_if(|target| gone.contains(target)).is_some();
+        changed |= target.take_if(|target| undrawn.contains(target)).is_some();
         if changed {
             self.disclosure_revision = self.disclosure_revision.wrapping_add(1);
         }
@@ -1912,11 +1908,12 @@ mod tests {
                     reply_to: "Claude".into(),
                     skills: Default::default(),
                     cited: Default::default(),
-                    earlier: None,
+                    above: None,
+                    below: None,
+                    sent_above: None,
                     parent: None,
                     unread: Vec::new(),
                     queued: 0,
-                    passage: false,
                 },
                 crate::transcript::TranscriptBody {
                     pages: vec![self.blocks.as_slice().into()],
