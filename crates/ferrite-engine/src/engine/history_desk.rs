@@ -346,6 +346,19 @@ mod tests {
         assert!(read(), "it is opened again");
     }
 
+    /// The one asked next may be here before the bad file is closed.
+    #[test]
+    fn a_file_that_went_bad_fails_one_read_of_those_in_a_row() {
+        let (_store, _, mut writer, desk, mut turn) = read_back("ferrite-engine-desk-bad-row");
+        turn(&mut writer, &desk);
+        let read = |pages: &mut LogPages| pages.opening(None).is_ok();
+        let in_a_row = desk.ask(move |pages| {
+            pages.lose_file();
+            [read(pages), read(pages)]
+        });
+        assert_eq!(in_a_row.recv().unwrap(), [false, true]);
+    }
+
     /// Whoever deletes a Thread waits for its log to be closed, and that does
     /// not wait for more to be asked.
     #[test]
