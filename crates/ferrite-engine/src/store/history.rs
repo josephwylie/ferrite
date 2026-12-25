@@ -9,31 +9,35 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::io::{self, BufRead};
+use std::io;
 use std::ops::{Range, RangeInclusive};
 use std::sync::Weak;
 use std::time::Duration;
 
 use ferrite_core::activity::{Live, Subject};
 use ferrite_core::header::LoadError;
+use ferrite_core::spawn::giving_way;
 use ferrite_core::thread_log::page::{
     Answer, Held, Lacked, Older, Opening, Page, Place, Question, Rows, Span,
 };
-use ferrite_core::thread_log::{Header, SCHEMA_VERSION};
 use ferrite_core::transcript::BlockId;
+use ferrite_core::ThreadId;
+use serde::{Deserialize, Serialize};
 
 use index::Index;
 use log::{next, Log};
+use saved::IndexFile;
 use track::Track;
 
 use super::waiting::Unwritten;
-use super::{log::Log as Writer, LogFile};
+use super::{log::Log as Writer, LogFile, Store};
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod check;
 mod index;
 mod log;
 mod reopening;
+mod saved;
 mod track;
 
 pub use reopening::Reopening;
@@ -61,7 +65,8 @@ pub(super) const CUTS: Cuts = Cuts {
 };
 
 /// One line of a log, or several with nothing between.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(from = "(u64, u32, bool)", into = "(u64, u32, bool)")]
 pub(super) struct Run {
     pub(super) at: u64,
     len: u32,
@@ -85,9 +90,7 @@ impl Run {
 pub struct LogPages {
     index: Index,
     page_bytes: u64,
-    /// Where the first line after the header stands, `0` until that is read,
-    /// and the first not read.
-    start: u64,
+    /// Where the first line not read stands.
     end: u64,
     /// What writes the log. Nothing does once its Thread is parked, and all
     /// of it is on the disk then.
@@ -95,6 +98,10 @@ pub struct LogPages {
     /// How many lines its writer took back when it was last read
     /// (`Unwritten::refused`).
     refused: u64,
+    /// Where the index is kept beside the log, for a log of a Store.
+    file: Option<IndexFile>,
+    /// Whether what is here of it began as what that file had.
+    from_file: bool,
 }
 
 /// Why a log was not read to where it was asked.
@@ -139,11 +146,92 @@ impl LogPages {
         Self {
             index: Index::new(Log::new(file), cuts.piece),
             page_bytes: cuts.page,
-            start: 0,
-            end: 0,
+            end: Place::FIRST.offset(),
             writer,
             refused: 0,
+            file: None,
+            from_file: false,
         }
+    }
+
+    /// These, with their index kept beside the log, which is that of `thread`,
+    /// and saved each time that has grown by `step`.
+    pub(super) fn kept(self, store: &Store, thread: ThreadId, step: u64) -> Self {
+        let whose = Some((store.shared.clone(), thread));
+        Self { file: Some(IndexFile::beside(&store.log_path(thread), step, whose)), ..self }
+    }
+
+    /// Where the log has to end before its index is to be saved (`save`).
+    pub fn save_due(&self) -> Place {
+        self.file.as_ref().map_or(END, |file| Place::at(file.due()))
+    }
+
+    /// Have what was read of the log in the file of its index, if that is due.
+    pub fn save(&mut self) {
+        self.save_to(Place::at(self.end));
+    }
+
+    /// Have the index of the lines before `end` in its file, if that is due.
+    pub fn save_to(&mut self, end: Place) {
+        let Some(file) = self.file.as_mut().filter(|file| end.offset() >= file.due()) else {
+            return;
+        };
+        // First, so that whatever stops it, a panic too, does so once.
+        file.put_off(end.offset());
+        if let Err(error) = self.write_index(end) {
+            ferrite_core::log!("the index of a log could not be saved: {error}");
+        }
+    }
+
+    fn write_index(&mut self, end: Place) -> Result<(), Unread> {
+        self.read_to(end)?;
+        let Some(file) = &mut self.file else {
+            return Ok(());
+        };
+        // A line that is still to be written may come to say something else.
+        if self.index.log.is_written(self.end) {
+            let saved = self.index.at_rest(self.end)?;
+            file.write(&self.index.log, self.index.piece, self.end, &saved)?;
+        }
+        Ok(())
+    }
+
+    /// Have the index of all the log in its file, if that is due, as long as
+    /// `goes_on` says so.
+    pub(super) fn save_all(&mut self, goes_on: impl Fn() -> bool) -> io::Result<()> {
+        while goes_on() {
+            let end = self.end;
+            giving_way(|| self.read_on(Place::at(end + BATCH)))?;
+            if self.end == end {
+                self.save();
+                break;
+            }
+        }
+        self.let_go();
+        Ok(())
+    }
+
+    /// The file of its index may be why what was read of the log is wrong:
+    /// read all of it again.
+    pub fn distrust(&mut self) {
+        if let Some(file) = self.file.as_mut().filter(|_| self.from_file) {
+            file.is_bad();
+        }
+        self.let_go();
+    }
+
+    /// What `read` makes of the log. One that fails on an index that came from
+    /// a file is made again without: the log was changed under it.
+    fn sure<T>(
+        &mut self,
+        mut read: impl FnMut(&mut Self) -> Result<T, Unread>,
+    ) -> Result<T, Unread> {
+        let made = read(self);
+        if self.from_file && matches!(made, Err(Unread::Disk(_))) {
+            self.distrust();
+            return read(self);
+        }
+        made
     }
 
     /// Let go of all that was read: it is read again once it is asked for.
@@ -192,11 +280,26 @@ impl LogPages {
 
     fn forget(&mut self) {
         self.index.clear();
-        self.end = self.start;
+        self.end = Place::FIRST.offset();
+    }
+
+    /// Go on from the file of its index, if that is good.
+    fn go_on_from_file(&mut self) -> io::Result<()> {
+        self.from_file = false;
+        let file = self.file.as_mut().filter(|_| self.index.log.file.is_some());
+        let read = file.and_then(|file| file.read(&self.index.log, self.index.piece));
+        if let Some((end, saved)) = read {
+            (self.end, self.from_file) = (end, true);
+            self.index.go_on_from(saved)?;
+        }
+        Ok(())
     }
 
     fn read_lines(&mut self, end: Place) -> io::Result<()> {
         self.meet_writer()?;
+        if self.end == Place::FIRST.offset() {
+            self.go_on_from_file()?;
+        }
         let mut bytes = Vec::new();
         let mut taken = Vec::new();
         loop {
@@ -243,26 +346,7 @@ impl LogPages {
             self.refused = refused;
             self.forget();
         }
-        if self.start == 0 {
-            self.start = if unmade { at } else { self.header()? };
-            self.end = self.start;
-        }
         Ok(())
-    }
-
-    /// Read the header, and answer where the first line after it stands.
-    fn header(&self) -> io::Result<u64> {
-        let mut line = Vec::new();
-        self.index.log.lines_from(0)?.read_until(b'\n', &mut line)?;
-        let header: Header = serde_json::from_slice(&line)
-            .map_err(|_| io::Error::other("it has no readable header"))?;
-        if header.schema > SCHEMA_VERSION {
-            return Err(io::Error::other(LoadError::FutureSchema {
-                found: header.schema,
-                supported: SCHEMA_VERSION,
-            }));
-        }
-        Ok(line.len() as u64)
     }
 
     /// What opens the Thread (`Reader::open`): as it was at `live`, or, where
@@ -272,6 +356,10 @@ impl LogPages {
     /// Thread took them: one from before a line read already is refused, and
     /// its caller asks with one of now.
     pub fn opening(&mut self, live: Option<Live>) -> Result<Opening, Unread> {
+        self.sure(|pages| pages.make_opening(live.clone()))
+    }
+
+    fn make_opening(&mut self, live: Option<Live>) -> Result<Opening, Unread> {
         let end = live.as_ref().map_or(END, Live::end);
         self.read_to(end)?;
         if live.is_some() && self.end != end.offset() {
@@ -288,11 +376,13 @@ impl LogPages {
     /// if one was read already. Its `Reader` takes the answer whenever it
     /// comes.
     pub fn answer(&mut self, question: &Question, end: Place) -> Result<Answer, Unread> {
-        self.read_to(end)?;
-        let lacked = question.held.iter().map(|held| self.lacked(held));
-        let lacked: Vec<_> = lacked.collect::<io::Result<_>>()?;
-        let lacked = lacked.into_iter().flatten().collect();
-        Ok(question.answered(self.index.last, lacked))
+        self.sure(|pages| {
+            pages.read_to(end)?;
+            let lacked = question.held.iter().map(|held| pages.lacked(held));
+            let lacked: Vec<_> = lacked.collect::<io::Result<_>>()?;
+            let lacked = lacked.into_iter().flatten().collect();
+            Ok(question.answered(pages.index.last, lacked))
+        })
     }
 
     /// The page that holds the rows of `subject` that `names` spans, in the log
@@ -303,14 +393,16 @@ impl LogPages {
         names: &RangeInclusive<BlockId>,
         end: Place,
     ) -> Result<Option<Page>, Unread> {
-        self.read_to(end)?;
-        let subject = self.resolve(subject);
-        let Some(track) = self.index.tracks.of(&subject) else {
-            return Ok(None);
-        };
-        let [first, last] = [names.start(), names.end()];
-        let piece = |row: &BlockId| track.piece_of(row.line().offset());
-        Ok(Some(self.page(&subject, track, piece(first)..piece(last) + 1)?))
+        self.sure(|pages| {
+            pages.read_to(end)?;
+            let subject = pages.resolve(subject);
+            let Some(track) = pages.index.tracks.of(&subject) else {
+                return Ok(None);
+            };
+            let [first, last] = [names.start(), names.end()];
+            let piece = |row: &BlockId| track.piece_of(row.line().offset());
+            Ok(Some(pages.page(&subject, track, piece(first)..piece(last) + 1)?))
+        })
     }
 
     /// What `held` lacks of the log as read so far, or `None` when nothing.
@@ -447,6 +539,8 @@ fn starts(track: &Track, place: Place) -> Option<usize> {
 mod apart;
 #[cfg(test)]
 mod asks;
+#[cfg(test)]
+mod kept;
 #[cfg(test)]
 mod lived;
 #[cfg(test)]

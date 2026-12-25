@@ -152,6 +152,11 @@ impl ThreadWriter {
         self.log.end()
     }
 
+    /// Where what is on the disk of the log ends, once its file is there.
+    pub(crate) fn on_disk(&self) -> Option<Place> {
+        lock(&self.log.pending).waiting.written()
+    }
+
     /// Accept one Session event, converted to the persisted schema, and
     /// answer where its line stands. `duration` is the wall clock a settled
     /// tool call took, where the caller measured one.
@@ -519,10 +524,10 @@ impl Log {
         })
     }
 
-    /// Its file will be new, with a header as long as `header` before what is
-    /// handed over from now on.
-    pub(super) fn begins(&self, header: usize) {
-        lock(&self.pending).waiting.opens_at(header as u64);
+    /// Its file will be new, with a header before what is handed over from now
+    /// on.
+    pub(super) fn begins(&self) {
+        lock(&self.pending).waiting.opens_at(Place::FIRST.offset());
     }
 
     pub(super) fn end(&self) -> Place {
@@ -573,7 +578,7 @@ impl Log {
                 pending.written = tail.written;
             }
             // What a log that broke still held goes into the repaired one.
-            pending.waiting.opens_at(tail.len);
+            pending.waiting.opens_at(tail.len - tail.header + Place::FIRST.offset());
             pending.know(tail.facts.clone());
             pending.opens = true;
         }

@@ -41,13 +41,6 @@ struct Kept {
     sources: Sources,
 }
 
-/// The file before Threads were saved with their machine: each Thread by
-/// its bare id.
-#[derive(Deserialize)]
-struct StoredV1 {
-    threads: BTreeMap<ThreadId, Sources>,
-}
-
 #[derive(Deserialize)]
 struct Version {
     version: u32,
@@ -61,13 +54,14 @@ pub fn key(quote: &str) -> String {
 
 impl CitedSources {
     pub const FILE: &'static str = "cited-sources.json";
-    const VERSION: u32 = 2;
+    /// Raise it with any change to what a `BlockId` in the file names.
+    const VERSION: u32 = 3;
     /// Quotes kept per Thread; past it the oldest passages' sources go.
     const PER_THREAD: usize = 200;
 
     /// Read `<dir>/cited-sources.json`. A missing or unreadable file is no
-    /// sources: a quote then simply has none to offer. A file from before
-    /// Threads were saved with their machine reads as this computer's.
+    /// sources: a quote then simply has none to offer. So is one of an earlier
+    /// version, which names rows otherwise.
     pub fn load(dir: &Path) -> Self {
         let threads = fs::read(dir.join(Self::FILE))
             .ok()
@@ -80,27 +74,12 @@ impl CitedSources {
     }
 
     fn read(bytes: &[u8]) -> Option<BTreeMap<SavedThread, Sources>> {
-        Some(match serde_json::from_slice::<Version>(bytes).ok()?.version {
-            1 => serde_json::from_slice::<StoredV1>(bytes)
-                .ok()?
-                .threads
-                .into_iter()
-                .map(|(thread, sources)| {
-                    let machine = MachineKey(None);
-                    (SavedThread { machine, thread }, sources)
-                })
-                .collect(),
-            Self::VERSION => serde_json::from_slice::<Stored>(bytes)
-                .ok()?
-                .threads
-                .into_iter()
-                .map(|kept| {
-                    let Kept { machine, thread, sources } = kept;
-                    (SavedThread { machine, thread }, sources)
-                })
-                .collect(),
-            _ => return None,
-        })
+        if serde_json::from_slice::<Version>(bytes).ok()?.version != Self::VERSION {
+            return None;
+        }
+        let threads = serde_json::from_slice::<Stored>(bytes).ok()?.threads.into_iter();
+        let saved = threads.map(|Kept { machine, thread, sources }| (SavedThread { machine, thread }, sources));
+        Some(saved.collect())
     }
 
     /// Write `<dir>/cited-sources.json`, so that a crash at any moment
@@ -236,27 +215,19 @@ mod tests {
         assert_eq!(quotes(&loaded, &here(1)), Some(vec!["here".to_string()]));
     }
 
+    /// Such a file names a row by another count, and would lead to a wrong one.
     #[test]
-    fn a_file_saved_before_machines_reads_as_this_computers() {
-        let dir = scratch("v1");
+    fn a_file_from_before_rows_were_named_as_now_is_no_sources() {
+        let dir = scratch("earlier");
         fs::create_dir_all(&dir).unwrap();
-        fs::write(
-            dir.join(CitedSources::FILE),
+        for earlier in [
             r#"{"version":1,"threads":{"3":{"first":7}}}"#,
-        )
-        .unwrap();
-        let loaded = CitedSources::load(&dir);
-        loaded.save(&dir).unwrap();
-        let rewritten = fs::read_to_string(dir.join(CitedSources::FILE)).unwrap();
-        let _ = fs::remove_dir_all(&dir);
-        assert_eq!(
-            loaded.of(&here(3)).and_then(|kept| kept.get("first")),
-            Some(&block(7))
-        );
-        assert_eq!(
-            rewritten,
-            r#"{"version":2,"threads":[{"machine":null,"thread":3,"sources":{"first":7}}]}"#
-        );
+            r#"{"version":2,"threads":[{"machine":null,"thread":3,"sources":{"first":[7000,0]}}]}"#,
+        ] {
+            fs::write(dir.join(CitedSources::FILE), earlier).unwrap();
+            assert_eq!(CitedSources::load(&dir).of(&here(3)), None, "{earlier}");
+        }
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

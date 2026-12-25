@@ -14,9 +14,11 @@ use crate::transcript::BlockId;
 use super::activity::{Execution, PersistedActivity};
 use super::{LogRecord, PersistedProgress, Record, StoredPhase};
 
-/// Where a line stands in its Thread's log. It orders lines, and names a
-/// Subject's history before it to the log's reader; it says nothing else.
-/// Lines never move, but later ones can join the words on both sides of a
+/// Where a line stands in its Thread's log, counted from the end of the
+/// header: an upgrade writes that line anew and keeps the bytes after it, so
+/// a place that was saved is good for as long as the log is. It orders lines,
+/// and names a Subject's history before it to the log's reader; it says
+/// nothing else. Lines never move, but later ones can join the words on both sides of a
 /// place (a retraction, a snapshot) or drop them (a rewind). No page starts
 /// or ends there any more, and the reader says so.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -24,6 +26,9 @@ use super::{LogRecord, PersistedProgress, Record, StoredPhase};
 pub struct Place(u64);
 
 impl Place {
+    /// The first line there can be. Nothing stands at 0, where a history
+    /// starts.
+    pub const FIRST: Self = Self(1);
     /// After every line a log can have.
     pub const LAST: Self = Self(u64::MAX);
 

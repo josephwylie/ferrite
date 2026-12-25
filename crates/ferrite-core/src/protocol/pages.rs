@@ -27,8 +27,9 @@ pub struct HistoryShape {
 
 impl HistoryShape {
     /// The only one this build speaks. Raise `pages` with any change to what
-    /// an `Opening`, a `Question`, an `Answer` or a `WireHeard` is.
-    pub const OURS: Self = Self { pages: 1, log: SCHEMA_VERSION };
+    /// an `Opening`, a `Question`, an `Answer` or a `WireHeard` is, or to what
+    /// a `Place` in one counts from.
+    pub const OURS: Self = Self { pages: 2, log: SCHEMA_VERSION };
 
     /// Why a client that says `capabilities` and speaks `theirs` is not let
     /// in. Any but a window reads no history and is.

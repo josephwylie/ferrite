@@ -56,8 +56,8 @@ pub(super) struct Line {
 #[derive(Default)]
 pub(super) struct Waiting {
     entries: VecDeque<Entry>,
-    /// Where the first line here will stand, which is where the log ends.
-    /// `None` until its file is opened.
+    /// Where the first line here will stand (`Place`), which is where the log
+    /// ends. `None` until its file is opened.
     at: Option<u64>,
     /// How long the lines here are.
     len: usize,
@@ -169,6 +169,11 @@ impl Waiting {
     /// Where the next line will stand.
     pub(super) fn end(&self) -> Option<Place> {
         Some(Place::at(self.at? + self.len as u64))
+    }
+
+    /// Where what is on the disk ends.
+    pub(super) fn written(&self) -> Option<Place> {
+        self.at.map(Place::at)
     }
 
     /// Take `entry` as the last.

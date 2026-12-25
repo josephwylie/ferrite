@@ -213,6 +213,16 @@ const METRICS: &[Metric] = &[
                 run: || scenarios::switch(fixture::delegating_history(), Before::Parked),
             },
             Case {
+                name: "child180mb-unindexed",
+                what: "the same log, cold, and with no index beside it",
+                run: || scenarios::switch(fixture::delegating_history(), Before::Unindexed),
+            },
+            Case {
+                name: "child180mb-indexing",
+                what: "the same, clicked while the Server's sweep makes its index",
+                run: || scenarios::switch(fixture::delegating_history(), Before::Indexing),
+            },
+            Case {
                 name: "child180mb-warm",
                 what: "the same log, warm: the Server has its index",
                 run: || scenarios::switch(fixture::delegating_history(), Before::Revived),
@@ -455,8 +465,10 @@ fn main() {
     isolate();
     let args: Vec<String> = std::env::args().collect();
     if let [_, mode, store] = args.as_slice() {
-        if mode == "serve" {
-            return window::ServerProcess::run(Path::new(store));
+        match mode.as_str() {
+            "serve" => return window::ServerProcess::run(Path::new(store)),
+            "index" => return fixture::index_here(Path::new(store)),
+            _ => {}
         }
     }
     let Some(metric) = args

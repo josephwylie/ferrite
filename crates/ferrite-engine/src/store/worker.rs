@@ -35,7 +35,10 @@ pub(super) struct Queue {
     dirty: bool,
 }
 
+/// Every lock of the Store. The Server's pump takes some of them, and would
+/// wait for a thread that holds one and is not let run.
 pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    debug_assert!(!ferrite_core::spawn::gives_way(), "a thread that gives way takes a lock of the Store");
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
