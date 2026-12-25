@@ -10,7 +10,6 @@ use ferrite_core::provider::Provider;
 use ferrite_core::ThreadId;
 use serde_json::Value;
 
-use super::saved::FOLD;
 use super::tests::read;
 use super::world::World;
 use super::*;
@@ -191,10 +190,7 @@ fn an_index_is_used_only_of_the_log_it_was_made_of() {
             index[at] = if index[at] == b'9' { b'8' } else { index[at] + 1 };
         }),
         ("no word of it", false, |_, index| index.fill(0)),
-        ("another fold", false, |_, index| {
-            rewrite(index, &format!("\"fold\":{FOLD}"), &format!("\"fold\":{}", FOLD - 1));
-        }),
-        ("another build's fold", false, |_, index| rewrite(index, env!("FERRITE_FOLDS_AS"), "another")),
+        ("another fold", false, |_, index| rewrite(index, env!("FERRITE_FOLDS_AS"), "another")),
         ("longer pieces", false, |_, index| rewrite(index, "\"piece\":300", "\"piece\":301")),
         ("a log cut short", false, |log, _| log.truncate(half(log))),
         ("a log a byte short", false, |log, _| log.truncate(log.len() - 1)),
@@ -270,7 +266,7 @@ fn a_line_damaged_in_the_middle_of_a_log_has_it_read_whole_again() {
     rewrite(&mut log, "\"prompt 1000", "\0\0\0\0\0\0\0\0\0\0\0\0");
     fs::write(store.log_path(id), log).unwrap();
 
-    let mut anew = read(&store, id, CUT);
+    let anew = read(&store, id, CUT);
     let whole = anew.reload().unwrap();
     let mut pages = kept(&store, id);
     pages.read_on(END).unwrap();

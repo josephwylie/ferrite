@@ -66,9 +66,11 @@ open at any moment (`store/history/window.rs`).
   `store/history/saved.rs`), so the first question after a Server's start
   reads the lines since it was saved, not the log. It is derived: it holds
   nothing the log does not, and one that is missing, torn, of another log or
-  from another fold is built anew. The file begins with the number of the fold
-  that made it, how far it goes, a hash of the first and the last 64 KB of the
-  lines it covers, and a hash of itself. Places count from the end of the
+  from another fold is built anew. The file begins with the fold that made it,
+  how far it goes, a hash of the first and the last 64 KB of the lines it
+  covers, and a hash of itself. The fold is a hash of every source it could be
+  made by (`crates/ferrite-engine/build.rs`), so nobody has to say that one
+  changed. The price is that nearly every update builds each index anew. Places count from the end of the
   header, so a header written anew leaves it good. Those two reads do not see a
   line changed in the middle of a log, which Ferrite never does. A page that
   then does not read as it says has the log read whole.
@@ -76,7 +78,13 @@ open at any moment (`store/history/window.rs`).
   by the length of the index if that is more, so it writes no more index than
   log. The desk does it, never the pump, and it covers only lines the disk has.
   A log under 1 MiB has none. Every other log gets one from a sweep after the
-  Server's start, on a thread that gives way to every other (`store/indexing.rs`).
+  Server's start, on a thread that gives way to every other as it reads
+  (`store/indexing.rs`). It takes no lock of the Store meanwhile, since the pump
+  could then wait for a thread that is not let run: a debug build panics there.
+- **An index is worth less than its log.** None is written that would leave less
+  than 256 MB of the disk, one that fails leaves nothing behind, and none takes
+  the place of one that covers more. Whoever deletes a Thread waits for each
+  thread that writes its index.
 - **What was read is let go once its Thread rests.** The desk lets go of the
   index a minute after the last question to a Thread at rest, watched or not,
   and at once for one a Server's start took in. A Thread at work asks again and
@@ -112,9 +120,9 @@ open at any moment (`store/history/window.rs`).
 - The Server holds an index per Thread that works or was read in the last
   minute: 37 MB for the log of 181 MB once all of it was built or asked for. Its
   file is 9.7 MB and is read in about 25 ms; building it anew takes under a
-  second. That happens once after an update that folds logs another way. The
-  windows then wait for the longest log of an open Thread, about a second for
-  220 MB, and the sweep sees to the rest.
+  second. That happens once after each update. The windows then wait for the
+  longest log of an open Thread, about a second for 220 MB, and the sweep sees
+  to the rest.
 - On Windows opening a file, reading it and closing it each wait for a sync of
   it that runs, so an answer may wait for one of its own Thread's. No other
   window does: the desk does all three with its lock let go, since the pump

@@ -206,33 +206,52 @@ thread_local! {
     static GIVES_WAY: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Whether the calling thread runs in the time that all else leaves
-/// (`give_way`).
+/// Whether the calling thread is `giving_way`.
 pub fn gives_way() -> bool {
     GIVES_WAY.get()
 }
 
-/// Marks the current thread as doing what nobody waits for: it runs in the
-/// time that all else leaves.
-pub fn give_way() {
+/// Do `work`, which nobody waits for, in the time that all else leaves. It must
+/// take no lock that somebody waits for: on a full machine this thread may not
+/// run for seconds, whoever waits. Linux lets no thread raise itself again, so
+/// there it stays the nicer one, which still has a share of a full machine.
+pub fn giving_way<T>(work: impl FnOnce() -> T) -> T {
+    struct Back;
+    impl Drop for Back {
+        fn drop(&mut self) {
+            GIVES_WAY.set(false);
+            lower(false);
+        }
+    }
     GIVES_WAY.set(true);
+    lower(true);
+    let _back = Back;
+    work()
+}
+
+/// Run the calling thread below all else, or as any other.
+fn lower(low: bool) {
     #[cfg(target_os = "macos")]
     // SAFETY: the call takes plain values and affects only this thread.
     unsafe {
-        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0);
+        let class = if low { libc::qos_class_t::QOS_CLASS_UTILITY } else { libc::qos_class_t::QOS_CLASS_DEFAULT };
+        libc::pthread_set_qos_class_self_np(class, 0);
     }
     #[cfg(target_os = "linux")]
-    // SAFETY: as above. Linux has 0 mean this thread, not its process.
-    unsafe {
-        libc::setpriority(libc::PRIO_PROCESS, 0, 10);
+    if low {
+        // SAFETY: as above. Linux has 0 mean this thread, not its process.
+        unsafe {
+            libc::setpriority(libc::PRIO_PROCESS, 0, 10);
+        }
     }
     #[cfg(windows)]
     // SAFETY: GetCurrentThread's pseudo-handle is always valid here.
     unsafe {
         use windows_sys::Win32::System::Threading::{
-            GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_LOWEST,
+            GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_LOWEST, THREAD_PRIORITY_NORMAL,
         };
-        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+        let priority = if low { THREAD_PRIORITY_LOWEST } else { THREAD_PRIORITY_NORMAL };
+        SetThreadPriority(GetCurrentThread(), priority);
     }
 }
 

@@ -11,14 +11,14 @@
 
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap};
-use std::fs;
-use std::io;
+use std::fs::{self, File};
+use std::io::{self, BufRead, BufReader};
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ferrite_core::activity::Roster;
-use ferrite_core::disk::{pump, rename_over};
+use ferrite_core::disk::{free_bytes, pump, rename_over};
 use ferrite_core::thread_log::page::{Page, Place};
 use ferrite_core::ThreadId;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -30,17 +30,22 @@ use super::log::Log;
 use super::track::Track;
 use super::Run;
 use crate::store::resumption::Resumption;
-use crate::store::Shared;
+#[cfg(any(test, feature = "test-support"))]
+use crate::store::worker::lock;
+use crate::store::{temp_beside, Shared};
 
-/// Which fold made an index. Another number wherever the same log would give
-/// another one: how it is folded, parted into pieces, or written down.
-/// `kept::the_fold_has_its_number` says when.
-pub(super) const FOLD: u32 = 1;
+/// Which fold made an index: another with every change to the sources it could
+/// be made by (`build.rs`), so an index that an earlier Ferrite left is never
+/// taken for one of this.
+const FOLD: &str = env!("FERRITE_FOLDS_AS");
+
+/// What an index leaves free of the disk it goes on. Its log needs that more.
+const SPARE: u64 = 256 * 1024 * 1024;
 
 /// What the file begins with.
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 struct Head {
-    fold: u32,
+    fold: String,
     /// How long a piece grew before the next began (`Cuts`).
     piece: u64,
     /// The first line it does not cover.
@@ -49,6 +54,14 @@ struct Head {
     log: String,
     /// The hash of all that follows: a power cut can leave part of it.
     rest: String,
+}
+
+impl Head {
+    /// That of an index of `log` to `end` which is written down as `rest`.
+    fn of(log: &Log, piece: u64, end: u64, rest: &[u8]) -> io::Result<Self> {
+        let log = log.fingerprint(end)?;
+        Ok(Self { fold: FOLD.into(), piece, end, log, rest: hash(&[rest]) })
+    }
 }
 
 /// An index at rest: what each Subject goes on from, and where its lines are.
@@ -149,7 +162,7 @@ impl IndexFile {
         self.due
     }
 
-    /// It could not be written where the log ended at `end`.
+    /// It is not to be written before the log goes a step on from `end`.
     pub fn put_off(&mut self, end: u64) {
         self.due = end.saturating_add(self.step);
     }
@@ -168,33 +181,30 @@ impl IndexFile {
     /// What it has, and the place that covers `log` to, if it is of `log` as
     /// it is now, cut into pieces of `piece`.
     pub fn read(&mut self, log: &Log, piece: u64) -> Option<(u64, Saved<Tracks, Resumption>)> {
+        let (end, bytes, rest) = self.good(log, piece)?;
+        let saved = serde_json::from_slice(&bytes[rest..]).ok()?;
+        self.covers(end, bytes.len());
+        Some((end, saved))
+    }
+
+    /// The place it covers `log` to, all that is in the file, and where the
+    /// index begins there, if that is of `log` (`read`).
+    fn good(&self, log: &Log, piece: u64) -> Option<(u64, Vec<u8>, usize)> {
         pump::waits();
         if self.bad {
             return None;
         }
         let bytes = fs::read(&self.path).ok()?;
-        let line = bytes.iter().position(|byte| *byte == b'\n')?;
-        let head: Head = serde_json::from_slice(&bytes[..line]).ok()?;
-        let rest = &bytes[line + 1..];
-        let end = head.end;
-        let now = Head {
-            fold: FOLD,
-            piece,
-            end,
-            log: log.fingerprint(end).ok()?,
-            rest: hash(&[rest]),
-        };
-        if head != now {
-            return None;
-        }
-        let saved = serde_json::from_slice(rest).ok()?;
-        self.covers(end, bytes.len());
-        Some((end, saved))
+        let rest = bytes.iter().position(|byte| *byte == b'\n')? + 1;
+        let head: Head = serde_json::from_slice(&bytes[..rest]).ok()?;
+        let good = Head::of(log, piece, head.end, &bytes[rest..]).ok()?;
+        (head == good).then_some((head.end, bytes, rest))
     }
 
-    /// Have it be `saved`, which covers `log` to `end`. A crash leaves the one
-    /// that was there or this, and may leave the half that was written of
-    /// this, which the next one writes over.
+    /// Have it be `saved`, which covers `log` to `end`, unless the one there
+    /// covers more or its Thread is being deleted. A crash leaves the one that
+    /// was there or this, and may leave some of this beside it, which goes as
+    /// the Thread is next opened or its index looked at (`Store::sweep_temps`).
     pub fn write(
         &mut self,
         log: &Log,
@@ -203,28 +213,56 @@ impl IndexFile {
         saved: &Saved<&Tracks, &Resumption>,
     ) -> io::Result<()> {
         pump::waits();
+        let whose = self.whose.clone();
+        let making = whose.as_ref().map(|(shared, thread)| shared.making(*thread));
+        if matches!(making, Some(None)) {
+            return Ok(());
+        }
         #[cfg(any(test, feature = "test-support"))]
-        if let Some((shared, _)) = &self.whose {
+        if let Some((shared, _)) = &whose {
             shared.faults.index_begun();
         }
         let rest = serde_json::to_vec(saved)?;
-        let head = Head {
-            fold: FOLD,
-            piece,
-            end,
-            log: log.fingerprint(end)?,
-            rest: hash(&[&rest]),
-        };
-        let mut bytes = serde_json::to_vec(&head)?;
+        let mut bytes = serde_json::to_vec(&Head::of(log, piece, end, &rest)?)?;
         bytes.push(b'\n');
         bytes.extend_from_slice(&rest);
-        // One the disk refuses is tried again once the log has grown as much.
-        self.covers(end, bytes.len());
-        let unnamed = self.path.with_extension("index.tmp");
-        fs::write(&unnamed, bytes)?;
-        rename_over(&unnamed, &self.path)?;
-        self.bad = false;
-        Ok(())
+        if self.free().is_some_and(|free| free < SPARE + bytes.len() as u64) {
+            return Err(io::Error::other("the disk is nearly full"));
+        }
+        let unnamed = temp_beside(&self.path);
+        let placed = fs::write(&unnamed, &bytes).and_then(|()| {
+            let _placing = whose.as_ref().map(|(shared, _)| shared.placing_an_index());
+            if self.covered_to().is_some_and(|there| there > end) {
+                if let Some((there, bytes, _)) = self.good(log, piece) {
+                    self.covers(there, bytes.len());
+                    return Ok(());
+                }
+            }
+            rename_over(&unnamed, &self.path)?;
+            self.covers(end, bytes.len());
+            self.bad = false;
+            Ok(())
+        });
+        // Nothing is there once it has its name.
+        let _ = fs::remove_file(&unnamed);
+        placed
+    }
+
+    /// How far the one there says it covers its log.
+    fn covered_to(&self) -> Option<u64> {
+        pump::waits();
+        let mut head = Vec::new();
+        BufReader::new(File::open(&self.path).ok()?).read_until(b'\n', &mut head).ok()?;
+        Some(serde_json::from_slice::<Head>(&head).ok()?.end)
+    }
+
+    /// The bytes free on its disk, if the system can say.
+    fn free(&self) -> Option<u64> {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(free) = self.whose.as_ref().and_then(|(shared, _)| *lock(&shared.faults.free)) {
+            return Some(free);
+        }
+        free_bytes(self.path.parent()?)
     }
 }
 

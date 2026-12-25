@@ -3,7 +3,8 @@
 //! another way, or of a log from before there were any.
 
 use std::io::{self, BufRead, BufReader};
-use std::sync::{Condvar, Mutex, PoisonError, Weak};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::JoinHandle;
 
 use ferrite_core::thread_log::{Header, SCHEMA_VERSION};
@@ -12,42 +13,66 @@ use ferrite_core::ThreadId;
 use super::worker::lock;
 use super::{Shared, Store};
 
-/// Which Thread's index is being made: its files are not deleted meanwhile.
+/// Who makes or writes an index, whichever thread that is. The Server's pump
+/// takes none of these locks.
 #[derive(Default)]
 pub(super) struct Indexing {
-    of: Mutex<Option<ThreadId>>,
+    /// The Thread each of them does it of, whose files are not deleted
+    /// meanwhile.
+    of: Mutex<Vec<ThreadId>>,
     done: Condvar,
+    /// Held while one is put in the place of another.
+    placing: Mutex<()>,
 }
 
 impl Indexing {
-    /// Wait until `thread` is not the one. A thread that is `going` will not
-    /// be again.
+    /// Wait until nobody makes that of `thread`. Nobody begins to while it is
+    /// `going`.
     pub(super) fn wait_for(&self, thread: ThreadId) {
         ferrite_core::disk::pump::waits();
         let of = lock(&self.of);
-        drop(self.done.wait_while(of, |of| *of == Some(thread)).unwrap_or_else(PoisonError::into_inner));
+        drop(self.done.wait_while(of, |of| of.contains(&thread)).unwrap_or_else(PoisonError::into_inner));
     }
 }
 
-/// `Shared::indexing` is of a Thread for as long as this is.
-struct Making<'a>(&'a Shared);
+/// One of `Indexing::of`, for as long as this is.
+pub(super) struct Making<'a> {
+    indexing: &'a Indexing,
+    thread: ThreadId,
+}
 
 impl Drop for Making<'_> {
     fn drop(&mut self) {
-        *lock(&self.0.indexing.of) = None;
-        self.0.indexing.done.notify_all();
+        let mut of = lock(&self.indexing.of);
+        let this = of.iter().position(|thread| *thread == self.thread);
+        of.swap_remove(this.expect("it was put there"));
+        drop(of);
+        self.indexing.done.notify_all();
+    }
+}
+
+impl Shared {
+    /// Have the files of `thread` kept from being deleted, unless they are
+    /// being.
+    pub(super) fn making(&self, thread: ThreadId) -> Option<Making<'_>> {
+        lock(&self.indexing.of).push(thread);
+        let making = Making { indexing: &self.indexing, thread };
+        // Asked last: whoever deletes says so first, then waits for this.
+        let going = lock(&self.going).contains(&thread);
+        (!going).then_some(making)
+    }
+
+    pub(super) fn placing_an_index(&self) -> MutexGuard<'_, ()> {
+        lock(&self.indexing.placing)
     }
 }
 
 impl Store {
     /// Make those indexes, the log that was used last first, on a thread that
-    /// gives way to every other.
+    /// gives way to every other as it reads.
     pub fn index_logs(&self) -> JoinHandle<()> {
         let store = self.clone();
-        std::thread::spawn(move || {
-            ferrite_core::spawn::give_way();
-            store.index_each();
-        })
+        std::thread::spawn(move || store.index_each())
     }
 
     fn index_each(&self) {
@@ -63,14 +88,19 @@ impl Store {
             .collect();
         logs.sort_by_key(|((_, written), _)| std::cmp::Reverse(*written));
         for (_, id) in logs {
-            let made = self.making(id).map_or(Ok(()), |_making| self.index(id));
-            if let Err(error) = made {
+            // One that panics is nothing to the others.
+            let made = catch_unwind(AssertUnwindSafe(|| self.index(id)));
+            if let Ok(Err(error)) = made {
                 ferrite_core::log!("thread {id}: its log could not be indexed: {error}");
             }
         }
     }
 
     fn index(&self, id: ThreadId) -> io::Result<()> {
+        let Some(_making) = self.shared.making(id).filter(|_| self.rests(id)) else {
+            return Ok(());
+        };
+        self.sweep_index_temps(id);
         let mut header = Vec::new();
         BufReader::new(self.read_log(id)?).read_until(b'\n', &mut header)?;
         // Whoever opens the Thread puts a newer log in its place, which cannot
@@ -79,13 +109,6 @@ impl Store {
             return Ok(());
         }
         self.pages(id, Weak::new()).save_all(|| self.rests(id))
-    }
-
-    /// Have `thread` kept from being deleted, unless it is being or is open.
-    fn making(&self, thread: ThreadId) -> Option<Making<'_>> {
-        let mut of = lock(&self.shared.indexing.of);
-        *of = self.rests(thread).then_some(thread);
-        of.map(|_| Making(&self.shared))
     }
 
     /// Whether nobody opened `thread` or is deleting it. An open Thread has
@@ -145,7 +168,7 @@ mod tests {
     fn a_thread_is_deleted_once_its_index_is_made() {
         let (store, threads) = unindexed("indexing-deleted", 2);
         let folder = store.dir().join(threads[0].to_string());
-        let making = store.making(threads[0]).unwrap();
+        let making = store.shared.making(threads[0]).unwrap();
         let deleted = store.begin_delete(threads[0], Vec::new()).unwrap();
         store.delete(threads[1]).unwrap();
         assert!(deleted.poll().is_none() && folder.exists());
@@ -210,7 +233,7 @@ mod tests {
     #[test]
     fn what_a_crash_left_of_an_index_goes_and_what_is_being_written_stays() {
         let (store, threads) = unindexed("indexing-left", 1);
-        let beside = |of: u32| index_of(&store, threads[0]).with_file_name(format!("log.index.tmp-{of}-0"));
+        let beside = |of: u32| index_of(&store, threads[0]).with_file_name(format!("log.index.tmp-{of}-left"));
         let [left, written] = [beside(0), beside(std::process::id())];
         for file in [&left, &written] {
             fs::write(file, "half").unwrap();

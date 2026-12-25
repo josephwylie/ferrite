@@ -195,7 +195,7 @@ struct Shared {
     held: std::sync::Mutex<Result<std::collections::BTreeSet<ThreadId>, String>>,
     /// The Threads being deleted: listed no more, their files still going.
     going: std::sync::Mutex<std::collections::BTreeSet<ThreadId>>,
-    /// The Thread whose index is being made (`index_logs`).
+    /// The Threads whose index is being made or written.
     indexing: indexing::Indexing,
     /// Saves what is handed over, file by file.
     lanes: Lanes,
@@ -2019,6 +2019,7 @@ impl Store {
     fn open_log(&self, id: ThreadId) -> Result<Tail, LoadError> {
         use std::io::BufRead;
         self.sweep_temps(id);
+        self.sweep_index_temps(id);
         let mut first = Vec::new();
         io::BufReader::new(self.read_log(id)?).read_until(b'\n', &mut first)?;
         let schema = serde_json::from_slice::<Header>(&first)
@@ -2151,16 +2152,23 @@ impl Store {
     /// process writes the store (its claim), and it is not mid-rewrite of a
     /// Thread it is opening, so every one of them is stale.
     fn sweep_temps(&self, id: ThreadId) {
+        self.sweep(id, |name| name.starts_with("log.jsonl.tmp-"));
+    }
+
+    /// The same of its index. A desk the Thread had before may still be writing
+    /// one, so only what another process left is stale.
+    fn sweep_index_temps(&self, id: ThreadId) {
+        let ours = format!("log.index.tmp-{}-", std::process::id());
+        self.sweep(id, |name| name.starts_with("log.index.tmp-") && !name.starts_with(&ours));
+    }
+
+    fn sweep(&self, id: ThreadId, stale: impl Fn(&str) -> bool) {
         pump::waits();
         let Ok(entries) = fs::read_dir(self.dir.join(id.to_string())) else {
             return;
         };
         for entry in entries.flatten() {
-            if entry
-                .file_name()
-                .to_string_lossy()
-                .starts_with("log.jsonl.tmp-")
-            {
+            if stale(&entry.file_name().to_string_lossy()) {
                 let _ = fs::remove_file(entry.path());
             }
         }

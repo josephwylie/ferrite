@@ -16,6 +16,7 @@ use std::time::Duration;
 
 use ferrite_core::activity::{Live, Subject};
 use ferrite_core::header::LoadError;
+use ferrite_core::spawn::giving_way;
 use ferrite_core::thread_log::page::{
     Answer, Held, Lacked, Older, Opening, Page, Place, Question, Rows, Span,
 };
@@ -167,39 +168,32 @@ impl LogPages {
 
     /// Have what was read of the log in the file of its index, if that is due.
     pub fn save(&mut self) {
-        let end = self.end;
-        if Place::at(end) < self.save_due() {
-            return;
-        }
-        if let Err(error) = self.write_index() {
-            ferrite_core::log!("the index of a log could not be saved: {error}");
-            self.file.as_mut().expect("it is due").put_off(end);
-        }
-    }
-
-    fn write_index(&mut self) -> io::Result<()> {
-        self.meet_writer()?;
-        let Some(file) = &mut self.file else {
-            return Ok(());
-        };
-        // A line that is still to be written may come to say something else.
-        if !self.index.log.is_written(self.end) {
-            file.put_off(self.end);
-            return Ok(());
-        }
-        let saved = self.index.at_rest(self.end)?;
-        file.write(&self.index.log, self.index.piece, self.end, &saved)
+        self.save_to(Place::at(self.end));
     }
 
     /// Have the index of the lines before `end` in its file, if that is due.
     pub fn save_to(&mut self, end: Place) {
-        if let Err(error) = self.read_to(end) {
-            ferrite_core::log!("the index of a log could not be made: {error}");
-            if let Some(file) = &mut self.file {
-                file.put_off(end.offset());
-            }
+        let Some(file) = self.file.as_mut().filter(|file| end.offset() >= file.due()) else {
+            return;
+        };
+        // First, so that whatever stops it, a panic too, does so once.
+        file.put_off(end.offset());
+        if let Err(error) = self.write_index(end) {
+            ferrite_core::log!("the index of a log could not be saved: {error}");
         }
-        self.save();
+    }
+
+    fn write_index(&mut self, end: Place) -> Result<(), Unread> {
+        self.read_to(end)?;
+        let Some(file) = &mut self.file else {
+            return Ok(());
+        };
+        // A line that is still to be written may come to say something else.
+        if self.index.log.is_written(self.end) {
+            let saved = self.index.at_rest(self.end)?;
+            file.write(&self.index.log, self.index.piece, self.end, &saved)?;
+        }
+        Ok(())
     }
 
     /// Have the index of all the log in its file, if that is due, as long as
@@ -207,7 +201,7 @@ impl LogPages {
     pub(super) fn save_all(&mut self, goes_on: impl Fn() -> bool) -> io::Result<()> {
         while goes_on() {
             let end = self.end;
-            self.read_on(Place::at(end + BATCH))?;
+            giving_way(|| self.read_on(Place::at(end + BATCH)))?;
             if self.end == end {
                 self.save();
                 break;
