@@ -46,6 +46,20 @@ pub(super) struct Atom {
 /// The step a browser lays an inline box out in, 1/64px.
 const LAYOUT_UNIT: Pixels = px(1. / 64.);
 
+/// The most that kerning takes in for each character, in ems. The bundled
+/// faces take in 0.105 over a long line of the pairs they kern most, and up to
+/// 0.165 for one pair, so a line is allowed one character more than it has.
+const MOST_KERNED: f32 = 0.11;
+
+/// The most that `text` may draw narrower than its characters add up to, in
+/// ems. None where they say too little: joined letters draw far narrower than
+/// each does alone, a tab only reaches the next stop, and Inter sets `=>` and
+/// its like as one arrow.
+fn most_taken_in(text: &str) -> Option<f32> {
+    let kerned = |c| matches!(c, b' '..=b'~') && !matches!(c, b'<' | b'>');
+    text.bytes().all(kerned).then(|| MOST_KERNED * (text.len() + 1) as f32)
+}
+
 /// How far a piece pushes the next one, as a browser lays an inline box out:
 /// its width rounded up to the layout unit.
 fn layout_unit(width: Pixels) -> Pixels {
@@ -165,8 +179,9 @@ impl Breaks {
     /// An atom, as the character before the one after it.
     const ATOM: char = '\u{fffc}';
 
-    /// `c`, drawn from `x`, is at `at`.
-    fn push(&mut self, c: char, in_code: bool, at: usize, x: Pixels) {
+    /// `c`, drawn from `x`, is at `at`. A line that ends with it stops drawing
+    /// at `ink_x`.
+    fn push(&mut self, c: char, in_code: bool, at: usize, x: Pixels, ink_x: Pixels) {
         let after_space = self.prev == Some(' ');
         // No line starts with the space it was wrapped at.
         let kind = if c == ' ' {
@@ -184,13 +199,15 @@ impl Breaks {
         };
         self.push_break(kind, at, x);
         self.prev = Some(c);
-        self.ink_started |= c != ' ';
+        if c != ' ' {
+            self.ink_started = true;
+            self.ink_x = ink_x;
+        }
     }
 
     fn push_break(&mut self, kind: Option<BreakKind>, at: usize, x: Pixels) {
         if self.prev != Some(' ') {
             self.ink_end = at;
-            self.ink_x = x;
         }
         if self.prev.is_some() && kind.is_some_and(|kind| kind <= self.finest) {
             self.found.push(Break {
@@ -277,12 +294,13 @@ impl Typesetter<'_> {
         let ends = breaks_after(breaks, start);
         let ends = &ends[..ends.partition_point(|end| end.ink_x - start.x <= width * 2.)];
         let guess = ends.partition_point(|end| end.ink_x - start.x <= width);
-        let taken_in = self.text.font_size / 2.;
+        let em = self.text.font_size;
         let mut longest: Option<(Break, Drawn)> = None;
         last_fitting(ends.len(), guess.saturating_sub(1), |ix| {
             let end = ends[ix];
             if let Some((fitting, drawn)) = &longest
-                && drawn.width + (end.ink_x - fitting.ink_x) > width + taken_in
+                && let Some(taken_in) = most_taken_in(&self.text.text[fitting.ink_end..end.ink_end])
+                && drawn.width + (end.ink_x - fitting.ink_x) > width + em * taken_in
             {
                 return false;
             }
@@ -325,12 +343,14 @@ impl Typesetter<'_> {
                     && text.atoms[atom].range.start <= at
                 {
                     if text.atoms[atom].range.start == at {
-                        breaks.push(Breaks::ATOM, false, at, x);
-                        x += self.atom_size(atom).width;
+                        let end = x + self.atom_size(atom).width;
+                        breaks.push(Breaks::ATOM, false, at, x, end);
+                        x = end;
                     }
                 } else if !text.joins(c, at) {
-                    breaks.push(c, span.code, at, x);
-                    x += face.width_for_char(c);
+                    let end = x + face.width_for_char(c);
+                    breaks.push(c, span.code, at, x, end + pad);
+                    x = end;
                 }
             }
             x += pad;
