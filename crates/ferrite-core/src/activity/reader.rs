@@ -474,6 +474,7 @@ impl Reader {
             Look::Rows(rows) => Some(*rows.start()).filter(|row| !self.covers(&subject, *row)),
             Look::To(row) => Some(*row),
         };
+        let scrolls = matches!(look, Look::Rows(_)) && lands.is_some();
         let shown = self.shown.get_mut(&subject).expect("just seen");
         match look {
             Look::End => shown.looks = None,
@@ -483,8 +484,13 @@ impl Reader {
         let went = std::mem::replace(&mut shown.lands, lands);
         self.land(&subject);
         if self.shown[&subject].lands != went {
-            // The answer on its way is to another jump, or to none.
-            self.void();
+            match scrolls && went.is_some() {
+                // Each step over rows not here yet names another. The answer
+                // on its way comes first, or none would until they end.
+                true => self.due = true,
+                // It is to another jump, or to none.
+                false => self.void(),
+            }
         }
         self.let_go(&subject);
         self.due |= self.lacks(&subject);
