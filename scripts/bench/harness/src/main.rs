@@ -218,6 +218,11 @@ const METRICS: &[Metric] = &[
                 run: || scenarios::switch(fixture::delegating_history(), Before::Unindexed),
             },
             Case {
+                name: "child180mb-indexing",
+                what: "the same, clicked while the Server's sweep makes its index",
+                run: || scenarios::switch(fixture::delegating_history(), Before::Indexing),
+            },
+            Case {
                 name: "child180mb-warm",
                 what: "the same log, warm: the Server has its index",
                 run: || scenarios::switch(fixture::delegating_history(), Before::Revived),

@@ -7,6 +7,9 @@
 //! here, and with those far from its window let go.
 //! `history-check kept <copy>`: the first again, of a log opened by the index
 //! kept beside it, which it writes there: give it a copy.
+//! `history-check grow <log> <copy> <from>`: what it costs to keep the index
+//! beside a log as that grows. It writes the first `from` MB to `copy`, then
+//! the rest line by line.
 //! Prints counts and sizes, never what was said.
 //!
 //!     cargo run --release -p ferrite-engine --features test-support \
@@ -97,6 +100,20 @@ fn kept(log: &Path) -> Result<bool, Box<dyn Error>> {
         written.as_secs_f64() * 1e3,
     );
     pages(history)
+}
+
+fn grow(log: &Path, copy: &Path, from: f64) -> Result<(), Box<dyn Error>> {
+    let check::Growth { grew, read, saves, written } = check::grow(log, copy, (from * 1e6) as u64)?;
+    let grew_mib = grew as f64 / f64::from(1 << 20);
+    let took: Duration = saves.iter().sum();
+    println!(
+        "a MiB of log    {:.3} MiB of index written, {:.2} ms to save it, {:.2} ms to read on ({grew_mib:.1} MiB)",
+        written as f64 / grew as f64,
+        took.as_secs_f64() * 1e3 / grew_mib,
+        read.as_secs_f64() * 1e3 / grew_mib,
+    );
+    print("a save", saves);
+    Ok(())
 }
 
 fn pages(mut history: LogPages) -> Result<bool, Box<dyn Error>> {
@@ -261,11 +278,14 @@ fn reread(history: &mut LogPages, reader: &mut Reader) -> Result<(), Box<dyn Err
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let done = match &args[..] {
-        [] => Err("usage: history-check [live|kept|scroll] <log.jsonl>...".into()),
+        [] => Err("usage: history-check [live|kept|scroll|grow] <log.jsonl>...".into()),
         [mode, log, copy, share, pages] if mode == "live" => {
             let [log, copy] = [log, copy].map(Path::new);
             let (share, pages) = (share.parse().unwrap(), pages.parse().unwrap());
             live(log, copy, share, pages).map(|()| true)
+        }
+        [mode, log, copy, from] if mode == "grow" => {
+            grow(Path::new(log), Path::new(copy), from.parse().unwrap()).map(|()| true)
         }
         [mode, log] if mode == "kept" => kept(Path::new(log)),
         [mode, log] if mode == "scroll" => scroll(Path::new(log)).map(|()| true),

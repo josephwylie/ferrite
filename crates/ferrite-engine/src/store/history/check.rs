@@ -505,6 +505,57 @@ pub fn kept(log: &Path) -> Result<(LogPages, [Duration; 2], u64), LoadError> {
     Ok((history, [read, written], len))
 }
 
+/// What it costs to keep the index of a log while that grows.
+#[derive(Debug, Default)]
+pub struct Growth {
+    /// How much longer the log is.
+    pub grew: u64,
+    /// How long it took to read on, and each save.
+    pub read: Duration,
+    pub saves: Vec<Duration>,
+    /// How much was written of the index.
+    pub written: u64,
+}
+
+/// Have the log at `copy`, which has the first `from` bytes of `log`, grow by
+/// the rest of its lines, and its index be saved as a desk does.
+pub fn grow(log: &Path, copy: &Path, from: u64) -> io::Result<Growth> {
+    ferrite_core::disk::pump::waits();
+    let whole = std::fs::read(log)?;
+    let ends = whole.split_inclusive(|byte| *byte == b'\n').scan(0, |end, line| {
+        *end += line.len();
+        Some(*end)
+    });
+    // About what a stream writes between two passes of the pump.
+    let mut ends = ends.filter(|end| *end as u64 >= from).step_by(8);
+    let mut at = ends.next().unwrap_or(whole.len());
+    std::fs::write(copy, &whole[..at])?;
+    let mut grown = std::fs::OpenOptions::new().append(true).open(copy)?;
+    let mut history = LogPages {
+        file: Some(IndexFile::beside(copy, crate::store::INDEX_STEP, None)),
+        ..LogPages::of(LogFile::at(copy), Weak::new(), CUTS)
+    };
+    history.read_on(END)?;
+    history.save();
+    let mut growth = Growth::default();
+    for end in ends {
+        io::Write::write_all(&mut grown, &whole[at..end])?;
+        growth.grew += (end - at) as u64;
+        at = end;
+        let began = Instant::now();
+        history.read_on(END)?;
+        growth.read += began.elapsed();
+        if Place::at(history.end) < history.save_due() {
+            continue;
+        }
+        let began = Instant::now();
+        history.save();
+        growth.saves.push(began.elapsed());
+        growth.written += std::fs::metadata(copy.with_file_name("log.index"))?.len();
+    }
+    Ok(growth)
+}
+
 /// `sent` as it comes out of a link.
 #[cfg(test)]
 pub(super) fn linked<T: serde::Serialize + serde::de::DeserializeOwned>(sent: T) -> io::Result<T> {

@@ -511,7 +511,12 @@ pub enum Before {
     Parked,
     /// The same, and there is no index.
     Unindexed,
+    /// The same, and the Server began to make it `SWEPT_FOR` ago.
+    Indexing,
 }
+
+/// Less than a sweep of `delegating_history` takes.
+const SWEPT_FOR: Duration = Duration::from_millis(300);
 
 /// A window beside `kept`'s long Thread, which it does not show yet.
 struct Beside {
@@ -522,6 +527,7 @@ struct Beside {
     /// The words that end its last answer, and that answer's turn.
     marker: String,
     log_bytes: u64,
+    store: PathBuf,
 }
 
 fn beside(kept: &Path, before: Before) -> Beside {
@@ -553,7 +559,7 @@ fn beside(kept: &Path, before: Before) -> Beside {
         window.click("nav-shelf-parked");
         window.run_for(Duration::from_millis(1_000));
     }
-    Beside { window, server, witness, long, marker, log_bytes }
+    Beside { window, server, witness, long, marker, log_bytes, store }
 }
 
 /// What a click took until what it asks for was drawn.
@@ -601,7 +607,7 @@ impl Click {
 }
 
 pub fn switch(kept: PathBuf, before: Before) -> Sample {
-    let Beside { mut window, server, witness, long, marker, log_bytes } = beside(&kept, before);
+    let Beside { mut window, mut server, witness, long, marker, log_bytes, store } = beside(&kept, before);
     let mut sample = Sample::default();
     if window.answer_shows(&marker) {
         eprintln!("bench: the long Thread was drawn before the switch");
@@ -609,6 +615,14 @@ pub fn switch(kept: PathBuf, before: Before) -> Sample {
     }
     window.shot("switch-before");
     let this = std::process::id();
+    if before == Before::Indexing {
+        server.index_logs();
+        window.run_for(SWEPT_FOR);
+        if store.join(long.to_string()).join("log.index").exists() {
+            eprintln!("bench: the index was made before the click");
+            sample.errors += 1;
+        }
+    }
     let opened = (before != Before::Revived).then(|| {
         let load = threads::Load::of(server.id());
         std::thread::spawn(move || (first_open(witness, long), load.busiest_ms()))
