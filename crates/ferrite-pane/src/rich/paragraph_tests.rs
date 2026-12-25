@@ -797,11 +797,15 @@ impl gpui::Render for Bubble {
 
 /// Text that draws narrower than its characters add up to is not wrapped in a
 /// box as wide as it draws, in `WideCode` and in the platform's own fonts.
+/// macOS makes its platform on the main thread only, which no test runs on.
 #[test]
 fn a_box_that_shrinks_to_its_words_keeps_them_on_one_line() {
     let mut wrapped = Vec::new();
+    let wide_code: std::sync::Arc<dyn gpui::PlatformTextSystem> =
+        std::sync::Arc::new(WideCode::default());
     for (fonts, system) in [
-        ("WideCode", std::sync::Arc::new(WideCode::default()) as _),
+        ("WideCode", wide_code),
+        #[cfg(not(target_os = "macos"))]
         ("the platform", gpui::platform::current_platform(true).text_system()),
     ] {
         let mut cx = gpui::HeadlessAppContext::new(system);
