@@ -23,10 +23,14 @@
 //! - Review threads' long tails are read again on every read that asks for
 //!   remarks: T3 caches them between reads to save requests. What is news
 //!   is the same.
+//! - A check the base branch requires and the head has not reported reads
+//!   as a pending required check: T3 takes the required checks to be the
+//!   reported ones, and tells they passed before the rest exist.
 
 use super::{Check, CheckStatus, Mergeable, QueueRemoval, Reading, Remark};
 use ferrite_core::pull_request::PrState;
 use serde_json::{json, Value};
+use std::collections::HashSet;
 
 /// Pages of one connection read before a read is called incomplete (T3's
 /// `REVIEW_THREAD_PAGES`).
@@ -190,6 +194,11 @@ pub fn reading(
             checks = with_workflow_runs(checks, &pr, head, repository, rest)?;
         }
     }
+    // A head with no check at all stays empty, which is news of its own
+    // (`Change::NoChecks`).
+    if checks.iter().any(|check| !check.placeholder) {
+        checks.extend(unreported_checks(&pr["baseRef"], &contexts));
+    }
     // A failed remarks page leaves them unread, as T3's `readRemarks`
     // does: the checks still reach the evaluator.
     let remarks = match remarks {
@@ -278,10 +287,41 @@ struct Entry {
     at: Option<i64>,
 }
 
-/// One context: an Actions job (`name`) or a posted commit status
-/// (`context`). One with no name at all is dropped.
+/// A context's name: an Actions job's `name`, or a posted commit status's
+/// `context`.
+fn context_name(node: &Value) -> Option<String> {
+    text(node, "name").or_else(|| text(node, "context"))
+}
+
+/// The checks `base` requires, by branch protection or a ruleset, that
+/// none of `contexts` reports yet, each pending: GitHub creates a job only
+/// once those it needs have finished. None where GitHub does not show the
+/// rule.
+fn unreported_checks(base: &Value, contexts: &[Value]) -> Vec<Check> {
+    let list = |value: &Value| value.as_array().cloned().unwrap_or_default();
+    let protection = list(&base["branchProtectionRule"]["requiredStatusCheckContexts"]);
+    let rulesets = nodes(&base["rules"])
+        .flat_map(|rule| list(&rule["parameters"]["requiredStatusChecks"]))
+        .map(|check| check["context"].clone());
+    let mut known: HashSet<String> = contexts.iter().filter_map(context_name).collect();
+    protection
+        .into_iter()
+        .chain(rulesets)
+        .filter_map(|name| Some(name.as_str()?.to_string()))
+        .filter(|name| known.insert(name.clone()))
+        .map(|name| Check {
+            name,
+            status: CheckStatus::Pending,
+            url: None,
+            required: true,
+            placeholder: false,
+        })
+        .collect()
+}
+
+/// One context as a check. One with no name at all is dropped.
 fn check_entry(node: &Value) -> Option<Entry> {
-    let name = text(node, "name").or_else(|| text(node, "context"))?;
+    let name = context_name(node)?;
     let status = check_status(node);
     let at = if status == CheckStatus::Pending {
         Some(i64::MAX)
@@ -605,6 +645,10 @@ pub const WATCH_READ: &str = r#"query PullRequestWatch($owner: String!, $name: S
       headRefOid
       headRefName
       baseRefName
+      baseRef {
+        branchProtectionRule { requiredStatusCheckContexts }
+        rules(first: 100) { nodes { parameters { ... on RequiredStatusChecksParameters { requiredStatusChecks { context } } } } }
+      }
       isCrossRepository
       headRepositoryOwner { login }
       author { login }
