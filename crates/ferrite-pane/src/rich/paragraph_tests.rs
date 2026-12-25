@@ -860,7 +860,7 @@ const WRAPPED: [(&str, &str); 3] = [
 
 fn selected(cx: &mut VisualTestContext) -> String {
     cx.update(|_, cx| {
-        let state = &cx.global::<testing::Views>().0["file-link-fixture"].0;
+        let state = testing::view("file-link-fixture", cx).unwrap();
         state.read(cx).selected_text().trim().to_owned()
     })
 }
