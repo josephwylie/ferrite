@@ -43,9 +43,10 @@ impl Log {
         }
     }
 
-    /// Open its file, unless it is.
+    /// Open its file, unless it is and no read of it failed.
     pub fn open(&mut self) -> io::Result<()> {
-        if self.file.is_none() {
+        if self.file.as_ref().is_none_or(|file| file.failed.get()) {
+            self.file = None;
             let file = self.on_disk.open()?;
             self.header = header_of(&file)?;
             self.file = Some(file);
