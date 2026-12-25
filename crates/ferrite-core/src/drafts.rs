@@ -73,31 +73,26 @@ impl Drafts {
     /// Thread, which the operator can clear. The first version stored one
     /// string per Thread; those are imported here, the only place that text
     /// is split into parts, and the file is rewritten in the current
-    /// version.
+    /// version. Of any other version, a later one too, the words are kept
+    /// and the rows they cite are not: it may name those otherwise.
     pub fn load(dir: &Path) -> Self {
         let Ok(bytes) = fs::read(dir.join(Self::FILE)) else {
             return Self::default();
         };
-        if let Ok(mut stored) = serde_json::from_slice::<Stored>(&bytes) {
-            if stored.version < Self::VERSION {
-                let fresh = stored.fresh.iter_mut().map(|draft| &mut draft.content);
-                for content in stored.threads.iter_mut().map(|draft| &mut draft.content).chain(fresh) {
-                    // It names the row otherwise.
-                    content.replies.iter_mut().for_each(|reply| reply.source = None);
-                }
-            }
+        if let Ok(stored) = serde_json::from_slice::<Stored>(&bytes) {
             let threads = stored
                 .threads
                 .into_iter()
                 .map(|stored| (stored.thread, stored.content));
-            return Self::with(threads, stored.fresh);
+            let drafts = Self::with(threads, stored.fresh);
+            return if stored.version == Self::VERSION { drafts } else { drafts.citing_no_row() };
         }
         if let Ok(stored) = serde_json::from_slice::<Version2>(&bytes) {
             let threads = stored
                 .threads
                 .into_iter()
                 .map(|(thread, content)| (this_computers(thread), content));
-            return Self::with(threads, stored.fresh);
+            return Self::with(threads, stored.fresh).citing_no_row();
         }
         let Ok(legacy) = serde_json::from_slice::<BTreeMap<ThreadId, String>>(&bytes) else {
             return Self::default();
@@ -128,6 +123,14 @@ impl Drafts {
                 .map(|(at, draft)| (DraftId::new(at as u64), draft))
                 .collect(),
         }
+    }
+
+    fn citing_no_row(mut self) -> Self {
+        let fresh = self.fresh.values_mut().map(|draft| &mut draft.content);
+        for content in self.threads.values_mut().chain(fresh) {
+            content.replies.iter_mut().for_each(|reply| reply.source = None);
+        }
+        self
     }
 
     /// Write `<dir>/drafts.json`, creating `dir` if needed, so that a crash
@@ -455,11 +458,11 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// The third version names the row a passage was cited from by another
-    /// count, which would lead to a wrong one. The words stay.
+    /// Another version may name the row a passage was cited from otherwise,
+    /// which would lead to a wrong one. The words stay.
     #[test]
-    fn a_draft_from_before_rows_were_named_as_now_cites_no_row() {
-        let dir = scratch("version3");
+    fn a_draft_of_another_version_keeps_its_words_and_cites_no_row() {
+        let dir = scratch("versions");
         let cited = |text: &str| DraftContent {
             replies: vec![Reply::new("quoted", "why").cited_from(Source {
                 thread: ThreadId::new(3),
@@ -475,11 +478,15 @@ mod tests {
         let file = dir.join(Drafts::FILE);
         let saved = fs::read_to_string(&file).unwrap();
         let version = format!("\"version\":{}", Drafts::VERSION);
-        fs::write(&file, saved.replacen(&version, "\"version\":3", 1)).unwrap();
-        let kept = Drafts::load(&dir);
-        let content = kept.thread(&here(3)).unwrap();
-        assert_eq!(content.text, "left here");
-        assert_eq!(content.replies, [Reply::new("quoted", "why")]);
+        let other = |other: u32| saved.replacen(&version, &format!("\"version\":{other}"), 1);
+        let bare_ids = r#"{"version":2,"threads":{"3":{"text":"left here","files":[],"replies":[{"quote":"quoted","text":"why","source":{"thread":3,"block":7}}],"review":[],"annotations":[],"chips":[]}},"fresh":[]}"#;
+        for written in [bare_ids.into(), other(3), other(Drafts::VERSION + 1)] {
+            fs::write(&file, &written).unwrap();
+            let kept = Drafts::load(&dir);
+            let content = kept.thread(&here(3)).unwrap();
+            assert_eq!(content.text, "left here", "{written}");
+            assert_eq!(content.replies, [Reply::new("quoted", "why")], "{written}");
+        }
         fs::remove_dir_all(&dir).unwrap();
     }
 
