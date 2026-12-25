@@ -307,7 +307,11 @@ fn a_restart_the_disk_holds_up_carries_on_here() {
         Tuning::default(),
         Box::new(|server| {
             server.quiesce = Duration::from_millis(50);
-            server.apart(move || Ok::<_, String>(drop(saves.recv())), |_, _| {});
+            let save = move || {
+                let _ = saves.recv();
+                Ok::<_, String>(())
+            };
+            server.apart(save, |_, _| {});
         }),
     );
     let mut window = attach(&harness.address);

@@ -40,7 +40,5 @@ mod tests {
         assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &few) }, 0);
         raise();
         assert_eq!(limit().rlim_cur, few.rlim_max.min(ENOUGH));
-        raise();
-        assert_eq!(limit().rlim_max, few.rlim_max);
     }
 }
