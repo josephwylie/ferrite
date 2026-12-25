@@ -93,8 +93,12 @@ pub fn index(store: &Path) {
 
 /// The process body of `index`.
 pub fn index_here(store: &Path) {
-    let store = Store::open(store).expect("open the Store");
-    store.index_logs().join().expect("index its logs");
+    let opened = Store::open(store).expect("open the Store");
+    opened.index_logs().join().expect("index its logs");
+    // Its first opening upgrades a log of an earlier schema, and is timed then.
+    let made = opened.thread_ids().expect("list the Threads").into_iter();
+    let mut made = made.map(|thread| store.join(thread.to_string()).join("log.index").exists());
+    assert!(made.all(|made| made), "a log has no index: delete the fixture, which is of an earlier schema");
 }
 
 pub type Feeds = Arc<Mutex<HashMap<ThreadId, Sender<SessionEvent>>>>;
