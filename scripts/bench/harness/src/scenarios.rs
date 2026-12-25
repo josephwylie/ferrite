@@ -289,8 +289,8 @@ const DRAGGED_FRAMES: usize = 120;
 /// How far the edge moves from one frame to the next.
 const DRAG_STEP: f32 = 4.;
 
-/// Drags the Panel's edge under `transcript`, so its column is another width
-/// in every frame.
+/// Drags the Panel's edge under `transcript`, and times the frames that gave
+/// its column another width.
 pub fn resize(transcript: Transcript) -> Sample {
     let Streaming { mut window, errors, .. } = seed(transcript, 0);
     let column = |window: &mut Window| f32::from(window.bounds("transcript-answer").expect("the answer").size.width);

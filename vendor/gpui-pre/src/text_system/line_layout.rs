@@ -736,7 +736,7 @@ impl LineLayoutCache {
                 runs: SmallVec::from(runs),
                 pads: pads.iter().cloned().collect(),
                 wrap_width: None,
-                    force_width,
+                force_width,
             });
             let layout = Arc::new(layout);
             current_frame.lines.insert(key.clone(), layout.clone());
