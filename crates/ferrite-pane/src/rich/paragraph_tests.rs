@@ -708,6 +708,29 @@ fn an_unbroken_run_costs_no_more_a_line_when_it_is_longer() {
     }
 }
 
+/// A column's new width, as its Pane's edge is dragged, shapes each line about
+/// once: seldom a second time to see that one more word does not fit.
+#[test]
+fn a_new_width_shapes_each_line_about_once() {
+    // No two lines of it are alike, so none is shaped for another.
+    let source = (100..700)
+        .map(|word| match word % 10 {
+            0 => format!("`code_{word}` "),
+            _ => format!("{}{word} ", &"windows"[..word % 7]),
+        })
+        .collect::<String>();
+    let mut column = Column::open(&source);
+    let widths = (0..10).flat_map(|step| [400 + 7 * step, 600 - 7 * step]).collect::<Vec<_>>();
+    let mut bytes = 0;
+    for &width in &widths {
+        column.font.shaped.lock().unwrap().clear();
+        column.at(width as f32);
+        bytes += column.font.shaped.lock().unwrap().iter().map(String::len).sum::<usize>();
+    }
+    let times = bytes as f32 / (source.len() * widths.len()) as f32;
+    assert!((0.8..1.5).contains(&times), "each letter is shaped {times} times for a width");
+}
+
 /// The letters of a line stand on one baseline, whatever faces are on it, and
 /// a file chip that joins a line moves the text under it only by what its own
 /// line grows (`theme::file_chip_line`).

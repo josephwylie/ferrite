@@ -300,8 +300,9 @@ pub fn resize(transcript: Transcript) -> Sample {
     let mut frames = Vec::new();
     let mut width = column(&mut window);
     for frame in 0..DRAGGED_FRAMES {
-        // 60 px one way and back, over and over.
-        let step = if frame / 15 % 2 == 0 { DRAG_STEP } else { -DRAG_STEP };
+        // 24 px in and out again, over and over: further in the Pane has its
+        // least width.
+        let step = if frame / 6 % 2 == 0 { -DRAG_STEP } else { DRAG_STEP };
         pointer.x += gpui::px(step);
         let busy = window.pointer(Pointer::Drag, pointer) + window.step().busy();
         let now = column(&mut window);
