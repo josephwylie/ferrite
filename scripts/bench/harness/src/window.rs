@@ -135,6 +135,13 @@ pub struct Window {
     synced: Instant,
 }
 
+#[derive(Clone, Copy)]
+pub enum Pointer {
+    Down,
+    Drag,
+    Up,
+}
+
 /// gpui's test-support build draws a dirty window when the update that
 /// dirtied it flushes, so each part includes the draws it caused.
 #[derive(Clone, Copy, Default)]
@@ -247,10 +254,9 @@ impl Window {
             .expect("the off-screen window stands")
     }
 
+    /// `words` may break over two of the answer's lines.
     pub fn answer_shows(&mut self, words: &str) -> bool {
-        self.text("transcript-answer")
-            .iter()
-            .any(|line| line.contains(words))
+        self.text("transcript-answer").concat().contains(words)
     }
 
     /// A key going down, and the text it types when nothing binds it, as the
@@ -316,6 +322,40 @@ impl Window {
             self.run_for(Duration::from_millis(30));
         }
         false
+    }
+
+    /// The left button going down, moving held, or let go, and the draw it
+    /// causes.
+    pub fn pointer(&mut self, does: Pointer, position: gpui::Point<Pixels>) -> Duration {
+        let button = MouseButton::Left;
+        let modifiers = Modifiers::default();
+        let event = match does {
+            Pointer::Down => PlatformInput::MouseDown(MouseDownEvent {
+                button,
+                position,
+                modifiers,
+                click_count: 1,
+                first_mouse: false,
+            }),
+            Pointer::Drag => PlatformInput::MouseMove(MouseMoveEvent {
+                position,
+                pressed_button: Some(button),
+                modifiers,
+            }),
+            Pointer::Up => PlatformInput::MouseUp(MouseUpEvent {
+                button,
+                position,
+                modifiers,
+                click_count: 1,
+            }),
+        };
+        let started = Instant::now();
+        self.cx
+            .update_window(self.window, |_, window, cx| {
+                window.dispatch_event(event, cx);
+            })
+            .expect("the off-screen window stands");
+        started.elapsed()
     }
 
     pub fn click(&mut self, selector: &str) -> bool {
