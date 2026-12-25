@@ -280,6 +280,129 @@ fn a_forks_run_awaiting_approval_is_an_action_required_check() {
     );
 }
 
+fn job(name: &str, conclusion: Option<&str>, required: bool) -> Value {
+    json!({
+        "name": name, "conclusion": conclusion, "isRequired": required,
+        "status": if conclusion.is_some() { "COMPLETED" } else { "IN_PROGRESS" },
+        "detailsUrl": "https://github.com/o/r/actions/runs/7/job/1",
+        "checkSuite": { "workflowRun": { "workflow": { "name": "CI" } } }
+    })
+}
+
+fn protected() -> Value {
+    json!({
+        "branchProtectionRule": { "requiredStatusCheckContexts": ["macOS (Metal)", "Windows (DirectX 11)"] },
+        "rules": { "nodes": [] }
+    })
+}
+
+/// A PR into a branch with these rules, whose head reports `jobs`.
+fn read_into(base: Value, jobs: Vec<Value>) -> Reading {
+    let (_, mut ask) = script(vec![pr(json!({
+        "baseRef": base,
+        "commits": { "nodes": [{ "commit": { "statusCheckRollup": { "contexts": page(jobs, None) } } }] },
+    }))]);
+    reading("o/r", 1, true, &mut ask, &mut no_runs).expect("a PR")
+}
+
+// regression: GitHub creates a summary job only once the job it needs has
+// finished, and the watch told the gate had passed without it.
+#[test]
+fn a_required_check_the_head_has_not_reported_holds_the_gate() {
+    let windows = || job("Windows (DirectX 11)", Some("SKIPPED"), true);
+    let tests = |conclusion| job("macOS checks and tests", conclusion, false);
+    let summary = |conclusion| job("macOS (Metal)", Some(conclusion), true);
+
+    let mut cursor = watch();
+    for conclusion in [None, None, Some("SUCCESS")] {
+        let report = ev(&cursor, &read_into(protected(), vec![windows(), tests(conclusion)]));
+        assert_eq!(report.changes, []);
+        assert!(report.next.checks_pending, "the Thread keeps waiting");
+        cursor = report.next;
+    }
+
+    let green = read_into(protected(), vec![windows(), tests(Some("SUCCESS")), summary("SUCCESS")]);
+    let pass = ev(&cursor, &green);
+    assert_eq!(pass.changes, [passed(2, true)]);
+    assert!(wake(1, PR_1, &pass)
+        .text
+        .contains("\n- All 2 required checks passed on abc.\n"));
+    assert!(!pass.next.checks_pending);
+    assert_eq!(changes(&pass.next, &green), []);
+
+    let red = read_into(protected(), vec![windows(), tests(Some("SUCCESS")), summary("FAILURE")]);
+    let failure = ev(&cursor, &red);
+    assert!(
+        matches!(&failure.changes[..], [Change::ChecksFailed(failed)] if failed[0].name == "macOS (Metal)")
+    );
+}
+
+#[test]
+fn a_ruleset_requires_checks_as_branch_protection_does() {
+    let ruleset = json!({
+        "branchProtectionRule": null,
+        "rules": { "nodes": [
+            { "type": "DELETION", "parameters": null },
+            { "type": "PULL_REQUEST", "parameters": {} },
+            { "type": "REQUIRED_STATUS_CHECKS", "parameters": { "requiredStatusChecks": [{ "context": "gate" }, { "context": "lint" }] } }
+        ] }
+    });
+    let read = read_into(ruleset, vec![job("lint", Some("SUCCESS"), true)]);
+    assert_eq!(changes(&watch(), &read), []);
+    let gate: Vec<(&str, CheckStatus)> = read
+        .checks
+        .iter()
+        .filter(|c| c.required)
+        .map(|c| (c.name.as_str(), c.status))
+        .collect();
+    assert_eq!(gate, [("lint", Success), ("gate", Pending)]);
+}
+
+#[test]
+fn the_reported_checks_are_the_gate_where_github_shows_no_rule() {
+    let hidden = json!({ "branchProtectionRule": null, "rules": { "nodes": [] } });
+    for base in [hidden, Value::Null] {
+        let read = read_into(
+            base,
+            vec![
+                job("Windows (DirectX 11)", Some("SKIPPED"), true),
+                job("macOS checks and tests", None, false),
+            ],
+        );
+        assert_eq!(changes(&watch(), &read), [passed(1, true)]);
+    }
+}
+
+/// Two workflows' jobs of one name are listed by workflow, and both answer
+/// for the required name.
+#[test]
+fn a_required_check_two_workflows_report_is_not_awaited() {
+    let mut docs = job("macOS (Metal)", Some("SUCCESS"), true);
+    docs["checkSuite"]["workflowRun"]["workflow"]["name"] = json!("Docs");
+    let read = read_into(
+        protected(),
+        vec![
+            job("macOS (Metal)", Some("SUCCESS"), true),
+            docs,
+            job("Windows (DirectX 11)", Some("SUCCESS"), true),
+        ],
+    );
+    assert_eq!(changes(&watch(), &read), [passed(3, true)]);
+}
+
+/// A head no check has reported on is still told as one, whatever its
+/// branch requires.
+#[test]
+fn a_protected_branch_still_hears_that_no_checks_reported() {
+    let read = read_into(protected(), Vec::new());
+    let waiting = evaluate(&baseline(), &read, 0);
+    assert_eq!(waiting.changes, []);
+    assert_eq!(
+        evaluate(&waiting.next, &read, NO_CHECKS_MS).changes,
+        [Change::NoChecks { minutes: 15 }]
+    );
+}
+
 #[test]
 fn a_missing_pull_request_is_refused() {
     let (_, mut ask) = script(vec![json!({
