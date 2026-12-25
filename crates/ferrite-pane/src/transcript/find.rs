@@ -12,10 +12,12 @@
 //! painted, the active occurrence reports where (`FindReport::revealed`) and
 //! the view settles it a third of the way down.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ops::RangeInclusive;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use ferrite_core::search::{Needle, Occurrences};
+use ferrite_core::thread_log::page::Place;
 use ferrite_core::transcript::BlockId;
 use gpui::{prelude::*, AnyElement, Context, Window};
 
@@ -55,6 +57,26 @@ pub(super) fn painted(
         }
     }
     found
+}
+
+/// What a bar asks its Server to count. No two are alike, so an answer says
+/// which one it is to, whatever the bar has looked for since.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FindQuestion {
+    number: u64,
+    needle: Needle,
+}
+
+static ASKED: AtomicU64 = AtomicU64::new(0);
+
+impl FindQuestion {
+    fn new(needle: Needle) -> Self {
+        Self { number: ASKED.fetch_add(1, Ordering::Relaxed), needle }
+    }
+
+    pub fn needle(&self) -> &Needle {
+        &self.needle
+    }
 }
 
 /// The open bar and what it needs between frames.
@@ -105,11 +127,50 @@ impl Said {
 enum Whole {
     /// Not asked for: all of it is here, or nothing is looked for.
     Unasked,
-    Coming(Needle),
-    /// Nothing the Thread says after it was read is in it: the rows here say
-    /// that themselves.
-    Told(Needle, Occurrences),
+    Coming(FindQuestion),
+    Told(Told),
     Unread(Needle),
+}
+
+/// What the Server counted, and what the rows drawn here said after that.
+struct Told {
+    needle: Needle,
+    said: Occurrences,
+    /// By its first Block, the last Block of each row said since and how often
+    /// it says the needle: kept once the row is let go of.
+    since: BTreeMap<BlockId, (BlockId, usize)>,
+    /// All to here is counted.
+    to: Place,
+}
+
+/// The Blocks drawn here, and whether they go on to the last there is.
+struct Here {
+    blocks: RangeInclusive<BlockId>,
+    ends: bool,
+}
+
+impl Told {
+    fn new(needle: Needle, said: Occurrences) -> Self {
+        Self { needle, to: said.read, said, since: BTreeMap::new() }
+    }
+
+    /// Count what `drawn`, the rows of `here`, say that the Server did not.
+    fn hear(&mut self, drawn: &[Said], here: &Here) {
+        let (first, last) = (here.blocks.start(), here.blocks.end());
+        self.since.retain(|start, (end, _)| *end < *first || (*start > *last && !here.ends));
+        let since = drawn.partition_point(|said| said.row.end().line() <= self.said.read);
+        self.since.extend(drawn[since..].iter().map(|said| (*said.row.start(), (*said.row.end(), said.count()))));
+        if first.line() <= self.to {
+            self.to = self.to.max(last.line());
+        }
+    }
+
+    fn units(&self) -> impl Iterator<Item = (BlockId, usize)> + '_ {
+        let rows = &self.said.rows;
+        let since = self.since.first_key_value();
+        let told = since.map_or(rows.len(), |(first, _)| rows.partition_point(|(row, _)| row < first));
+        rows[..told].iter().copied().chain(self.since.iter().map(|(row, (_, count))| (*row, *count)))
+    }
 }
 
 impl Whole {
@@ -117,25 +178,26 @@ impl Whole {
     fn is_of(&self, needle: &Needle) -> bool {
         match self {
             Self::Unasked => false,
-            Self::Coming(of) | Self::Told(of, _) | Self::Unread(of) => of == needle,
+            Self::Coming(FindQuestion { needle: of, .. }) | Self::Told(Told { needle: of, .. }) | Self::Unread(of) => {
+                of == needle
+            }
         }
     }
 }
 
 impl TranscriptFind {
-    /// The rows to count in: those here, or where `whole` is told, its own,
-    /// which are the same however many of them are here, and after those what
-    /// was said since.
-    fn count(&mut self) {
-        let here = |said: &Said| (*said.row.start(), said.count());
-        self.units = match &self.whole {
-            Whole::Told(_, Occurrences { read, rows }) => {
-                let since = self.drawn.partition_point(|said| said.row.end().line() <= *read);
-                let since = &self.drawn[since..];
-                let told = since.first().map_or(rows.len(), |first| rows.partition_point(|(row, _)| row < first.row.start()));
-                rows[..told].iter().copied().chain(since.iter().map(here)).collect()
+    /// The rows to count in: those here, or where `whole` is told, its own and
+    /// after those what was said since, which are the same however many of them
+    /// are here.
+    fn count(&mut self, here: Option<&Here>) {
+        self.units = match &mut self.whole {
+            Whole::Told(told) => {
+                if let Some(here) = here {
+                    told.hear(&self.drawn, here);
+                }
+                told.units().collect()
             }
-            _ => self.drawn.iter().map(here).collect(),
+            _ => self.drawn.iter().map(|said| (*said.row.start(), said.count())).collect(),
         };
     }
 
@@ -231,6 +293,8 @@ impl TranscriptView {
     pub(super) fn refind(&mut self, cx: &mut Context<Self>) {
         let first_shown = self.scroll.rows_in_view(&self.rows).find_map(|(_, row)| row.blocks().first().map(|block| block.id));
         let more = self.input.presentation.above.is_some() || self.input.presentation.below.is_some();
+        let newest = self.input.presentation.newest;
+        let here = self.here();
         if self.find.as_ref().is_some_and(|find| find.stale) {
             self.find_texts();
         }
@@ -247,23 +311,22 @@ impl TranscriptView {
         }
         let needle = Needle { text: query.needle.to_string(), match_case: query.case_sensitive };
         if !find.whole.is_of(&needle) {
-            // One search at a time: that under way asks again as it ends.
-            let asks = more && !needle.text.is_empty();
-            match &find.whole {
-                Whole::Coming(_) => {}
-                _ if asks => {
-                    find.whole = Whole::Coming(needle.clone());
-                    cx.emit(TranscriptEvent::Find(needle));
+            find.whole = match more && !needle.text.is_empty() {
+                true => {
+                    let question = FindQuestion::new(needle);
+                    cx.emit(TranscriptEvent::Find(question.clone()));
+                    Whole::Coming(question)
                 }
-                _ => find.whole = Whole::Unasked,
-            }
+                false => Whole::Unasked,
+            };
         }
+        find.count(here.as_ref());
         find.bar.rest = match &find.whole {
-            Whole::Coming(_) if !query.is_empty() => crate::find::Rest::Coming,
+            Whole::Coming(_) => crate::find::Rest::Coming,
             Whole::Unread(_) => crate::find::Rest::Unread,
+            Whole::Told(told) if newest.is_some_and(|newest| newest.line() > told.to) => crate::find::Rest::More,
             _ => crate::find::Rest::None,
         };
-        find.count();
         let from = first_shown.map_or(0, |shown| find.units.partition_point(|(row, _)| *row < shown));
         find.bar.take(query, find.units.iter().map(|(_, count)| *count), from);
         if let Some((row, nth)) = on.filter(|_| !changed) {
@@ -275,6 +338,12 @@ impl TranscriptView {
         cx.notify();
     }
 
+    fn here(&self) -> Option<Here> {
+        let mut blocks = self.rows.blocks().map(|block| block.id);
+        let first = blocks.next()?;
+        Some(Here { blocks: first..=blocks.next_back().unwrap_or(first), ends: self.input.presentation.below.is_none() })
+    }
+
     /// These are the rows of another history: what was asked is of the last.
     pub(super) fn forget_search(&mut self) {
         if let Some(find) = &mut self.find {
@@ -282,18 +351,18 @@ impl TranscriptView {
         }
     }
 
-    /// The Server's answer to `TranscriptEvent::Find`; `None` where it could not
-    /// search.
-    pub fn found(&mut self, answer: Option<Occurrences>, cx: &mut Context<Self>) {
-        let Some(find) = self.find.as_mut() else {
+    /// The Server's answer to `question`; `None` where it could not search. One
+    /// to a question the bar no longer asks changes nothing.
+    pub fn found(&mut self, question: &FindQuestion, answer: Option<Occurrences>, cx: &mut Context<Self>) {
+        let waits = |find: &&mut TranscriptFind| matches!(&find.whole, Whole::Coming(asked) if asked == question);
+        let Some(find) = self.find.as_mut().filter(waits) else {
             return;
         };
-        if let Whole::Coming(needle) = std::mem::replace(&mut find.whole, Whole::Unasked) {
-            find.whole = match answer {
-                Some(said) => Whole::Told(needle, said),
-                None => Whole::Unread(needle),
-            };
-        }
+        let needle = question.needle.clone();
+        find.whole = match answer {
+            Some(said) => Whole::Told(Told::new(needle, said)),
+            None => Whole::Unread(needle),
+        };
         let on_none = find.bar.active().is_none();
         self.refind(cx);
         if on_none {
@@ -504,13 +573,13 @@ mod tests {
         Occurrences { read: Place::at(0), rows: counted.collect() }
     }
 
-    fn asked(view: &gpui::Entity<TranscriptView>, cx: &mut gpui::VisualTestContext) -> Rc<RefCell<Vec<Needle>>> {
+    fn asked(view: &gpui::Entity<TranscriptView>, cx: &mut gpui::VisualTestContext) -> Rc<RefCell<Vec<FindQuestion>>> {
         let asked = Rc::new(RefCell::new(Vec::new()));
         cx.update(|_, cx| {
             let asked = asked.clone();
             cx.subscribe(view, move |_, event, _| {
-                if let TranscriptEvent::Find(needle) = event {
-                    asked.borrow_mut().push(needle.clone());
+                if let TranscriptEvent::Find(question) = event {
+                    asked.borrow_mut().push(question.clone());
                 }
             })
             .detach();
@@ -561,11 +630,11 @@ mod tests {
         cx.run_until_parked();
         look_for(&view, "harbour", cx);
         assert_eq!(count(&view, cx), "1 of 1\u{2026}", "those here, until all are counted");
-        let needle = Needle { text: "harbour".into(), match_case: false };
-        assert_eq!(asked.take(), [needle.clone()]);
-        let whole = told(&blocks, &needle);
+        let question = asked.take().pop().expect("it asks");
+        assert_eq!(question.needle, Needle { text: "harbour".into(), match_case: false });
+        let whole = told(&blocks, &question.needle);
         let rows: Vec<_> = whole.rows.iter().map(|(row, _)| *row).collect();
-        view.update(cx, |view, cx| view.found(Some(whole), cx));
+        view.update(cx, |view, cx| view.found(&question, Some(whole), cx));
         cx.run_until_parked();
         assert_eq!(count(&view, cx), "5 of 5");
 
@@ -593,8 +662,8 @@ mod tests {
         assert_eq!(count(&view, cx), "2 of 5", "with all of them here");
     }
 
-    /// A search the bar no longer asks for tells it nothing: not of what it
-    /// looks for now, nor of the history it is over now.
+    /// A search the bar no longer asks for tells it nothing of what it looks
+    /// for now, though the bar was shut and opened again since.
     #[gpui::test]
     fn an_answer_to_an_earlier_question_is_dropped(cx: &mut gpui::TestAppContext) {
         let blocks = harbours();
@@ -611,14 +680,52 @@ mod tests {
         let here = count(&view, cx);
         let second = asked.take().pop().expect("it asks again");
         looks.take();
-        view.update(cx, |view, cx| view.found(Some(told(&blocks, &first)), cx));
+        view.update(cx, |view, cx| view.found(&first, Some(told(&blocks, &first.needle)), cx));
         cx.run_until_parked();
         assert_eq!(count(&view, cx), here, "nothing is known of it yet");
         assert_eq!(looks.take(), [], "the view stays");
-        view.update(cx, |view, cx| view.found(Some(told(&blocks, &second)), cx));
+        view.update(cx, |view, cx| view.found(&second, Some(told(&blocks, &second.needle)), cx));
         cx.run_until_parked();
         assert!(count(&view, cx).ends_with("of 11"), "{}", count(&view, cx));
         assert_eq!(asked.take(), [], "each was asked for once");
+    }
+
+    /// What is said after the search is counted once it was drawn here, whether
+    /// it still is, and what was not says that there may be more.
+    #[gpui::test]
+    fn what_was_said_since_the_search_stays_counted(cx: &mut gpui::TestAppContext) {
+        let mut blocks = harbours();
+        for (line, block) in (1..).zip(&mut blocks) {
+            block.id = BlockId::first(Place::at(line));
+        }
+        let pages: Vec<Arc<[Block]>> = blocks.chunks(20).map(Into::into).collect();
+        let last = pages.len();
+        let (view, cx) = linking_view("since-find", cx);
+        let asked = asked(&view, cx);
+        show(&view, &pages[..last - 2], last - 4..last - 2, cx);
+        cx.run_until_parked();
+        look_for(&view, "harbour", cx);
+        let question = asked.take().pop().expect("it asks");
+        let known = pages[..last - 2].concat();
+        let read = known.last().expect("rows").id.line();
+        let said = Occurrences { read, ..told(&known, &question.needle) };
+        let before: usize = said.rows.iter().map(|(_, count)| count).sum();
+        let after = told(&pages[last - 2..].concat(), &question.needle);
+        assert_eq!(after.rows.len(), 1, "the premise");
+        view.update(cx, |view, cx| view.found(&question, Some(said), cx));
+        cx.run_until_parked();
+        let total = |cx: &mut gpui::VisualTestContext| count(&view, cx).split(" of ").nth(1).map(str::to_owned);
+        assert_eq!(total(cx), Some(before.to_string()));
+        // More is said while the reader looks elsewhere.
+        show(&view, &pages, last - 4..last - 2, cx);
+        cx.run_until_parked();
+        assert_eq!(total(cx), Some(format!("{before}+")));
+        for shown in [last - 3..last, 0..2, last - 3..last - 1, last - 2..last] {
+            show(&view, &pages, shown.clone(), cx);
+            cx.run_until_parked();
+            assert_eq!(total(cx), Some((before + 1).to_string()), "at {shown:?}");
+        }
+        assert_eq!(asked.take(), []);
     }
 
     /// A Server that could not search leaves the hits here, and says that they
@@ -632,10 +739,10 @@ mod tests {
         show(&view, &pages, last - 2..last, cx);
         cx.run_until_parked();
         look_for(&view, "harbour", cx);
-        view.update(cx, |view, cx| view.found(None, cx));
+        let question = asked.take().pop().expect("it asks");
+        view.update(cx, |view, cx| view.found(&question, None, cx));
         cx.run_until_parked();
         assert_eq!(count(&view, cx), "1 of 1 here");
-        assert_eq!(asked.take().len(), 1);
         view.update(cx, |view, cx| view.find_step(true, cx));
         cx.run_until_parked();
         assert_eq!(asked.take().len(), 1);

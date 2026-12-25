@@ -21,7 +21,7 @@ mod render_row;
 mod reply;
 mod row_view;
 #[cfg(any(test, feature = "test-support"))]
-pub use find::FindState;
+pub use find::{FindQuestion, FindState};
 mod rows;
 mod runs;
 pub use runs::gated;
@@ -230,6 +230,8 @@ pub struct TranscriptPresentation<'a> {
     /// while there is any after.
     pub above: Option<More>,
     pub below: Option<More>,
+    /// The last Block there is, here or not.
+    pub newest: Option<BlockId>,
     /// The stamp of the last prompt before them: the first here may open a new
     /// day.
     pub sent_above: Option<String>,
@@ -268,6 +270,7 @@ impl TranscriptPresentation<'_> {
             cited: Default::default(),
             above: None,
             below: None,
+            newest: None,
             sent_above: None,
             parent: None,
             queued: 0,
@@ -439,9 +442,10 @@ pub enum TranscriptEvent {
     Send(String),
     /// The reader looks elsewhere now, or goes to rows that are not here.
     Look(Look),
-    /// The find bar looks for this in a history not all of which is here: its
-    /// Server counts it, one search at a time, for `TranscriptView::found`.
-    Find(ferrite_core::search::Needle),
+    /// The find bar asks this of a history not all of which is here: its
+    /// Server counts it, for `TranscriptView::found`. The bar's last question is
+    /// the only one it still waits for.
+    Find(find::FindQuestion),
     /// A boundary row's `Retry`: ask again for what could not be read.
     ReadAgain,
     /// The message of this row, which a quote came from, is no more.

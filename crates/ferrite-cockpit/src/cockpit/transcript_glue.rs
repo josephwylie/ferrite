@@ -13,11 +13,11 @@ use std::sync::Arc;
 
 use ferrite_client::cockpit::ThreadView;
 use ferrite_core::activity::{AgentStatus, Drawn, Look};
-use ferrite_core::search::{Needle, Reply, Request};
+use ferrite_core::search::{Reply, Request};
 use ferrite_core::transcript::{Block, BlockId, Row};
 use ferrite_core::ThreadKey;
 use ferrite_pane::pane::{AgentClock, AgentFace, AgentFaces, AgentRun};
-use ferrite_pane::transcript::{More, ScrollTarget, TranscriptEvent, TranscriptTail};
+use ferrite_pane::transcript::{FindQuestion, More, ScrollTarget, TranscriptEvent, TranscriptTail};
 use gpui::{App, ClipboardItem, Context, ListOffset, ListState, SharedString, Window};
 
 use super::*;
@@ -694,6 +694,7 @@ impl CockpitView {
                     .unwrap_or_default(),
                 above,
                 below,
+                newest: subject_view.transcript().blocks().last().map(|block| block.id),
                 sent_above,
                 parent,
                 queued,
@@ -837,20 +838,20 @@ impl CockpitView {
         }
     }
 
-    /// The find bar of `transcript`, Pane `index`'s of `subject`, looks for
-    /// `needle` in a history not all of which is here.
+    /// The find bar of `transcript`, Pane `index`'s of `subject`, asks
+    /// `question` of a history not all of which is here.
     fn find_within(
         &mut self,
         index: usize,
         subject: Subject,
         transcript: Entity<ferrite_pane::transcript::TranscriptView>,
-        needle: Needle,
+        question: FindQuestion,
         cx: &mut Context<Self>,
     ) {
         let Some(thread) = self.panes[index].thread() else {
             return;
         };
-        let request = Request::Within { thread: thread.thread(), subject, needle };
+        let request = Request::Within { thread: thread.thread(), subject, needle: question.needle().clone() };
         let asked = self.cockpit.update(cx, |cockpit, _| cockpit.search(thread.machine(), request));
         self.when_answered(
             asked,
@@ -864,7 +865,7 @@ impl CockpitView {
                     }
                     _ => None,
                 };
-                transcript.update(cx, |transcript, cx| transcript.found(told, cx));
+                transcript.update(cx, |transcript, cx| transcript.found(&question, told, cx));
             },
             cx,
         );
@@ -893,7 +894,7 @@ impl CockpitView {
         };
         match event {
             TranscriptEvent::Look(look) => self.look(index, &subject, look.clone(), cx),
-            TranscriptEvent::Find(needle) => self.find_within(index, subject, entity, needle.clone(), cx),
+            TranscriptEvent::Find(question) => self.find_within(index, subject, entity, question.clone(), cx),
             TranscriptEvent::ReadAgain => {
                 if let Some(thread) = self.panes[index].thread() {
                     self.cockpit.update(cx, |cockpit, _| cockpit.read_history_again(thread));
