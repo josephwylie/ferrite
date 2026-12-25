@@ -2,10 +2,12 @@
 
 use super::file_link_tests::{fixture, LinkFixture};
 use super::*;
+use gpui::base::ElementExt as _;
 use gpui::{Bounds, Modifiers, MouseButton, TestAppContext, VisualTestContext};
 
 /// The test platform's text system with the code face half again as
-/// wide as the prose's, as Geist Mono is wider than the UI face, and
+/// wide as the prose's, as Geist Mono is wider than the UI face, and taller
+/// above its baseline, and
 /// the UI face's `1` half as wide as its other digits without `tnum`, and
 /// its strong weight a tenth wider than its body's. `AV` is shaped half a
 /// character wider than an `A` and a `V`, as kerning may leave a pair. A
@@ -29,6 +31,11 @@ impl WideCode {
             Self::STRONG => 1.1,
             _ => 1.,
         }
+    }
+
+    /// How far a face reaches above its baseline, in ems.
+    fn ascent(font_id: gpui::FontId) -> f32 {
+        if font_id == Self::CODE { 1.6 } else { 1. }
     }
 
     fn char_scale(font_id: gpui::FontId, ch: char) -> f32 {
@@ -56,7 +63,11 @@ impl gpui::PlatformTextSystem for WideCode {
         })
     }
     fn font_metrics(&self, font_id: gpui::FontId) -> gpui::FontMetrics {
-        gpui::NoopTextSystem.font_metrics(font_id)
+        let metrics = gpui::NoopTextSystem.font_metrics(font_id);
+        gpui::FontMetrics {
+            ascent: metrics.units_per_em as f32 * Self::ascent(font_id),
+            ..metrics
+        }
     }
     fn typographic_bounds(
         &self,
@@ -144,6 +155,8 @@ impl gpui::PlatformTextSystem for WideCode {
             })
             .collect();
         layout.width = x;
+        layout.ascent =
+            font_size * runs.iter().map(|run| Self::ascent(run.font_id)).fold(0., f32::max);
         layout
     }
     fn recommended_rendering_mode(
@@ -228,6 +241,7 @@ impl gpui::Render for MarkedColumn {
                 .ml(px(100.))
                 .w(self.width)
                 .text_size(px(theme::T_MD))
+                .line_height(px(theme::prose_line_height(theme::T_MD)))
                 .child(
                     Markdown::new("marked-column", self.source.clone(), self.cache.clone())
                         .pretty()
@@ -243,7 +257,8 @@ impl gpui::Render for MarkedColumn {
                             overhang: px(0.),
                             report: Default::default(),
                         })),
-                ),
+                )
+                .text_selection_scope(gpui::base::TextSelectionScopeId::default()),
         )
     }
 }
@@ -251,7 +266,8 @@ impl gpui::Render for MarkedColumn {
 /// A [`MarkedColumn`] in its window.
 struct Column {
     cx: gpui::HeadlessAppContext,
-    window: gpui::WindowHandle<MarkedColumn>,
+    view: gpui::WeakEntity<MarkedColumn>,
+    window: gpui::AnyWindowHandle,
     font: std::sync::Arc<WideCode>,
 }
 
@@ -262,6 +278,9 @@ struct Painted {
     /// Behind the code chips and the file chips.
     boxes: Vec<Bounds<f32>>,
     letters: Vec<(Bounds<f32>, gpui::Hsla)>,
+    underlines: Vec<Bounds<f32>>,
+    /// Every filled box but the marks, the lowest first.
+    grounds: Vec<(Bounds<f32>, gpui::Hsla)>,
 }
 
 impl Column {
@@ -272,26 +291,32 @@ impl Column {
             crate::pane::init_components(cx);
             ferrite_ui::register_fonts(cx);
         });
-        let window = cx
-            .open_window(gpui::size(px(900.), px(4_000.)), |_, cx| {
-                let preview = crate::preview::Preview::new(cx);
-                cx.new(|_| MarkedColumn {
-                    cache: TextCache::default(),
-                    source: source.to_owned().into(),
-                    preview,
-                    width: px(600.),
-                })
+        let view = cx.update(|cx| {
+            let preview = crate::preview::Preview::new(cx);
+            cx.new(|_| MarkedColumn {
+                cache: TextCache::default(),
+                source: source.to_owned().into(),
+                preview,
+                width: px(600.),
             })
-            .unwrap();
+        });
+        let window = cx
+            .open_window(gpui::size(px(900.), px(4_000.)), |window, cx| {
+                cx.new(|cx| gpui::component::Root::new(view.clone(), window, cx).bordered(false))
+            })
+            .unwrap()
+            .into();
         cx.run_until_parked();
-        Self { cx, window, font }
+        Self { cx, view: view.downgrade(), window, font }
     }
 
     fn update(&mut self, change: impl FnOnce(&mut MarkedColumn)) {
-        self.window
-            .update(&mut self.cx, |view, _, cx| {
-                change(view);
-                cx.notify();
+        self.cx
+            .update(|cx| {
+                self.view.update(cx, |view, cx| {
+                    change(view);
+                    cx.notify();
+                })
             })
             .unwrap();
         self.cx.run_until_parked();
@@ -300,7 +325,7 @@ impl Column {
     fn at(&mut self, width: f32) -> Painted {
         self.update(|view| view.width = px(width));
         self.cx
-            .update_window(self.window.into(), |_, window, cx| {
+            .update_window(self.window, |_, window, cx| {
                 let _ = window.draw(cx);
                 let scale = window.scale_factor();
                 let in_column = |bounds: Bounds<gpui::ScaledPixels>| {
@@ -324,10 +349,60 @@ impl Column {
                         .into_iter()
                         .map(|(bounds, ink)| (in_column(bounds), ink))
                         .collect(),
+                    underlines: window
+                        .painted_underlines()
+                        .into_iter()
+                        .map(in_column)
+                        .collect(),
+                    grounds: quads
+                        .iter()
+                        .filter(|quad| quad.background != gpui::red().into())
+                        .filter_map(|quad| Some((in_column(quad.bounds), quad.background.as_solid()?)))
+                        .collect(),
                 }
             })
             .unwrap()
     }
+
+    fn event(&mut self, event: impl gpui::InputEvent) {
+        self.cx
+            .update_window(self.window, |_, window, cx| {
+                window.dispatch_event(event.to_platform_input(), cx);
+            })
+            .unwrap();
+        self.cx.run_until_parked();
+    }
+
+    /// Moves the pointer to `to` in the column, with the left button held if
+    /// it is `dragging`.
+    fn point(&mut self, to: gpui::Point<f32>, dragging: bool) {
+        self.event(gpui::MouseMoveEvent {
+            position: in_window(to),
+            pressed_button: dragging.then_some(MouseButton::Left),
+            modifiers: Modifiers::default(),
+        });
+    }
+
+    fn drag(&mut self, from: gpui::Point<f32>, to: gpui::Point<f32>) {
+        self.event(gpui::MouseDownEvent {
+            position: in_window(from),
+            button: MouseButton::Left,
+            click_count: 1,
+            ..Default::default()
+        });
+        self.point(to, true);
+        self.event(gpui::MouseUpEvent {
+            position: in_window(to),
+            button: MouseButton::Left,
+            click_count: 1,
+            ..Default::default()
+        });
+    }
+}
+
+/// Where a point of the column is in its window.
+fn in_window(at: gpui::Point<f32>) -> gpui::Point<gpui::Pixels> {
+    gpui::point(px(100. + at.x), px(at.y))
 }
 
 /// `boxes` by the line they stand on, from the top, each from the left.
@@ -595,6 +670,176 @@ fn a_streamed_word_shapes_its_own_line() {
             "after {start:?} a word shapes {short} bytes in 1 KB and {long} bytes in 8 KB"
         );
     }
+}
+
+/// Text with no place for a word to break costs the same for each line and
+/// for each streamed word, however long it is.
+#[test]
+fn an_unbroken_run_costs_no_more_a_line_when_it_is_longer() {
+    const WORDS: usize = 20;
+    // The bytes shaped for the first draw, and for each word streamed after.
+    let shaped = |start: &str, held: usize| {
+        let mut source = String::from(start);
+        while source.len() < held {
+            source.push_str("0.0123,-0.0456,");
+        }
+        let mut column = Column::open(&source);
+        let bytes = |column: &Column| {
+            std::mem::take(&mut *column.font.shaped.lock().unwrap())
+                .iter()
+                .map(String::len)
+                .sum::<usize>()
+        };
+        let whole = bytes(&column);
+        for word in 0..WORDS {
+            source.push_str(&format!("w{word:04},"));
+            column.update(|view| view.source = source.clone().into());
+        }
+        (whole, bytes(&column) / WORDS)
+    };
+    for start in ["", "```json\n", "[plan.md](plan.md) "] {
+        let ((_, short), (whole, long)) = (shaped(start, 1_000), shaped(start, 8_000));
+        assert!(short > 0, "the words were drawn");
+        assert!(
+            long < 2 * short,
+            "after {start:?} a word shapes {short} bytes in 1 KB and {long} bytes in 8 KB"
+        );
+        assert!(whole < 8 * 8_000, "after {start:?} 8 KB shapes {whole} bytes");
+    }
+}
+
+/// The letters of a line stand on one baseline, whatever faces are on it, and
+/// a file chip that joins a line moves the text under it only by what its own
+/// line grows (`theme::file_chip_line`).
+#[test]
+fn a_line_has_one_baseline_and_a_chip_moves_the_next_by_its_own_height() {
+    // A file chip's letters are smaller than prose, and centred on the chip.
+    let baselines = |source: &str| {
+        let letters = Column::open(source).at(300.).letters;
+        let prose = letters.iter().map(|(at, _)| at.size.height).fold(0., f32::max);
+        lines(letters.into_iter().map(|(at, _)| at).filter(|at| at.size.height == prose))
+            .into_iter()
+            .map(|line| {
+                let baseline = line[0].bottom();
+                for letter in &line {
+                    assert_eq!(letter.bottom(), baseline, "in {source:.40}: {line:?}");
+                }
+                baseline
+            })
+            .collect::<Vec<_>>()
+    };
+    let text = "Read FILE for `code` and **bold** before the rows that moved are **drawn** and `shown` once more.\n\nBelow it.";
+    let plain = baselines(&text.replace("FILE", "words"));
+    let chip = baselines(&text.replace("FILE", "[a.rs](a.rs)"));
+    assert!(plain.len() > 3, "it wraps: {plain:?}");
+    for wrapped in plain[..plain.len() - 1].windows(2) {
+        let line = theme::prose_line_height(theme::T_MD);
+        assert!((wrapped[1] - wrapped[0] - line).abs() <= 0.5, "lines {line} apart: {plain:?}");
+    }
+    assert_eq!(plain.len(), chip.len());
+    let grown = theme::file_chip_line(theme::T_MD) - theme::prose_line_height(theme::T_MD);
+    // Letters are drawn on whole device pixels, half a pixel apart.
+    assert!(chip[0] - plain[0] <= grown, "{plain:?}, {chip:?}");
+    for (plain, chip) in plain.iter().zip(&chip).skip(1) {
+        assert!((chip - plain - grown).abs() <= 0.5, "{plain} to {chip}, not by {grown}");
+    }
+}
+
+/// The underline of a link broken over lines is one stroke a line, from its
+/// first letter there to its last: not to the space it broke at.
+#[test]
+fn a_wrapped_link_is_underlined_a_line_at_a_time() {
+    let mut column =
+        Column::open("[Read the long list of the rows that moved in the last pass](https://example.com/a)");
+    let resting = column.at(230.);
+    assert!(resting.underlines.is_empty(), "a link is underlined under the pointer");
+    column.point(resting.letters[0].0.center(), false);
+    let Painted { letters, mut underlines, .. } = column.at(230.);
+    let lines = lines(letters.into_iter().map(|(at, _)| at));
+    underlines.sort_by(|a, b| a.top().total_cmp(&b.top()));
+    assert!(lines.len() > 2, "it wraps: {lines:?}");
+    assert_eq!(underlines.len(), lines.len());
+    for (line, stroke) in lines.iter().zip(&underlines) {
+        let (first, last) = (line[0], line[line.len() - 1]);
+        assert!(meet(stroke.left(), first.left()), "{stroke:?} from {first:?}");
+        assert!(meet(stroke.right(), last.right()), "{stroke:?} to {last:?}");
+        assert!((first.top()..first.bottom() + theme::T_MD / 2.).contains(&stroke.top()));
+    }
+}
+
+/// A table's column sets each line of its cells where its heading says: at
+/// the left, in the middle or at the right.
+#[test]
+fn a_table_column_aligns_every_line_of_its_cells() {
+    type Edge = fn(f32, f32) -> f32;
+    let cases: [(&str, Edge); 3] = [
+        (":--", |left, _| left),
+        (":-:", |left, right| (left + right) / 2.),
+        ("--:", |_, right| right),
+    ];
+    for (rule, edge) in cases {
+        let source =
+            format!("| which rows moved |\n| {rule} |\n| the first of them and then a second one that is longer |\n| last |");
+        let letters = Column::open(&source).at(200.).letters;
+        let lines = lines(letters.into_iter().map(|(at, _)| at));
+        assert!(lines.len() > 4, "a cell wraps: {lines:?}");
+        let ends = |line: &Vec<Bounds<f32>>| (line[0].left(), line[line.len() - 1].right());
+        let (left, right) = ends(&lines[0]);
+        for line in &lines {
+            let (from, to) = ends(line);
+            assert!(meet(edge(from, to), edge(left, right)), "{rule}: {lines:?}");
+        }
+        assert!(
+            lines.iter().any(|line| !meet(ends(line).1 - ends(line).0, right - left)),
+            "the lines are not all as wide"
+        );
+    }
+}
+
+/// The contrast of two opaque colours (WCAG 2).
+fn contrast(one: gpui::Rgba, other: gpui::Rgba) -> f32 {
+    let luminance = |color: gpui::Rgba| {
+        let linear = |c: f32| if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
+        0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b)
+    };
+    let (one, other) = (luminance(one), luminance(other));
+    (one.max(other) + 0.05) / (one.min(other) + 0.05)
+}
+
+/// Every letter of a selected file chip, its line number and its icon with
+/// them, reads at least as well as the line number does unselected.
+#[test]
+fn a_selected_chip_is_as_readable_as_its_line_number_was() {
+    let faintest = |painted: Painted| {
+        let chip = painted.boxes[0];
+        let ground = |at: gpui::Point<f32>| {
+            painted.grounds.iter().filter(|(bounds, _)| bounds.contains(&at)).fold(
+                rgb(theme::GROUND),
+                |under, (_, fill)| under.blend((*fill).into()),
+            )
+        };
+        let letters = painted
+            .letters
+            .iter()
+            .filter(|(at, _)| chip.contains(&at.center()))
+            .map(|(at, ink)| contrast((*ink).into(), ground(at.center())))
+            .collect::<Vec<_>>();
+        assert!(letters.len() >= "plan.md:191".len(), "the chip's words are drawn");
+        letters.into_iter().fold(f32::MAX, f32::min)
+    };
+    let mut column = Column::open("Read [plan.md:191](plan.md:191) once more.");
+    let resting = column.at(400.);
+    let line = resting.boxes[0].center().y;
+    let unselected = faintest(resting);
+    column.drag(gpui::point(1., line), gpui::point(390., line));
+    let selected = column.at(400.);
+    let wash = theme::SELECTION.hsla();
+    assert!(
+        selected.grounds.iter().any(|(at, fill)| *fill == wash && at.contains(&selected.boxes[0].center())),
+        "the chip is in the selection"
+    );
+    let selected = faintest(selected);
+    assert!(selected >= unselected, "{selected} selected, {unselected} not");
 }
 
 /// Paragraphs that wrap in a column 300 wide, and their words as copied.

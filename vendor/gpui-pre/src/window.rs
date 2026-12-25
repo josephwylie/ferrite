@@ -2886,6 +2886,14 @@ impl Window {
         sharp.chain(subpixel).collect()
     }
 
+    /// Ferrite's patch: where the last drawn frame painted each underline, in
+    /// scaled pixels like [`Self::painted_quads`].
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn painted_underlines(&self) -> Vec<Bounds<ScaledPixels>> {
+        let underlines = &self.rendered_frame.scene.underlines;
+        underlines.iter().map(|underline| underline.bounds).collect()
+    }
+
     /// Set the content size of the window.
     pub fn resize(&mut self, size: Size<Pixels>) {
         self.platform_window.resize(size);
