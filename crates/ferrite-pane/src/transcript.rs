@@ -20,8 +20,9 @@ mod project;
 mod render_row;
 mod reply;
 mod row_view;
+pub use find::FindQuestion;
 #[cfg(any(test, feature = "test-support"))]
-pub use find::{FindQuestion, FindState};
+pub use find::FindState;
 mod rows;
 mod runs;
 pub use runs::gated;
