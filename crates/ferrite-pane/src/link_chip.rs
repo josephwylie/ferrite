@@ -8,7 +8,7 @@
 //! atomically, so the name is measured in the face and size it is drawn in.
 use gpui::prelude::*;
 use gpui::{
-    canvas, div, px, rgb, AnyElement, App, Div, Pixels, ShapedLine, SharedString, Size,
+    canvas, div, fill, px, rgb, AnyElement, App, Div, Pixels, ShapedLine, SharedString, Size,
     TextAlign, TextRun, Window,
 };
 
@@ -98,7 +98,8 @@ impl Chip<'_> {
             let line = shape(cut, &runs);
             if line.width() <= room { line } else { ShapedLine::default() }
         };
-        let location = fit(self.location, theme::TEXT_2, room);
+        let quiet = if on_selection(window) { self.ink } else { theme::TEXT_2 };
+        let location = fit(self.location, quiet, room);
         let name = fit(self.name, self.ink, room - location.width());
         Words { name, location }
     }
@@ -119,7 +120,9 @@ impl Chip<'_> {
 
     /// The chip drawn `width` wide at the top of a line `line` tall, or as
     /// wide as its owner where that is less, its words cut to it (`words`).
-    /// It is not interactive: its owner wraps it in the press.
+    /// In a selection all its words are in the name's ink, on
+    /// `CHIP_SELECTED`. It is not interactive: its owner wraps it in the
+    /// press.
     pub(crate) fn face(&self, size: Pixels, width: Pixels, line: Pixels) -> Div {
         let metrics = Metrics::at(size);
         let (icon, ink) = (self.icon, self.ink);
@@ -141,19 +144,32 @@ impl Chip<'_> {
                 .border_1()
                 .border_color(theme::LINE_2)
                 .hover(|style| style.bg(theme::GLASS_HOVER))
+                .relative()
+                .child(
+                    canvas(
+                        |_, _, _| {},
+                        |bounds, _, window, _| {
+                            if on_selection(window) {
+                                let shade = fill(bounds, theme::CHIP_SELECTED);
+                                window.paint_quad(shade.corner_radii(px(theme::R_CHIP)));
+                            }
+                        },
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
                 .child(icons::icon(self.icon, metrics.icon, self.ink))
                 .child(
                     canvas(
-                        move |bounds, window, _| {
+                        |_, _, _| {},
+                        move |bounds, _, window, cx| {
                             let chip = Chip {
                                 icon,
                                 ink,
                                 name: &name,
                                 location: &location,
                             };
-                            chip.words(metrics.text, bounds.size.width, window)
-                        },
-                        move |bounds, words, window, cx| {
+                            let words = chip.words(metrics.text, bounds.size.width, window);
                             let mut at = bounds.origin;
                             for line in [words.name, words.location] {
                                 let _ = line.paint(
@@ -174,6 +190,12 @@ impl Chip<'_> {
                 ),
         )
     }
+}
+
+/// Whether what is painted now stands on selected text
+/// (`TextView::link_renderer`).
+fn on_selection(window: &Window) -> bool {
+    window.text_style().background_color.is_some()
 }
 
 /// A Thread linked in prose, `[title](ferrite-thread:12)`: the thread's

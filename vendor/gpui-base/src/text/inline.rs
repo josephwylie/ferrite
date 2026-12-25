@@ -12,7 +12,7 @@ use gpui::{
     Hitbox, HitboxBehavior, InspectorElementId, InteractiveElement as _, IntoElement, LayoutId,
     MouseButton, MouseClickEvent, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     ParentElement as _, Pixels, Point, Role, SharedString, Size, StatefulInteractiveElement as _,
-    Styled as _, TextStyle, UnderlineStyle, WhiteSpace, Window, div, point, px, quad,
+    Styled as _, TextStyle, TextStyleRefinement, UnderlineStyle, WhiteSpace, Window, div, point, px, quad,
 };
 
 use crate::{
@@ -634,16 +634,17 @@ impl Inline {
     }
 
     /// Selects each source run's part of what the view selects, registers it
-    /// for the selections to come, and paints what is selected.
+    /// for the selections to come, and paints and returns what is selected.
     fn paint_selection(
         &self,
         id: Option<&GlobalElementId>,
         placed: &PlacedText,
         window: &mut Window,
         cx: &mut App,
-    ) {
+    ) -> Option<Range<usize>> {
         let view = GlobalState::global(cx).text_view_state().cloned();
         let mut painted = Vec::new();
+        let mut selected: Option<Range<usize>> = None;
         if let Some(view) = &view {
             let state = view.read(cx);
             let selectable = state.is_selectable();
@@ -663,7 +664,6 @@ impl Inline {
             } else {
                 None
             };
-            let mut selected: Option<Range<usize>> = None;
             for (run, state) in self.runs.iter() {
                 let text = SharedString::new(&self.text[run.clone()]);
                 let adapter = &view.read(cx).selection_adapter;
@@ -704,7 +704,7 @@ impl Inline {
                 let shown = placed.pressable(window.content_mask().bounds);
                 view.update(cx, |view, _| view.selection_adapter.register_inline(shown));
             }
-            if let Some(selected) = selected {
+            if let Some(selected) = selected.clone() {
                 painted = placed.selection_rects(selected);
                 let color = view.read(cx).text_view_style.selection();
                 for rect in &painted {
@@ -722,6 +722,7 @@ impl Inline {
         if let Some(id) = id {
             TextSelection::note_painted(id, painted, window, cx);
         }
+        selected
     }
 
     fn on_multi_click(
@@ -944,8 +945,9 @@ pub(super) struct InlinePrepaint {
     placed: PlacedText,
     hitbox: Hitbox,
     cards: Vec<Bounds<Pixels>>,
-    /// The atoms and the links' tab stops, in the text's order.
-    children: Vec<AnyElement>,
+    /// The atoms and the links' tab stops, in the text's order, each with
+    /// where it starts.
+    children: Vec<(usize, AnyElement)>,
 }
 
 impl Element for Inline {
@@ -1078,9 +1080,9 @@ impl Element for Inline {
         children.sort_by_key(|(start, ..)| *start);
         let children = children
             .into_iter()
-            .map(|(_, drawn, mut element)| {
+            .map(|(start, drawn, mut element)| {
                 element.prepaint_as_root(drawn.origin, drawn.size.map(Into::into), window, cx);
-                element
+                (start, element)
             })
             .collect();
         Some(InlinePrepaint {
@@ -1172,16 +1174,22 @@ impl Element for Inline {
             arriving.paint(&arrived, window);
         }
 
-        self.paint_selection(id, placed, window, cx);
-        let selectable = view.filter(|view| view.read(cx).is_selectable());
+        let selected = self.paint_selection(id, placed, window, cx);
+        let selectable = view.clone().filter(|view| view.read(cx).is_selectable());
         if hovered.is_some() {
             window.set_cursor_style(CursorStyle::PointingHand, hitbox);
         } else if selectable.is_some() {
             window.set_cursor_style(CursorStyle::IBeam, hitbox);
         }
 
-        for child in children {
-            child.paint(window, cx);
+        let on_selection = view.as_ref().map(|view| TextStyleRefinement {
+            background_color: Some(view.read(cx).text_view_style.selection()),
+            ..Default::default()
+        });
+        for (start, child) in children {
+            let is_selected = selected.as_ref().is_some_and(|selected| selected.contains(start));
+            let style = on_selection.clone().filter(|_| is_selected);
+            window.with_text_style(style, |window| child.paint(window, cx));
         }
         for mark in &over_cards {
             mark.paint(window);
