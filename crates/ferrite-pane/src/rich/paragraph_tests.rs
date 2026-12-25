@@ -10,10 +10,12 @@ use gpui::{Bounds, Modifiers, MouseButton, TestAppContext, VisualTestContext};
 /// above its baseline, and
 /// the UI face's `1` half as wide as its other digits without `tnum`, and
 /// its strong weight a tenth wider than its body's. `AV` is shaped half a
-/// character wider than an `A` and a `V`, as kerning may leave a pair. A
-/// letter's raster is as wide as its advance, and a space has none. What
-/// U+200D joins to a character is drawn as part of it. It keeps every text it
-/// is asked to shape.
+/// character wider than an `A` and a `V`, as kerning may leave a pair, `=>`
+/// two thirds of one narrower, as Inter draws its arrow, and a joined Arabic
+/// letter half as wide as one alone. A tab reaches the next stop, as CoreText
+/// sets it. A letter's raster is as wide as its advance, and a space has none.
+/// What U+200D joins to a character is drawn as part of it. It keeps every
+/// text it is asked to shape.
 #[derive(Default)]
 pub(crate) struct WideCode {
     shaped: std::sync::Mutex<Vec<String>>,
@@ -24,6 +26,7 @@ impl WideCode {
     const TABULAR: gpui::FontId = gpui::FontId(3);
     const STRONG: gpui::FontId = gpui::FontId(4);
     const SPACE: gpui::GlyphId = gpui::GlyphId(0);
+    const TAB_STOP: gpui::Pixels = px(28.);
 
     fn scale(font_id: gpui::FontId) -> f32 {
         match font_id {
@@ -130,9 +133,15 @@ impl gpui::PlatformTextSystem for WideCode {
                         !joined(*ch) && !text[..start + ix].ends_with(joined)
                     })
                     .map(|(ix, ch)| {
-                        if prev.replace(ch) == Some('A') && ch == 'V' {
-                            x += em * 0.5;
-                        }
+                        let arabic = |ch| ('\u{600}'..='\u{6ff}').contains(&ch);
+                        let before = prev.replace(ch);
+                        x += em
+                            * match (before, ch) {
+                                (Some('A'), 'V') => 0.5,
+                                (Some('='), '>') => -2. / 3.,
+                                (Some(before), _) if arabic(before) && arabic(ch) => -0.5,
+                                _ => 0.,
+                            };
                         let glyph = gpui::ShapedGlyph {
                             id: if ch == ' ' {
                                 Self::SPACE
@@ -143,7 +152,11 @@ impl gpui::PlatformTextSystem for WideCode {
                             index: start + ix,
                             is_emoji: false,
                         };
-                        x += em * Self::char_scale(run.font_id, ch);
+                        if ch == '\t' {
+                            x = Self::TAB_STOP * ((x / Self::TAB_STOP).floor() + 1.);
+                        } else {
+                            x += em * Self::char_scale(run.font_id, ch);
+                        }
                         glyph
                     })
                     .collect();
@@ -729,6 +742,80 @@ fn a_new_width_shapes_each_line_about_once() {
     }
     let times = bytes as f32 / (source.len() * widths.len()) as f32;
     assert!((0.8..1.5).contains(&times), "each letter is shaped {times} times for a width");
+}
+
+/// A box that shrinks to its words, as a sent prompt's bubble does.
+struct Bubble {
+    cache: TextCache,
+    source: SharedString,
+    size: f32,
+}
+
+impl gpui::Render for Bubble {
+    fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        gpui::div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_start()
+            .text_size(px(self.size))
+            .line_height(px(20.))
+            .child(
+                gpui::div()
+                    .debug_selector(|| "bubble".into())
+                    .max_w(px(600.))
+                    .child(Markdown::new("bubble", self.source.clone(), self.cache.clone())),
+            )
+    }
+}
+
+/// Text that draws narrower than its characters add up to is not wrapped in a
+/// box as wide as it draws, in `WideCode` and in the platform's own fonts.
+#[test]
+fn a_box_that_shrinks_to_its_words_keeps_them_on_one_line() {
+    let mut wrapped = Vec::new();
+    for (fonts, system) in [
+        ("WideCode", std::sync::Arc::new(WideCode::default()) as _),
+        ("the platform", gpui::platform::current_platform(true).text_system()),
+    ] {
+        let mut cx = gpui::HeadlessAppContext::new(system);
+        cx.update(|cx| {
+            crate::pane::init_components(cx);
+            ferrite_ui::register_fonts(cx);
+        });
+        for source in [
+            "name\tage",
+            "name\tage\tcity",
+            "مرحبا المستخدمين",
+            "To AVAVAVAVAVAVAVAVAVAV",
+            "a =>=>=>=>=>=>",
+            "=> `a b`",
+        ] {
+            for size in [11., theme::T_MD, 20.] {
+                let window = cx
+                    .open_window(gpui::size(px(900.), px(400.)), |window, cx| {
+                        let view = cx.new(|_| Bubble {
+                            cache: TextCache::default(),
+                            source: source.into(),
+                            size,
+                        });
+                        cx.new(|cx| gpui::component::Root::new(view, window, cx).bordered(false))
+                    })
+                    .unwrap();
+                cx.run_until_parked();
+                let bubble = cx
+                    .update_window(window.into(), |_, window, cx| {
+                        let _ = window.draw(cx);
+                        window.debug_bounds("bubble").expect("the bubble").size
+                    })
+                    .unwrap();
+                if bubble.height > px(20.) {
+                    wrapped.push(format!("{source:?} at {size} in {fonts}: {bubble:?}"));
+                }
+            }
+        }
+    }
+    assert!(wrapped.is_empty(), "wrapped:\n{}", wrapped.join("\n"));
 }
 
 /// The letters of a line stand on one baseline, whatever faces are on it, and
