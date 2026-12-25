@@ -744,6 +744,32 @@ fn a_new_width_shapes_each_line_about_once() {
     assert!((0.8..1.5).contains(&times), "each letter is shaped {times} times for a width");
 }
 
+/// A megabyte on one line is shaped when it is first drawn. After that a frame
+/// shapes none of it, and a streamed word its own line.
+#[test]
+fn a_megabyte_on_one_line_is_not_shaped_again() {
+    // No two lines of it are alike, so none is shaped for another.
+    let mut source = (0..(1 << 20) / 8).map(|n| format!("{n:07},")).collect::<String>();
+    let mut column = Column::open(&source);
+    // Text this long is read in the background.
+    let shaped = |column: &mut Column| {
+        column.cx.advance_clock(std::time::Duration::from_secs(1));
+        column.cx.run_until_parked();
+        std::mem::take(&mut *column.font.shaped.lock().unwrap())
+            .iter()
+            .map(String::len)
+            .sum::<usize>()
+    };
+    let whole = shaped(&mut column);
+    assert!((source.len()..8 * source.len()).contains(&whole), "{whole} bytes to draw it");
+    column.update(|_| {});
+    assert_eq!(shaped(&mut column), 0, "bytes for a frame that changes none of it");
+    source.push_str("word,");
+    column.update(|view| view.source = source.clone().into());
+    let word = shaped(&mut column);
+    assert!((1..2_000).contains(&word), "{word} bytes for a word");
+}
+
 /// A box that shrinks to its words, as a sent prompt's bubble does.
 struct Bubble {
     cache: TextCache,

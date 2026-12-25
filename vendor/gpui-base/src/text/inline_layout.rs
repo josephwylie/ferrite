@@ -1017,6 +1017,18 @@ mod tests {
         assert_eq!(pressable(4., 9.), []);
     }
 
+    /// A veil's range is counted against the text an earlier frame drew
+    /// (`FreshTally`), so it may split a character of this one's.
+    #[gpui::test]
+    fn a_range_that_splits_a_character_is_boxed_from_its_start(cx: &mut TestAppContext) {
+        let placed = set("a→b", None, false, cx);
+        let letters = |from: f32, to: f32| {
+            Bounds::from_corners(point(LETTER * from, px(0.)), point(LETTER * to, px(LINE)))
+        };
+        assert_eq!(placed.boxes(0..2), [letters(0., 1.)], "the run ends before `→`");
+        assert_eq!(placed.boxes(2..5), [letters(1., 3.)], "the next takes `→` whole");
+    }
+
     #[gpui::test]
     fn a_selection_is_marked_to_the_edge_of_the_lines_it_leaves(cx: &mut TestAppContext) {
         let text = "aa bbbb cccc dddd";
