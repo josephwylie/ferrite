@@ -78,8 +78,8 @@ pub struct Check {
     pub name: String,
     pub status: CheckStatus,
     pub url: Option<String>,
-    /// Branch protection requires it. With no check required, every check
-    /// is the gate.
+    /// The base branch requires it, whether or not the head has reported
+    /// it. With no check required, every check is the gate.
     pub required: bool,
     /// Stands for a read the forge could not finish (T3's "Workflow
     /// approval status"), not a real check: it holds the verdict open.
@@ -339,8 +339,9 @@ pub fn evaluate(watch: &Cursor, reading: &Reading, now_ms: i64) -> Report {
             .all(|c| c.status != CheckStatus::Pending && !c.status.failed());
     if !checks.is_empty() && !(unread && passed_now) {
         let gate_names = names(gate);
-        // Required checks can finish between sweeps; detect new names. With
-        // no required checks, ignore advisory gate growth.
+        // Where GitHub does not show the branch's rule, a required check is
+        // known only once reported, so the gate can grow after it passed.
+        // With no required checks, ignore advisory gate growth.
         let gate_grew =
             !required.is_empty() && gate_names.iter().any(|name| !passed_checks.contains(name));
         // Other checks still pending when required ones passed are owed one
