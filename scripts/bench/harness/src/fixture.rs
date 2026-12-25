@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use ferrite_core::checkout::WorkspaceChoice;
 use ferrite_core::doorbell::Sender;
 use ferrite_core::provider::Provider;
+use ferrite_core::thread_log::SCHEMA_VERSION;
 use ferrite_core::activity::{
     ActivityEvent, AgentInfo, AgentKey, AgentStatus, ExecutionEvent, Subject, TranscriptCoverage,
 };
@@ -67,6 +68,12 @@ pub fn kept(name: &str, build: impl FnOnce(&Path)) -> PathBuf {
     dir
 }
 
+/// `kept`, for a fixture that holds a Store. Opening a log of an earlier
+/// schema upgrades it, which a run would time, so each schema has its own.
+fn kept_store(name: &str, build: impl FnOnce(&Path)) -> PathBuf {
+    kept(&format!("log-schema-{SCHEMA_VERSION}/{name}"), build)
+}
+
 pub fn copy_dir(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).expect("make the copy's folder");
     for entry in std::fs::read_dir(from).expect("read the fixture") {
@@ -93,12 +100,8 @@ pub fn index(store: &Path) {
 
 /// The process body of `index`.
 pub fn index_here(store: &Path) {
-    let opened = Store::open(store).expect("open the Store");
-    opened.index_logs().join().expect("index its logs");
-    // Its first opening upgrades a log of an earlier schema, and is timed then.
-    let made = opened.thread_ids().expect("list the Threads").into_iter();
-    let mut made = made.map(|thread| store.join(thread.to_string()).join("log.index").exists());
-    assert!(made.all(|made| made), "a log has no index: delete the fixture, which is of an earlier schema");
+    let store = Store::open(store).expect("open the Store");
+    store.index_logs().join().expect("index its logs");
 }
 
 pub type Feeds = Arc<Mutex<HashMap<ThreadId, Sender<SessionEvent>>>>;
@@ -834,42 +837,42 @@ pub fn build_store(dir: &Path, script: Script, plans: &[Planned]) {
 
 /// One parked Thread with a log of `log_bytes`, all of it Main's.
 pub fn history(log_bytes: u64) -> PathBuf {
-    kept(&format!("history-{log_bytes}"), |dir| {
+    kept_store(&format!("history-{log_bytes}"), |dir| {
         build_store(dir, solo_turn, &[Planned { log_bytes, parked: true }]);
     })
 }
 
 /// One parked Thread that holds one finished reply of 3,000 lines.
 pub fn long_reply() -> PathBuf {
-    kept("forkable-reply-3000", |dir| {
+    kept_store("forkable-reply-3000", |dir| {
         build_store(dir, |_, _| reply_turn(3_000), &[Planned { log_bytes: 0, parked: true }]);
     })
 }
 
 /// `long_reply`, its reply 30 lines long.
 pub fn short_reply() -> PathBuf {
-    kept("forkable-reply-30", |dir| {
+    kept_store("forkable-reply-30", |dir| {
         build_store(dir, |_, _| reply_turn(30), &[Planned { log_bytes: 0, parked: true }]);
     })
 }
 
 /// One parked Thread of 40 turns, each answered at 64 KB.
 pub fn long_answers() -> PathBuf {
-    kept("long-answers", |dir| {
+    kept_store("long-answers", |dir| {
         build_store(dir, long_answer_turn, &[Planned { log_bytes: 40 * LONG_ANSWER as u64, parked: true }]);
     })
 }
 
 /// `threads` open Threads with 2 MB logs, all of them Main's.
 pub fn open_threads(threads: usize) -> PathBuf {
-    kept(&format!("open-{threads}"), |dir| {
+    kept_store(&format!("open-{threads}"), |dir| {
         let plan = || Planned { log_bytes: 2_000_000, parked: false };
         build_store(dir, solo_turn, &std::iter::repeat_with(plan).take(threads).collect::<Vec<_>>());
     })
 }
 
 pub fn parked_threads(threads: usize) -> PathBuf {
-    kept(&format!("parked-{threads}"), |dir| {
+    kept_store(&format!("parked-{threads}"), |dir| {
         let plan = || Planned { log_bytes: 8_000, parked: true };
         build_store(dir, solo_turn, &std::iter::repeat_with(plan).take(threads).collect::<Vec<_>>());
     })
@@ -879,7 +882,7 @@ pub fn parked_threads(threads: usize) -> PathBuf {
 /// nine tenths of it Subagent content. Main says too little for any mark to
 /// name a replay base, so a revive reads the whole log.
 pub fn delegating_history() -> PathBuf {
-    kept("delegating-180mb", |dir| {
+    kept_store("delegating-180mb", |dir| {
         build_store(dir, delegating_turn, &[Planned { log_bytes: 180_000_000, parked: true }]);
         let (thread, ..) = Built::load(dir).threads[0];
         let log = std::fs::read(dir.join("threads").join(thread.to_string()).join("log.jsonl"))
@@ -903,7 +906,7 @@ pub fn delegating_history() -> PathBuf {
 
 /// `delegating_history`'s Thread after 200 of 1.1 MB, all parked.
 pub fn many_histories() -> PathBuf {
-    kept("many-400mb", |dir| {
+    kept_store("many-400mb", |dir| {
         let plan = || Planned { log_bytes: 1_050_000, parked: true };
         build_store(dir, solo_turn, &std::iter::repeat_with(plan).take(200).collect::<Vec<_>>());
         let long = delegating_history();
@@ -918,7 +921,7 @@ pub fn many_histories() -> PathBuf {
 
 /// `delegating_history`, its Thread open.
 pub fn open_delegating_history() -> PathBuf {
-    kept("delegating-180mb-open", |dir| {
+    kept_store("delegating-180mb-open", |dir| {
         copy_dir(&delegating_history(), dir);
         let store = Store::open(&dir.join("threads")).expect("open the fixture's Store");
         for (thread, ..) in Built::load(dir).threads {

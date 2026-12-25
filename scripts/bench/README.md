@@ -113,7 +113,7 @@ Isolation:
 - `FERRITE_SOCKET`, `FERRITE_THREAD_ID` and `FERRITE_BIN` are dropped.
 - `FERRITE_STORE` points at a scratch folder.
 
-Fixtures are built once and kept in `%TEMP%/ferrite-bench/fixtures`. The 100k-file repo takes about 5 minutes. Delete a fixture's folder to rebuild it, as after the log's schema changed.
+Fixtures are built once and kept in `%TEMP%/ferrite-bench/fixtures`. The 100k-file repo takes about 5 minutes. Delete a fixture's folder to rebuild it. A fixture that holds logs is kept under `log-schema-<version>`, so a new schema builds its own, and the older folders can go.
 
 ## Finding the limiter
 
