@@ -4,7 +4,6 @@
 //! per-Subject row snapshot, native text, selection document and viewport.
 
 mod actions;
-mod ahead;
 mod arrival;
 pub(crate) mod divider;
 mod fold_away;
@@ -48,10 +47,8 @@ use gpui::{
 };
 
 use self::{
-    ahead::Coming,
     arrival::Arrival,
     look::Goal,
-    older::NextRows,
     rows::{Open, RowId, RowKind, RowShape, TranscriptRow, TranscriptRows},
     scroll::{EaseStep, EaseTarget, Settled},
     texts::TextChange,
@@ -476,11 +473,6 @@ pub struct TranscriptView {
     held_open: HashSet<DisclosureId>,
     /// The rows older pages brought that are not drawn yet (`older`).
     withheld: HashSet<RowId>,
-    /// What it was last given to draw, until its long texts are parsed
-    /// (`ahead`).
-    coming: Option<Coming>,
-    /// The texts being parsed, by id, each with its source.
-    parsing: HashMap<SharedString, SharedString>,
     /// A turn's work folding away under its fold at its end.
     fold_away: Option<fold_away::FoldAway>,
     /// When the streaming answer last grew: its new words fade in by the
@@ -625,8 +617,6 @@ impl TranscriptView {
             arrivals: HashMap::new(),
             held_open: HashSet::new(),
             withheld: HashSet::new(),
-            coming: None,
-            parsing: HashMap::new(),
             fold_away: None,
             streamed_at: None,
             landed_at: None,
@@ -718,8 +708,7 @@ impl TranscriptView {
     }
 
     /// Compare the presentation before building its body. Unchanged root
-    /// renders preserve this entity, its selection and its viewport. Rows whose
-    /// texts are long are drawn once those are parsed (`ahead`).
+    /// renders preserve this entity, its selection and its viewport.
     pub fn reconcile(
         &mut self,
         presentation: TranscriptPresentation<'_>,
@@ -727,19 +716,10 @@ impl TranscriptView {
         selection_source: TranscriptText,
         cx: &mut Context<Self>,
     ) -> bool {
-        let asked = self.coming.as_ref().map_or(&self.input, |coming| &coming.input);
-        if asked.presentation == presentation {
+        if self.input.presentation == presentation {
             return false;
         }
-        let (input, pages) = TranscriptInput::new(presentation, body());
-        self.coming = Some(Coming { input, pages, selection_source });
-        self.take_coming(cx);
-        true
-    }
-
-    /// Draw `coming`, whose rows are `next`.
-    fn take(&mut self, coming: Coming, next: NextRows, cx: &mut Context<Self>) {
-        let Coming { mut input, pages, selection_source } = coming;
+        let (mut input, pages) = TranscriptInput::new(presentation, body());
         self.reader_took_scrollbar(cx);
         let before = &self.input.presentation;
         let streams_on = input.presentation.streams_on(before);
@@ -815,7 +795,7 @@ impl TranscriptView {
                 self.fold_away = None;
             }
             self.drop_fold_away();
-            changed_rows = self.project(pages, !namespace_changed, Some(next), cx);
+            changed_rows = self.project(pages, !namespace_changed, cx);
             // A turn's end: its fold rises in as its work on screen shuts.
             if !namespace_changed && live {
                 self.note_turn_end(&previous, cx);
@@ -899,6 +879,7 @@ impl TranscriptView {
                 None => cx.notify(),
             }
         }
+        true
     }
 
     /// Whether a sent prompt is held at the top for its turn.
@@ -1293,11 +1274,11 @@ impl TranscriptView {
         Grid::of(self.input.presentation.reading_size)
     }
 
-    /// The rows' shape under `input`: the input's, with what the view holds of
-    /// its own: a folding turn's fold held open, the next-steps boxes a step
-    /// was pressed on spent.
-    fn shape_of(&self, input: &TranscriptInput) -> RowShape {
-        let mut shape = input.shape();
+    /// The rows' shape: the input's, with what the view holds of its own:
+    /// a folding turn's fold held open, the next-steps boxes a step was
+    /// pressed on spent.
+    fn row_shape(&self) -> RowShape {
+        let mut shape = self.input.shape();
         if let (Some(fold), Open::These(open)) = (&self.fold_away, &mut shape.open) {
             open.insert(DisclosureId::Turn(fold.prompt));
         }

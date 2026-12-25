@@ -7,51 +7,36 @@ use std::sync::Arc;
 use ferrite_core::transcript::{Block, BlockId};
 use gpui::Context;
 
-use super::rows::{Open, RowId, RowKind, RowShape, TranscriptRows};
-use super::splice::RowDelta;
+use super::rows::{RowId, RowKind, TranscriptRows};
 use super::texts::TextChange;
-use super::{Grid, Runway, TranscriptEvent, TranscriptInput, TranscriptView};
+use super::{Runway, TranscriptEvent, TranscriptView};
 use crate::pane::DisclosureId;
-
-/// The rows more pages make of those held.
-#[derive(Default)]
-pub(super) struct NextRows {
-    /// What they were projected with, before the folds held open.
-    shape: RowShape,
-    pub(super) rows: TranscriptRows,
-    delta: RowDelta,
-    /// The folds that stand open over work in view.
-    folds: Vec<DisclosureId>,
-    /// The rows not drawn yet.
-    between: Vec<RowId>,
-}
 
 impl TranscriptView {
     /// Project the rows of the pages they hold again, the view's own state
     /// having changed.
     pub(super) fn reproject(&mut self, cx: &mut Context<Self>) {
-        self.project(self.rows.pages(), true, None, cx);
+        self.project(self.rows.pages(), true, cx);
     }
 
     /// Project the rows of `pages` from the input and the view's own state;
-    /// `continues` whether they are more of the history drawn until now, and
-    /// `next` those rows if they were projected already. The rows that changed,
-    /// when one of them is in view and none came or went.
-    pub(super) fn project(
-        &mut self,
-        pages: Vec<Arc<[Block]>>,
-        continues: bool,
-        next: Option<NextRows>,
-        cx: &mut Context<Self>,
-    ) -> Option<Vec<usize>> {
-        let next = next.filter(|next| next.shape == self.shape_of(&self.input));
-        let next = next.unwrap_or_else(|| self.next_rows(&self.input, pages, continues));
-        let before = std::mem::replace(&mut self.rows, next.rows);
-        self.input.expanded.extend(next.folds.iter().cloned());
-        self.held_open.extend(next.folds.iter().cloned());
-        self.withheld.extend(next.between);
-        next.folds.into_iter().for_each(|fold| cx.emit(TranscriptEvent::HoldOpen(fold)));
-        let delta = next.delta;
+    /// `continues` whether they are more of the history drawn until now. The
+    /// rows that changed, when one of them is in view and none came or went.
+    pub(super) fn project(&mut self, pages: Vec<Arc<[Block]>>, continues: bool, cx: &mut Context<Self>) -> Option<Vec<usize>> {
+        let before = self.rows.clone();
+        let mut delta = self.rows.reconcile(pages.clone(), &self.row_shape(), self.grid().size);
+        if continues && self.reaches_further(&before) {
+            let folds = self.folds_over_view(&before);
+            self.input.expanded.extend(folds.iter().cloned());
+            self.held_open.extend(folds.iter().cloned());
+            let between = self.rows_between_read(&before);
+            if !(folds.is_empty() && between.is_empty()) {
+                self.withheld.extend(between);
+                folds.into_iter().for_each(|fold| cx.emit(TranscriptEvent::HoldOpen(fold)));
+                self.rows = before.clone();
+                delta = self.rows.reconcile(pages, &self.row_shape(), self.grid().size);
+            }
+        }
         // Rows above the one a prompt jump sizes its room from move it.
         let runway = self.runway.get();
         if let Some(index) = before.get(runway.index).and_then(|row| self.rows.position(row.id())) {
@@ -62,64 +47,40 @@ impl TranscriptView {
         (in_view && delta.splices.is_empty()).then_some(delta.remeasure)
     }
 
-    /// The rows of `pages` under `input`, in place of those held.
-    pub(super) fn next_rows(&self, input: &TranscriptInput, pages: Vec<Arc<[Block]>>, continues: bool) -> NextRows {
-        let (mut shape, reading) = (self.shape_of(input), Grid::of(input.presentation.reading_size).size);
-        let mut next = NextRows { shape: shape.clone(), rows: self.rows.clone(), ..NextRows::default() };
-        next.delta = next.rows.reconcile(pages.clone(), &shape, reading);
-        if !continues || !self.reaches_further(&next.rows) {
-            return next;
-        }
-        next.folds = self.folds_over_view(&next.rows, &input.expanded);
-        shape.held_open.extend(next.folds.iter().cloned());
-        if let Open::These(open) = &mut shape.open {
-            open.extend(next.folds.iter().cloned());
-        }
-        next.between = self.rows_between_read(&next.rows, &shape.held_open);
-        if !(next.folds.is_empty() && next.between.is_empty()) {
-            shape.withheld.extend(next.between.iter().cloned());
-            next.rows = self.rows.clone();
-            next.delta = next.rows.reconcile(pages, &shape, reading);
-        }
-        next
-    }
-
     /// Whether more of the history came at an end of the rows until now. A
     /// rewind shows older Blocks too, as the newest go, and what a turn that
     /// runs says is not on its way in: it happens.
-    fn reaches_further(&self, next: &TranscriptRows) -> bool {
-        let before = &self.rows;
-        let holds = |id: Option<BlockId>| id.is_some_and(|id| next.blocks().any(|block| block.id == id));
+    fn reaches_further(&self, before: &TranscriptRows) -> bool {
+        let holds = |id: Option<BlockId>| id.is_some_and(|id| self.rows.blocks().any(|block| block.id == id));
         let newest = |rows: &TranscriptRows| rows.blocks().next_back().map(|block| block.id);
-        let before_read = before.oldest() > next.oldest() && holds(before.oldest()) && holds(newest(before));
-        let after_read = before.position(&RowId::Below).is_some() && newest(before) < newest(next);
+        let before_read = before.oldest() > self.rows.oldest() && holds(before.oldest()) && holds(newest(before));
+        let after_read = before.position(&RowId::Below).is_some() && newest(before) < newest(&self.rows);
         before_read || after_read
     }
 
     /// The folds the rows that came would shut over work in view: a turn's,
     /// whose prompt or whose end came, and those of the steers held under it.
-    fn folds_over_view(&self, next: &TranscriptRows, expanded: &HashSet<DisclosureId>) -> Vec<DisclosureId> {
-        let before = &self.rows;
+    fn folds_over_view(&self, before: &TranscriptRows) -> Vec<DisclosureId> {
         let in_view = self.scroll.rows_in_view(before);
         let read: HashSet<BlockId> = in_view.flat_map(|(_, row)| row.blocks()).map(|block| block.id).collect();
         // A turn that ran until now folds because it ended.
         let ran = before.running().and_then(|prompt| before.position(&RowId::Block(prompt)));
         let ended = |prompt| ran.zip(before.position(&RowId::Block(prompt))).is_some_and(|(ran, at)| at >= ran);
-        next.folds()
+        self.rows
+            .folds()
             .filter(|fold| fold.hidden.iter().any(|block| read.contains(block)))
             .map(|fold| fold.prompt)
             .filter(|prompt| before.position(&RowId::TurnFold(*prompt)).is_none() && !ended(*prompt))
             .map(DisclosureId::Turn)
-            .filter(|fold| !expanded.contains(fold))
+            .filter(|fold| !self.input.expanded.contains(fold))
             .collect()
     }
 
     /// The rows of the steers' folds held open that came under a prompt in
     /// view, which would move what is read below them.
-    fn rows_between_read(&self, next: &TranscriptRows, held_open: &HashSet<DisclosureId>) -> Vec<RowId> {
-        let before = &self.rows;
-        let came = |row: &RowId| before.position(row).is_none() && next.position(row).is_some();
-        let held = |prompt: &BlockId| held_open.contains(&DisclosureId::Turn(*prompt));
+    fn rows_between_read(&self, before: &TranscriptRows) -> Vec<RowId> {
+        let came = |row: &RowId| before.position(row).is_none() && self.rows.position(row).is_some();
+        let held = |prompt: &BlockId| self.held_open.contains(&DisclosureId::Turn(*prompt));
         let prompts = self.prompts_in_view(before).into_iter().filter(held);
         prompts.map(RowId::TurnFold).filter(came).collect()
     }
@@ -432,48 +393,6 @@ pub(super) mod tests {
         }
         seen.reverse();
         assert_eq!(seen, sent);
-    }
-
-    /// A page that brings answers too long to parse within a frame is drawn
-    /// once they are parsed, each as tall as all it says, above what is read.
-    #[gpui::test]
-    fn long_answers_are_parsed_before_their_rows_come(cx: &mut gpui::TestAppContext) {
-        let (view, cx) = linking_view("parsed-ahead", cx);
-        let mut transcript = Transcript::default();
-        for turn in 0..4 {
-            send(&mut transcript, &format!("Step {turn}"), turn);
-            say(&mut transcript, &format!("{}\n\n", "long ago ".repeat(100)).repeat(20));
-            finish(&mut transcript);
-        }
-        let edge = transcript.blocks().len();
-        for turn in 4..20 {
-            send(&mut transcript, &format!("Step {turn}"), turn);
-            say(&mut transcript, "Done.");
-            finish(&mut transcript);
-        }
-        let pages: [Arc<[Block]>; 2] = [transcript.blocks()[..edge].into(), transcript.blocks()[edge..].into()];
-        show(&view, &pages, 1..2, cx);
-        cx.run_until_parked();
-        view.update(cx, |view, cx| view.scroll_to(ScrollTarget::Top, cx));
-        cx.run_until_parked();
-        let before = read_in_view(&view, cx);
-        let first = |cx: &mut gpui::VisualTestContext| view.read_with(cx, |view, _| view.pages()[0][0].id);
-
-        show(&view, &pages, 0..2, cx);
-        assert_eq!(first(cx), pages[1][0].id, "drawn before its answers were parsed");
-        assert_stand(&view, &before, 0., "while they are parsed", cx);
-        cx.run_until_parked();
-        assert_eq!(first(cx), pages[0][0].id);
-        assert_stand(&view, &before, 0., "the page came", cx);
-
-        let answers: Vec<_> = pages[0].iter().filter(|block| matches!(block.body, Body::Prompt(_))).map(|block| block.id).collect();
-        let mut tall = 0.;
-        while view.read_with(cx, |view, _| !view.prompts_in_view(&view.rows).contains(&answers[3])) {
-            wheel_up(400., cx);
-            tall += 400.;
-            assert!(tall < 100_000., "the wheel ran past them");
-        }
-        assert!(tall > 2_000., "20 paragraphs are only {tall} px tall");
     }
 
     /// The live end is not among the rows a reader far back has: what comes at

@@ -111,7 +111,7 @@ impl TranscriptView {
             .flat_map(|(block, row)| {
                 let (_, texts) = runs.capture_members(|| {
                     runs.begin_row();
-                    self.collect_row_text(&self.input, row, &runs, true);
+                    self.collect_row_text(row, &runs, true);
                 });
                 texts.into_iter().map(move |text| {
                     if row.source().is_none() {

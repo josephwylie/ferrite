@@ -117,9 +117,7 @@ open at any moment (`store/history/window.rs`).
   So a reader far back holds none of the live end's rows but the newest page,
   which goes on hearing.
 - **What is drawn does not move the row that is read.** What a Pane drew
-  stands until the rows it goes to are here. Rows whose
-  texts are too long to parse within a frame come once those are parsed, off the
-  window's thread (`transcript/ahead.rs`). A turn that ended is drawn whole
+  stands until the rows it goes to are here. A turn that ended is drawn whole
   or not at all, up to 2 MB of log, because its work folds away under its
   prompt, and part of a turn would not. The first and the last row say that
   there is more, or offer to read again what could not be.

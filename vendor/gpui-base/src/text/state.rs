@@ -35,14 +35,14 @@ use crate::{
 const CONTEXT: &'static str = "TextView";
 // Keep coalescing bounded so sustained streams still render intermediate updates.
 const MAX_COALESCED_UPDATES_PER_PARSE: usize = 64;
-/// Preserve exact first-layout height for small documents, and draw appended
-/// text in the frame that carried it, while bounding the amount of source
-/// parsed synchronously on the UI thread.
-pub const MAX_SYNC_PARSE_BYTES: usize = 4 * 1024;
-/// Ferrite: the same for a text with nothing drawn of it yet, about 4 ms of
-/// parsing. A longer one has its height from its first layout only if it was
-/// parsed ahead ([`ParsedMarkdown`]).
-pub const MAX_FIRST_PARSE_BYTES: usize = 16 * 1024;
+// Preserve exact first-layout height for small documents, and draw appended
+// text in the frame that carried it, while bounding the amount of source
+// parsed synchronously on the UI thread.
+const MAX_SYNC_PARSE_BYTES: usize = 4 * 1024;
+// Ferrite: a text with nothing drawn of it yet is measured at its true height
+// up to here (80 ms of parsing; 64 KB is 15). Measured before it is parsed it
+// has no height, and a list scrolled up to it runs past all it says.
+const MAX_FIRST_PARSE_BYTES: usize = 256 * 1024;
 
 pub(crate) fn init(cx: &mut App) {
     cx.bind_keys(vec![
@@ -154,27 +154,16 @@ pub struct TextViewState {
 impl TextViewState {
     /// Create a Markdown TextViewState.
     pub fn markdown(text: &str, cx: &mut Context<Self>) -> Self {
-        Self::new(TextViewFormat::Markdown, text, None, cx)
-    }
-
-    /// Ferrite: a Markdown TextViewState of a text parsed ahead of it.
-    pub fn parsed_markdown(ahead: ParsedMarkdown, cx: &mut Context<Self>) -> Self {
-        let text = ahead.source.clone();
-        Self::new(TextViewFormat::Markdown, &text, Some(ahead), cx)
+        Self::new(TextViewFormat::Markdown, text, cx)
     }
 
     /// Create a HTML TextViewState.
     pub fn html(text: &str, cx: &mut Context<Self>) -> Self {
-        Self::new(TextViewFormat::Html, text, None, cx)
+        Self::new(TextViewFormat::Html, text, cx)
     }
 
     /// Create a new TextViewState.
-    fn new(
-        format: TextViewFormat,
-        text: &str,
-        ahead: Option<ParsedMarkdown>,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    fn new(format: TextViewFormat, text: &str, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle();
         let selection_adapter = TextViewSelectionAdapter::new(cx.entity().downgrade(), cx);
 
@@ -262,7 +251,7 @@ impl TextViewState {
             _parse_task,
             _receive_task,
         };
-        this.increment_update(text, false, ahead, cx);
+        this.increment_update(&text, false, cx);
         this
     }
 
@@ -338,24 +327,7 @@ impl TextViewState {
         self.text.clear();
         self.text.push_str(text);
         self.parsed_error = None;
-        self.increment_update(text, false, None, cx);
-    }
-
-    /// Ferrite: replace the text with one parsed ahead.
-    pub fn set_parsed(&mut self, ahead: ParsedMarkdown, cx: &mut Context<Self>) {
-        let text = ahead.source.clone();
-        self.text = text.to_string();
-        self.parsed_error = None;
-        self.increment_update(&text, false, Some(ahead), cx);
-    }
-
-    /// Ferrite: this Markdown text as parsed, unless it is still being parsed.
-    pub fn parsed(&self) -> Option<ParsedMarkdown> {
-        let settled = self.parsed_revision == self.revision && self.format == TextViewFormat::Markdown;
-        settled.then(|| ParsedMarkdown {
-            source: self.source(),
-            content: Arc::new(Ok(self.parsed_content.clone())),
-        })
+        self.increment_update(text, false, cx);
     }
 
     /// Append partial text content to the existing text.
@@ -364,7 +336,7 @@ impl TextViewState {
             return;
         }
         self.text.push_str(new_text);
-        self.increment_update(new_text, true, None, cx);
+        self.increment_update(new_text, true, cx);
     }
 
     /// The bytes an append of `new_text` parses: it and the last block, which
@@ -394,7 +366,7 @@ impl TextViewState {
         self.markdown_extensions = markdown_extensions;
         if parser_configuration_changed && self.format == TextViewFormat::Markdown {
             let text = self.text.clone();
-            self.increment_update(&text, false, None, cx);
+            self.increment_update(&text, false, cx);
         }
     }
 
@@ -449,13 +421,7 @@ impl TextViewState {
         self.parsed_content.document.selected_text(format, blocks)
     }
 
-    fn increment_update(
-        &mut self,
-        text: &str,
-        append: bool,
-        ahead: Option<ParsedMarkdown>,
-        cx: &mut Context<Self>,
-    ) {
+    fn increment_update(&mut self, text: &str, append: bool, cx: &mut Context<Self>) {
         let parse_len = if append {
             self.append_parse_len(text)
         } else {
@@ -466,7 +432,7 @@ impl TextViewState {
         if !append {
             self.selection_revision = self.selection_revision.wrapping_add(1);
         }
-        let parse_synchronously = ahead.is_some() || parse_len.is_some_and(|len| len <= most);
+        let parse_synchronously = parse_len.is_some_and(|len| len <= most);
         let update_options = UpdateOptions {
             revision: self.revision,
             append,
@@ -491,11 +457,7 @@ impl TextViewState {
             } else {
                 ParsedContent::default()
             };
-            let parsed = match ahead {
-                Some(ahead) => (*ahead.content).clone(),
-                None => parse_content(self.format, extended, &update_options),
-            };
-            match parsed {
+            match parse_content(self.format, extended, &update_options) {
                 Ok(content) => {
                     self.parsed_content = content;
                     self.parsed_revision = self.revision;
@@ -795,31 +757,6 @@ pub(crate) struct ParsedContent {
     pub(crate) node_cx: node::NodeContext,
 }
 
-/// Ferrite: a Markdown text parsed before a view draws it, on any thread.
-#[derive(Clone)]
-pub struct ParsedMarkdown {
-    source: SharedString,
-    content: Arc<Result<ParsedContent, SharedString>>,
-}
-
-impl ParsedMarkdown {
-    pub fn parse(source: SharedString) -> Self {
-        let options = UpdateOptions {
-            revision: 0,
-            append: false,
-            mode: ParseMode::Replace,
-            pending_text: source.to_string(),
-            markdown_extensions: Arc::default(),
-        };
-        let content = parse_content(TextViewFormat::Markdown, ParsedContent::default(), &options);
-        Self { source, content: Arc::new(content) }
-    }
-
-    pub fn source(&self) -> &SharedString {
-        &self.source
-    }
-}
-
 struct UpdateFuture {
     format: TextViewFormat,
     content: ParsedContent,
@@ -1052,28 +989,13 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_long_text_is_here_at_once_when_it_was_parsed_ahead(cx: &mut TestAppContext) {
+    fn a_long_text_never_drawn_is_parsed_at_once(cx: &mut TestAppContext) {
         cx.update(crate::init);
         let long = "# x\n\n".repeat(MAX_SYNC_PARSE_BYTES);
-        let ahead = ParsedMarkdown::parse(long.clone().into());
-        let [unparsed, new, replaced] = cx.update(|cx| {
-            let replaced = cx.new(|cx| TextViewState::markdown("old", cx));
-            replaced.update(cx, |state, cx| state.set_parsed(ahead.clone(), cx));
-            [
-                cx.new(|cx| TextViewState::markdown(&long, cx)),
-                cx.new(|cx| TextViewState::parsed_markdown(ahead, cx)),
-                replaced,
-            ]
+        let state = cx.update(|cx| cx.new(|cx| TextViewState::markdown(&long, cx)));
+        state.read_with(cx, |state, _| {
+            assert_eq!(state.parsed_content.document.blocks.len(), MAX_SYNC_PARSE_BYTES);
         });
-        let blocks = |state: &TextViewState| state.parsed_content.document.blocks.len();
-        unparsed.read_with(cx, |state, _| assert_eq!(blocks(state), 0));
-        for state in [new, replaced] {
-            state.read_with(cx, |state, _| assert_eq!(blocks(state), MAX_SYNC_PARSE_BYTES));
-            // What is appended goes on from it.
-            cx.run_until_parked();
-            state.update(cx, |state, cx| state.push_str("tail", cx));
-            state.read_with(cx, |state, _| assert_eq!(blocks(state), MAX_SYNC_PARSE_BYTES + 1));
-        }
     }
 
     #[gpui::test]
