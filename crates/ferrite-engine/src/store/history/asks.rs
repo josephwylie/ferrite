@@ -5,13 +5,13 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use ferrite_core::activity::{
-    Activity, ActivityEvent, ActivityInput, ActivityLimits, AgentKey, ExecutionEvent, Live,
-    Reader, Subject,
+    Activity, ActivityEvent, ActivityInput, ActivityLimits, AgentKey, ExecutionEvent, Live, Look,
+    Reader, Subject, DRAWN,
 };
 use ferrite_core::clock::ThreadFixture;
 use ferrite_core::disk::slow;
 use ferrite_core::provider::Provider;
-use ferrite_core::thread_log::page::{Answer, Older, Question};
+use ferrite_core::thread_log::page::{Answer, Place, Question};
 use ferrite_core::transcript::{BlockId, Body, Input};
 use ferrite_core::{SessionEvent, ThreadId};
 
@@ -50,7 +50,7 @@ impl Thread {
         }
         let cuts = Cuts { page, piece: 1 };
         let mut history = store.log_pages_cut(id, &writer, cuts);
-        let reader = Reader::open(history.opening(None).unwrap());
+        let reader = Reader::open(history.opening(None).unwrap()).drawing(1);
         let mut thread = Self {
             store,
             id,
@@ -90,7 +90,7 @@ impl Thread {
         let reloaded = read(&self.store, self.id, cuts).reload().unwrap();
         let mut report = Report::default();
         for subject in self.reader.shown() {
-            report.reloads(&reloaded, &self.reader, subject);
+            let _ = report.reloads(&reloaded, &self.reader, subject);
         }
         let first = report.differences.first();
         assert!(first.is_none(), "{first:#?}");
@@ -99,20 +99,31 @@ impl Thread {
     /// Look at the row at `at` of Main, and at no other.
     fn look(&mut self, at: usize) -> BlockId {
         let row = self.names(&Subject::Main)[at];
-        self.reader.look(&Subject::Main, row..=row);
+        self.reader.look(&Subject::Main, Look::Rows(row..=row));
         row
     }
 
+    /// Scroll Main back until its first row is here. Answers how many times it
+    /// had to look.
+    fn to_the_start(&mut self) -> usize {
+        for looks in 0..1000 {
+            self.serve();
+            if self.reader.starts_the_log(&Subject::Main) {
+                return looks;
+            }
+            self.look(0);
+        }
+        panic!("its first row never comes")
+    }
+
     fn names(&self, subject: &Subject) -> Vec<BlockId> {
-        let rows = self.reader.rows(subject).into_iter();
-        rows.map(|(row, _)| row).collect()
+        self.reader.rows(subject).iter().map(|row| row.id).collect()
     }
 
     /// What the rows of `subject` that are here say.
     fn says(&self, subject: &Subject) -> Vec<String> {
         let rows = self.reader.rows(subject).into_iter();
-        let bodies = rows.filter_map(|(_, block)| Some(&block?.body));
-        bodies
+        rows.map(|row| &row.body)
             .map(|body| match body {
                 Body::Prompt(text) => text.clone(),
                 Body::Paragraph { spans } => spans.iter().map(|span| &span.text[..]).collect(),
@@ -186,15 +197,15 @@ fn agent_does(id: Option<String>, event: ExecutionEvent) -> Input {
 #[test]
 fn a_scroll_back_while_an_answer_is_on_its_way_is_answered_after_it() {
     let mut thread = Thread::of(20, 1);
-    thread.look(0);
+    thread.serve();
+    let first = thread.look(0);
     let question = thread.reader.ask().expect("it lacks the page above");
     let answer = thread.answer(&question);
-    let had = thread.names(&Subject::Main).len();
     thread.look(0);
     assert!(thread.reader.ask().is_none(), "one question at a time");
     thread.reader.take(answer).expect("the latest one's");
     thread.serve();
-    assert!(thread.names(&Subject::Main).len() > had);
+    assert!(thread.names(&Subject::Main)[0] < first);
 }
 
 #[test]
@@ -295,43 +306,149 @@ fn grows_long(bound: impl FnOnce(&mut Reader)) {
         thread.hear(Input::Prompt(format!("more {nth}")));
         thread.hear(says("live", nth));
         thread.serve();
-        let rows = thread.reader.rows(&Subject::Main);
-        let at = rows.iter().position(|(row, _)| *row == first);
-        let at = at.expect("the row it looks at stays");
-        assert!(rows[at].1.is_some(), "and is drawn after turn {nth}");
-        assert_eq!(rows.len() - at, 2 * (nth + 2), "with all after it");
+        let names = thread.names(&Subject::Main);
+        assert!(names.contains(&first), "the row it looks at went after turn {nth}");
+        let drawn = thread.reader.drawn(&Subject::Main).expect("it is here");
+        assert!(drawn.rows().count() >= 2, "with one after it");
     }
-    let pages = thread.reader.starts(&Subject::Main).len();
-    assert!(pages > 5, "it was cut into {pages}");
+    let newest = thread.reader.starts(&Subject::Main)[0];
+    assert!(first.line() < newest, "it was cut, and starts at {newest:?}");
 }
 
+/// The app's own numbers: a window that goes through a long history holds a
+/// few hundred rows around those it shows and asks for no page twice on its
+/// way, and one that turns back asks for nothing.
 #[test]
-fn pages_far_from_the_window_are_let_go_and_come_back() {
+fn a_window_holds_the_rows_around_it_and_no_more() {
     let main = &Subject::Main;
-    let mut thread = Thread::of(100, 1);
-    let here = |thread: &Thread| thread.says(main).len();
+    let mut thread = Thread::of(2000, 2_000);
+    thread.reader = Reader::open(thread.history.opening(None).unwrap()).drawing(DRAWN);
+    let all: Vec<_> = thread.whole.view().main().transcript().blocks().iter().map(|row| row.body.clone()).collect();
     let mut most = 0;
-    while !thread.reader.starts_the_log(main) {
-        thread.look(0);
+    let mut asks = 0;
+    let mut go = |thread: &mut Thread, up: bool| {
+        let mut seen = Vec::new();
+        let mut at: Option<BlockId> = None;
+        loop {
+            while let Some(question) = thread.reader.ask() {
+                asks += 1;
+                let answer = thread.answer(&question);
+                thread.reader.take(answer).expect("in its turn");
+            }
+            most = most.max(thread.names(main).len());
+            let drawn = thread.reader.drawn(main).expect("rows");
+            let rows: Vec<_> = drawn.rows().map(|row| (row.id, row.body.clone())).collect();
+            let next = match (up, at) {
+                (true, Some(at)) => rows.iter().rposition(|(row, _)| *row < at),
+                (true, None) => rows.len().checked_sub(1),
+                (false, Some(at)) => rows.iter().position(|(row, _)| *row > at),
+                (false, None) => Some(0),
+            };
+            let Some(next) = next else {
+                assert!(if up { drawn.starts } else { drawn.ends });
+                return seen;
+            };
+            let (row, body) = rows[next].clone();
+            seen.push(body);
+            at = Some(row);
+            thread.reader.look(main, Look::Rows(row..=row));
+        }
+    };
+    let mut up = go(&mut thread, true);
+    up.reverse();
+    assert!(up == all, "every row goes by on the way up");
+    assert!(go(&mut thread, false) == all, "and on the way down");
+    let pages = thread.history.index.tracks.main.pieces.iter().map(|piece| piece.bytes()).sum::<u64>() / 2_000;
+    assert!(most < 2 * KEPT + 2 * DRAWN, "{most} rows were here at once");
+    assert!(asks < 3 * pages as usize, "{asks} questions for {pages} pages, up and down");
+
+    let names = thread.history.reload().unwrap();
+    let names: Vec<_> = names.view().main().transcript().blocks().iter().map(|row| row.id).collect();
+    let on_the_way = names.len() - 5 * DRAWN..names.len() - DRAWN;
+    for row in names[on_the_way.clone()].iter().rev() {
+        thread.reader.look(main, Look::Rows(*row..=*row));
         thread.serve();
-        most = most.max(here(&thread));
     }
-    let names = thread.names(main);
-    assert_eq!(names.len(), 200);
-    assert!(most < 10, "{most} rows were here at once");
-    for at in (0..names.len()).chain((0..names.len()).rev()) {
-        thread.look(at);
-        thread.serve();
-        assert_eq!(thread.names(main), names, "every row keeps its place");
-        let row = thread.reader.rows(main)[at].1.expect("it is looked at");
-        let whole = thread.whole.view().main().transcript();
-        assert_eq!(row.body, whole.blocks()[at].body);
-        assert!(here(&thread) < 10);
+    for row in &names[on_the_way][..2 * DRAWN] {
+        thread.reader.look(main, Look::Rows(*row..=*row));
+        assert!(thread.reader.ask().is_none(), "it turned back and asks");
     }
 }
 
+/// How many rows a window that holds enough has on either side.
+const KEPT: usize = 4 * DRAWN;
+
+/// A jump goes to a row whose page is not here. What was drawn stays until
+/// that comes, and then the rows around it are drawn, none missing between
+/// them and the live end once the window goes back down.
 #[test]
-fn a_page_that_changes_far_from_the_window_sends_the_names_of_its_rows() {
+fn a_jump_draws_what_it_did_until_the_page_it_goes_to_comes() {
+    let main = &Subject::Main;
+    let mut thread = Thread::of(200, 1);
+    let reloaded = thread.history.reload().unwrap();
+    let all: Vec<_> = reloaded.view().main().transcript().blocks().iter().map(|row| row.id).collect();
+    thread.serve();
+    let drawn = |thread: &Thread| {
+        let drawn = thread.reader.drawn(main).expect("it draws something");
+        (drawn.rows().map(|row| row.id).collect::<Vec<_>>(), drawn.starts, drawn.ends)
+    };
+    let before = drawn(&thread);
+    assert!(before.2 && !before.1);
+    thread.reader.look(main, Look::To(all[100]));
+    assert!(thread.reader.is_landing(main));
+    assert_eq!(drawn(&thread), before);
+    // The reader scrolls instead, and goes there no more.
+    let shows = before.0[0];
+    thread.reader.look(main, Look::Rows(shows..=shows));
+    assert!(!thread.reader.is_landing(main));
+    let before = drawn(&thread);
+    thread.reader.look(main, Look::To(all[100]));
+    assert_eq!(drawn(&thread), before);
+    thread.serve();
+    assert!(!thread.reader.is_landing(main));
+    let (rows, starts, ends) = drawn(&thread);
+    assert!(rows.contains(&all[99]) && rows.contains(&all[100]) && rows.contains(&all[101]), "{rows:?}");
+    assert!(!starts && !ends);
+
+    thread.reader.look(main, Look::To(BlockId::first(Place::at(0))));
+    thread.serve();
+    let (rows, starts, _) = drawn(&thread);
+    assert_eq!((rows[0], starts), (all[0], true));
+
+    // It wants the end again before the page it went to comes.
+    thread.reader.look(main, Look::To(all[100]));
+    let question = thread.reader.ask().unwrap();
+    let answer = thread.answer(&question);
+    assert!(thread.reader.look(main, Look::End));
+    assert!(thread.reader.take(answer).is_none());
+    let (rows, _, ends) = drawn(&thread);
+    assert_eq!((rows.last(), ends), (all.last(), true));
+}
+
+/// A window that was opened anew still draws the rows it did, and scrolls in
+/// them before any is here: it reads the page they are on, and none between
+/// that and the live end.
+#[test]
+fn a_window_that_scrolls_in_rows_not_here_yet_is_given_those() {
+    let main = &Subject::Main;
+    let mut thread = Thread::of(200, 1);
+    let all: Vec<_> = thread.history.reload().unwrap().view().main().transcript().blocks().iter().map(|row| row.id).collect();
+    thread.serve();
+    thread.reader.look(main, Look::Rows(all[100]..=all[102]));
+    assert!(thread.reader.drawn(main).is_none(), "what it drew stands");
+    let question = thread.reader.ask().unwrap();
+    let answer = thread.answer(&question);
+    thread.reader.take(answer).unwrap();
+    let drawn: Vec<_> = thread.reader.drawn(main).unwrap().rows().map(|row| row.id).collect();
+    assert!(drawn.contains(&all[100]), "{drawn:?}");
+    thread.serve();
+    assert!(thread.names(main).len() < 20);
+}
+
+/// A call of long ago ends while the window looks elsewhere: its row is right
+/// once the window goes there.
+#[test]
+fn a_row_that_changes_far_from_the_window_is_as_it_is_now_when_it_goes_there() {
     let main = &Subject::Main;
     let _still = ThreadFixture::install(chrono::Local::now());
     let mut thread = Thread::of(1, 1);
@@ -341,28 +458,13 @@ fn a_page_that_changes_far_from_the_window_sends_the_names_of_its_rows() {
         thread.hear(says("answer", turn));
     }
     let live = Live::of(&thread.whole, thread.writer.end());
-    thread.reader = Reader::open(thread.history.opening(Some(live)).unwrap());
-    while !thread.reader.starts_the_log(main) {
-        thread.look(0);
-        thread.serve();
-    }
-    let last = thread.names(main).len() - 1;
-    thread.look(last);
+    thread.reader = Reader::open(thread.history.opening(Some(live)).unwrap()).drawing(1);
+    thread.to_the_start();
+    thread.reader.look(main, Look::End);
     thread.serve();
     thread.hear(settled("long ago"));
     assert!(thread.reader.ask().is_none(), "it holds that call itself");
-    thread.reader.unanswered();
-    let question = thread.reader.ask().unwrap();
-    let answer = thread.answer(&question);
-    let older = answer.lacked.iter().flat_map(|lacked| &lacked.older);
-    let sent: Vec<_> = older
-        .filter(|older| !matches!(older, Older::Held(_)))
-        .map(|older| matches!(older, Older::Named(..)))
-        .collect();
-    assert_eq!(sent, [true], "whether each it sent was names alone");
-    thread.reader.take(answer).unwrap();
-    thread.look(2);
-    thread.serve();
+    thread.to_the_start();
     thread.hear(at_rest());
     thread.reloads();
 }
@@ -387,6 +489,7 @@ fn a_worker_answers_while_its_thread_goes_on() {
     while nth < 2000 || taken == 0 {
         match nth % 500 {
             0 => drop(thread.look(0)),
+            200 => drop(thread.reader.look(&Subject::Main, Look::End)),
             100 => thread.reader.show(&agent()),
             400 => thread.reader.hide(&agent()),
             _ => {}
@@ -469,13 +572,8 @@ fn a_window_that_watches_asks_nothing_and_its_scrolling_writes_nothing() {
     thread.store.settle_all();
     thread.hear(says("held", 0));
     let before = on_disk(&thread);
-    let mut pages = 0;
-    while !thread.reader.starts_the_log(&Subject::Main) {
-        thread.look(0);
-        thread.serve();
-        pages += 1;
-    }
-    assert!(pages > 3, "{pages} pages");
+    let looks = thread.to_the_start();
+    assert!(looks > 3, "{looks} looks");
     assert_eq!(on_disk(&thread), before);
     thread.reloads();
 }
@@ -497,10 +595,7 @@ fn a_log_that_could_not_be_read_is_read_anew() {
     assert!(thread.history.answer(&question, end).is_err());
     thread.history.index.log.file = log;
     thread.reader.unanswered();
-    while !thread.reader.starts_the_log(&Subject::Main) {
-        thread.serve();
-        thread.look(0);
-    }
+    thread.to_the_start();
     thread.hear(at_rest());
     thread.serve();
     thread.reloads();
@@ -554,4 +649,31 @@ fn a_prompt_whose_row_was_let_go_of_was_sent_all_the_same() {
     assert!(rows < 4, "its page has the last rows alone, not {rows}");
     assert!(opened.view().sent_prompt("sent-1"));
     assert!(!opened.view().sent_prompt("sent-2"));
+}
+
+/// A turn of a few rows that each say a megabyte: what it holds of them is
+/// enough at some time, and it asks for no more.
+#[test]
+fn rows_as_long_as_books_are_not_asked_for_again_and_again() {
+    let mut thread = Thread::of(1, 256 * 1024);
+    thread.reader.draw(DRAWN, 2 * 1024 * 1024);
+    thread.hear(Input::Prompt("say a lot".into()));
+    for at in 0..6 {
+        thread.hear(Input::Event(SessionEvent::TextDelta { text: format!("{}\n\n", "w".repeat(1 << 20)) }));
+        thread.hear(started(&format!("call-{at}")));
+        thread.hear(settled(&format!("call-{at}")));
+        serves_in_time(&mut thread);
+    }
+    let outcome = ferrite_core::TurnOutcome::Error("no".into());
+    thread.hear(Input::Event(SessionEvent::TurnEnded { outcome, cost_usd: None }));
+    serves_in_time(&mut thread);
+}
+
+fn serves_in_time(thread: &mut Thread) {
+    for _ in 0..20 {
+        let Some(question) = thread.reader.ask() else { return };
+        let answer = thread.answer(&question);
+        thread.reader.take(answer).expect("it came in its turn");
+    }
+    panic!("it asks for ever");
 }

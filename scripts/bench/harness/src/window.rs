@@ -295,6 +295,21 @@ impl Window {
             .expect("the off-screen window stands")
     }
 
+    /// Turn the wheel over the transcript by `pixels`, up where they are more
+    /// than none.
+    pub fn wheel(&mut self, pixels: f32) {
+        let wheel = ScrollWheelEvent {
+            position: gpui::point(gpui::px(500.), gpui::px(400.)),
+            delta: ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(pixels))),
+            ..Default::default()
+        };
+        self.cx
+            .update_window(self.window, |_, window, cx| {
+                window.dispatch_event(PlatformInput::ScrollWheel(wheel), cx);
+            })
+            .expect("the off-screen window stands");
+    }
+
     /// Scroll the transcript, a wheel's notch at a time, until it draws
     /// `selector` clear of its edges: up while it is not drawn at all.
     pub fn scroll_to(&mut self, selector: &str) -> bool {
@@ -309,16 +324,7 @@ impl Window {
                 Some(y) if y >= 700. => -120.,
                 _ => 120.,
             };
-            let wheel = ScrollWheelEvent {
-                position: gpui::point(gpui::px(500.), gpui::px(400.)),
-                delta: ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(notch))),
-                ..Default::default()
-            };
-            self.cx
-                .update_window(self.window, |_, window, cx| {
-                    window.dispatch_event(PlatformInput::ScrollWheel(wheel), cx);
-                })
-                .expect("the off-screen window stands");
+            self.wheel(notch);
             self.run_for(Duration::from_millis(30));
         }
         false

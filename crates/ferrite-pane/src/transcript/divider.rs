@@ -1,79 +1,65 @@
-//! The rows between messages: the earlier-history boundary, a Delegate's
-//! divider, the date and a compaction.
+//! The rows between messages: where the history goes on past those here, a
+//! Delegate's divider, the date and a compaction.
 
 use ferrite_core::transcript::Block;
 use gpui::{div, prelude::*, px, AnyElement, Entity, MouseButton, SharedString};
 
-use super::{Earlier, ParentLink, TranscriptEvent, TranscriptView};
+use super::{More, ParentLink, TranscriptEvent, TranscriptView};
 use crate::pane;
 use ferrite_ui::theme;
 
-/// What stands over the first row when the Thread began before it
-/// (`RowKind::Boundary`): quiet words saying earlier messages are not shown
-/// and why, `Copy full history` under them when the Thread's log can give it
-/// back, and a hairline between it and the history that is shown.
-pub(super) fn earlier_boundary(earlier: Option<Earlier>, view: Option<Entity<TranscriptView>>) -> AnyElement {
-    let says = match earlier {
-        Some(Earlier { unread: true, .. }) => "Earlier messages couldn\u{2019}t be read from this Thread\u{2019}s log.",
-        Some(Earlier { latest: false, .. }) => "Earlier messages aren\u{2019}t shown here.",
-        _ => "Earlier messages aren\u{2019}t shown here. This view keeps the latest.",
+/// Which end of the rows a boundary stands at.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Edge {
+    Above,
+    Below,
+}
+
+/// What stands at an `edge` of the rows where the history goes on
+/// (`RowKind::Above`, `RowKind::Below`): quiet words saying that more is on its
+/// way, or that it could not be read, with a `Retry`, and a hairline between
+/// them and the rows. It is as tall either way: what it says changes no
+/// row's place.
+pub(super) fn boundary(edge: Edge, more: More, view: Option<Entity<TranscriptView>>) -> AnyElement {
+    let says = match (edge, more) {
+        (Edge::Above, More::Coming) => "Loading earlier messages\u{2026}",
+        (Edge::Above, More::Unread) => "Earlier messages couldn\u{2019}t be read.",
+        (Edge::Below, More::Coming) => "Loading later messages\u{2026}",
+        (Edge::Below, More::Unread) => "Later messages couldn\u{2019}t be read.",
     };
-    let copy = earlier.filter(|earlier| earlier.copyable).and(view).map(|view| {
-        pane::inline_button("earlier-copy", "Copy full history")
-            .debug_selector(|| "earlier-copy".into())
+    let retry = view.filter(|_| more == More::Unread).map(|view| {
+        pane::inline_button("history-retry", "Retry")
+            .debug_selector(|| "history-retry".into())
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 cx.stop_propagation();
                 gpui::base::TextSelection::clear(window, cx);
-                view.update(cx, |_, cx| cx.emit(TranscriptEvent::CopyFullHistory));
+                view.update(cx, |_, cx| cx.emit(TranscriptEvent::ReadAgain));
             })
     });
-    div()
-        .debug_selector(|| "earlier-boundary".into())
+    let line = || div().w_full().h(px(theme::HAIRLINE_W)).bg(divider_line());
+    let words = div()
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(theme::S3))
+        .w_full()
+        .h(px(theme::BAR))
+        .child(says)
+        .children(retry);
+    let row = div()
         .flex()
         .flex_col()
-        .items_center()
-        .gap(px(theme::S2))
         .w_full()
         .min_w_0()
-        .pb(px(theme::S2))
         .font_family(theme::FONT_UI)
         .text_size(px(theme::T_SM))
         .line_height(px(theme::LH_SM))
-        .text_color(gpui::rgb(theme::TEXT_2))
-        .text_center()
-        .child(says)
-        .children(copy)
-        .child(div().w_full().h(px(theme::HAIRLINE_W)).bg(divider_line()))
-        .into_any_element()
-}
-
-/// What stands under a passage's last row: `earlier_boundary` from the
-/// other side when the Thread goes on (`later`), then a waiting `decision`.
-pub(crate) fn passage_end(later: bool, decision: Option<AnyElement>) -> AnyElement {
-    let boundary = div()
-        .debug_selector(|| "later-boundary".into())
-        .flex()
-        .flex_col()
-        .gap(px(theme::S2))
-        .w_full()
-        .pt(px(theme::S2))
-        .font_family(theme::FONT_UI)
-        .text_size(px(theme::T_SM))
-        .line_height(px(theme::LH_SM))
-        .text_color(gpui::rgb(theme::TEXT_2))
-        .text_center()
-        .child(div().w_full().h(px(theme::HAIRLINE_W)).bg(divider_line()))
-        .child("Later messages aren\u{2019}t shown here.");
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(theme::S4))
-        .w_full()
-        // Scroll to end stands under it, not over it.
-        .pb(px(theme::S6 + theme::S6 + theme::S4))
-        .when(later, |end| end.child(boundary))
-        .children(decision)
-        .into_any_element()
+        .text_color(gpui::rgb(theme::TEXT_2));
+    match edge {
+        Edge::Above => row.debug_selector(|| "earlier-boundary".into()).child(words).child(line()),
+        Edge::Below => row.debug_selector(|| "later-boundary".into()).child(line()).child(words),
+    }
+    .into_any_element()
 }
 
 /// A Delegate's divider (T3's `TimelineSystemDivider` under its `Subagent

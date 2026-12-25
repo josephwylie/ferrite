@@ -163,7 +163,8 @@ impl TranscriptView {
                 | RowKind::LiveTail
                 | RowKind::TurnFold
                 | RowKind::Divider
-                | RowKind::Boundary
+                | RowKind::Above
+                | RowKind::Below
                 | RowKind::Parent
         ) {
             return;

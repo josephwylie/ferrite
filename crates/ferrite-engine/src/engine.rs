@@ -90,7 +90,7 @@ mod watched;
 #[cfg(test)]
 pub(crate) use publish::tell;
 #[cfg(test)]
-pub(crate) use watched::{answer, opening};
+pub(crate) use watched::{answer, occurrences, opening};
 mod windows;
 
 use following::Following;

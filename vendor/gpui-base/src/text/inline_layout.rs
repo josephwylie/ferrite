@@ -620,6 +620,36 @@ impl PlacedText {
             .collect()
     }
 
+    /// Where a press begins a selection: the letters of the lines in `mask`.
+    /// A line that breaks reaches half a line height past what it draws, so
+    /// an empty one can be pressed too.
+    pub(super) fn pressable(&self, mask: Bounds<Pixels>) -> Vec<Bounds<Pixels>> {
+        let lines = &self.layout.lines;
+        let bottom = |line: &Line| self.bounds.top() + line.top + line.height;
+        let first = lines.partition_point(|line| bottom(line) <= mask.top());
+        let mut boxes = Vec::new();
+        for (ix, line) in lines.iter().enumerate().skip(first) {
+            let placed = self.placed(line);
+            if placed.top() >= mask.bottom() {
+                break;
+            }
+            for piece in &line.drawn.pieces {
+                if let PieceContent::Text(_) = piece.content {
+                    boxes.push(self.piece_box(line, piece, px(0.), piece.width));
+                }
+            }
+            if ix + 1 < lines.len() {
+                let past = size(self.layout.line_height / 2., line.height);
+                boxes.push(Bounds::new(point(placed.right(), placed.top()), past));
+            }
+        }
+        boxes.retain_mut(|drawn| {
+            *drawn = drawn.intersect(&mask);
+            !drawn.is_empty()
+        });
+        boxes
+    }
+
     /// The strokes an underline of `range` is drawn as: where each starts,
     /// and its length.
     pub(super) fn underlines(&self, range: Range<usize>) -> Vec<(Point<Pixels>, Pixels)> {
@@ -919,6 +949,39 @@ mod tests {
         assert_eq!(placed.selection_between(above, above), None);
         assert_eq!(placed.selection_between(below, below), None);
         assert_eq!(placed.selection_between(at(1, 2., 0.5), at(1, 2., 0.5)), None);
+    }
+
+    #[gpui::test]
+    fn a_press_begins_a_selection_on_the_lines_in_view(cx: &mut TestAppContext) {
+        let placed = set("aaaa bb\n\ncc", Some(4), false, cx);
+        let pressable = |top: f32, bottom: f32| {
+            let mask = Bounds::from_corners(
+                point(px(0.), px(LINE * top)),
+                point(px(500.), px(LINE * bottom)),
+            );
+            let mut rows: Vec<Bounds<Pixels>> = Vec::new();
+            for drawn in placed.pressable(mask) {
+                match rows.last_mut() {
+                    Some(row) if row.top() == drawn.top() => *row = row.union(&drawn),
+                    _ => rows.push(drawn),
+                }
+            }
+            rows
+        };
+        let row = |top: f32, bottom: f32, right: Pixels| {
+            Bounds::from_corners(point(px(0.), px(LINE * top)), point(right, px(LINE * bottom)))
+        };
+        let past = px(LINE / 2.);
+        let all = [
+            row(0., 1., LETTER * 4. + past),
+            row(1., 2., LETTER * 2. + past),
+            row(2., 3., past),
+            row(3., 4., LETTER * 2.),
+        ];
+        assert_eq!(pressable(-5., 9.), all);
+        assert_eq!(pressable(1.5, 2.5), [row(1.5, 2., all[1].right()), row(2., 2.5, past)]);
+        assert_eq!(pressable(-5., 0.), []);
+        assert_eq!(pressable(4., 9.), []);
     }
 
     #[gpui::test]

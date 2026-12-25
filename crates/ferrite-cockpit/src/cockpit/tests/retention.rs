@@ -6,7 +6,7 @@ use super::*;
 use ferrite_core::activity::{
     ActivityEvent, AgentInfo, AgentKey, ExecutionEvent, Subject, TranscriptCoverage,
 };
-use ferrite_core::pane_update::DRAWN_ROWS;
+use ferrite_core::activity::DRAWN;
 
 fn pump(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext) {
     view.update(cx, |view, cx| {
@@ -78,7 +78,7 @@ fn child(fake: &Fake, name: &str) -> Subject {
 /// The words of the rows a Pane draws of `thread`.
 fn drawn(view: &Entity<CockpitView>, thread: ThreadKey, cx: &mut gpui::VisualTestContext) -> String {
     view.read_with(cx, |view, cx| {
-        plain_text(&view.cockpit.read(cx).thread(thread).unwrap().last(&Subject::Main).rows)
+        drawn_text(&view.cockpit.read(cx).thread(thread).unwrap())
     })
 }
 
@@ -107,7 +107,7 @@ fn a_transcript_at_its_retention_cap_keeps_its_text_identity_as_it_streams(
         .unwrap();
     did_something_now(&mut core, thread);
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
-    let past = DRAWN_ROWS;
+    let past = 2 * DRAWN;
     for at in 0..past {
         turn(&fake, at, 64);
         if at % 16 == 15 {
@@ -132,11 +132,11 @@ fn a_transcript_at_its_retention_cap_keeps_its_text_identity_as_it_streams(
     );
 }
 
-/// transcript-002. A Thread with more rows than a Pane draws shows its last;
-/// the transcript says its first row is not the Thread's first, and the row
-/// gives back the whole conversation from the log, first prompt included.
+/// transcript-002. A Thread with more rows than a Pane draws shows its last,
+/// and says that there is more as the reader comes to the first of those: more
+/// comes, until it is the Thread's first. Its conversation is copied whole.
 #[gpui::test]
-fn a_thread_past_its_cap_says_where_its_history_starts_and_copies_all_of_it(
+fn a_thread_longer_than_is_drawn_is_read_to_its_start_and_copied_whole(
     cx: &mut TestAppContext,
 ) {
     let _clock = hold_wall_clock();
@@ -158,30 +158,30 @@ fn a_thread_past_its_cap_says_where_its_history_starts_and_copies_all_of_it(
         "a Thread that fits says nothing"
     );
 
-    for at in 0..DRAWN_ROWS {
+    for at in 0..2 * DRAWN {
         turn(&fake, at, 8);
     }
     for _ in 0..4 {
         pump(&view, cx);
     }
+    super::older_rows::open_again(&view, thread, cx);
     assert!(!drawn(&view, thread, cx).contains("the very first question"), "it is not drawn");
     let transcript = view.read_with(cx, |view, cx| view.panes[0].read(cx).transcript().unwrap());
-    transcript.update(cx, |transcript, cx| {
-        transcript.scroll_to(ferrite_pane::transcript::ScrollTarget::Top, cx)
+    until(cx, |cx| {
+        let to_the_top = |cx: &mut gpui::VisualTestContext| transcript.update(cx, |transcript, cx| {
+            transcript.scroll_to(ferrite_pane::transcript::ScrollTarget::Top, cx)
+        });
+        to_the_top(cx);
+        tick(cx);
+        drawn(&view, thread, cx).contains("the very first question")
+            && debug_bounds(cx, "earlier-boundary".to_string()).is_none()
     });
-    tick(cx);
-    assert!(
-        debug_bounds(cx, "earlier-boundary".to_string()).is_some(),
-        "the first row says earlier messages are not shown"
-    );
 
-    let at = bounds(cx, "earlier-copy".to_string());
-    cx.simulate_click(at.center(), gpui::Modifiers::none());
-    cx.executor().run_until_parked();
-    tick(cx);
-    let copied = clipboard(cx).expect("the action copied");
+    view.update(cx, |view, cx| view.copy_transcript(thread, cx));
+    until(cx, |cx| clipboard(cx).is_some());
+    let copied = clipboard(cx).expect("it is copied");
     assert!(copied.contains("> the very first question"), "{copied}");
-    assert!(copied.contains(&format!("turn {} ", DRAWN_ROWS - 1)), "and the newest turn too");
+    assert!(copied.contains(&format!("turn {} ", 2 * DRAWN - 1)), "and the newest turn too");
 }
 
 /// A turn that says more than one page holds ends on another page than its
@@ -216,8 +216,8 @@ fn a_prompt_on_an_older_page_is_sent_again(cx: &mut TestAppContext) {
     });
     assert_eq!(namespace(cx), before);
     view.update(cx, |view, cx| view.retry_failed_turn(thread, cx));
-    pump(&view, cx);
-    assert_eq!(fake.sent.borrow().iter().filter(|prompt| prompt.contains("say a lot")).count(), 2);
+    let sent = |fake: &Fake| fake.sent.borrow().iter().filter(|it| it.contains("say a lot")).count();
+    until(cx, |_| sent(&fake) == 2);
 }
 
 /// ⌘-click routes and laid-out link boxes belong to live transcripts. A

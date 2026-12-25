@@ -8,8 +8,8 @@ use std::{
 use gpui::component::button::ButtonVariants as _;
 use gpui::{
     base::text::{ImageNode, TextViewState},
-    div, prelude::*, px, relative, rgb, AnyElement, App, ClickEvent, Div, Entity, ObjectFit,
-    SharedString, SharedUri, Window,
+    div, prelude::*, px, relative, rgb, AnyElement, App, ClickEvent, Div, ObjectFit,
+    SharedString, SharedUri, WeakEntity, Window,
 };
 
 use crate::file_links::FileLink;
@@ -23,7 +23,8 @@ pub(crate) type LinkActivateFn =
 #[derive(Clone)]
 pub(crate) struct ImageContext {
     pub(crate) id_salt: SharedString,
-    pub(crate) state: Entity<TextViewState>,
+    /// The text the images are in, which holds this: weak, or neither goes.
+    pub(crate) text: WeakEntity<TextViewState>,
     pub(crate) cwd: Option<PathBuf>,
     pub(crate) preview: Option<Preview>,
     pub(crate) frame_w: f32,
@@ -48,6 +49,10 @@ pub(crate) fn fitted_size((nw, nh): (u32, u32), max_w: f32, max_h: f32) -> (f32,
     }
     let scale = (max_w / nw).min(max_h / nh).min(1.0);
     ((nw * scale).max(1.0), (nh * scale).max(1.0))
+}
+
+fn image_urls(text: &WeakEntity<TextViewState>, cx: &App) -> Vec<SharedUri> {
+    text.upgrade().map_or(Vec::new(), |text| text.read(cx).image_urls())
 }
 
 pub(crate) fn resolve_gallery(
@@ -173,7 +178,7 @@ fn render_remote_image(
     );
 
     let host = ctx.preview.clone();
-    let state = ctx.state.clone();
+    let text = ctx.text.clone();
     let cwd = ctx.cwd.clone();
     let on_link_click = ctx.on_link_click.clone();
     let tooltip = remote_path.display().to_string();
@@ -194,7 +199,7 @@ fn render_remote_image(
         if let Some(link_url) = &external_link {
             on_link_click(link_url, event, window, cx);
         } else if let Some(preview) = &host {
-            let gallery = resolve_gallery(&state.read(cx).image_urls(), cwd.as_deref(), true);
+            let gallery = resolve_gallery(&image_urls(&text, cx), cwd.as_deref(), true);
             preview.open(remote_path.clone(), None, &gallery, rect.get(), window, cx);
         }
     })
@@ -252,7 +257,7 @@ fn render_loaded_file_card(card: FileCard<'_>, ctx: &ImageContext, cx: &App) -> 
     let frame = components::on_bounds(sized_frame, move |bounds, _, _| measured.set(Some(bounds)));
 
     let host = ctx.preview.clone();
-    let state = ctx.state.clone();
+    let text = ctx.text.clone();
     let cwd = ctx.cwd.clone();
     let on_link_click = ctx.on_link_click.clone();
     let open_path = card.open_path;
@@ -288,7 +293,7 @@ fn render_loaded_file_card(card: FileCard<'_>, ctx: &ImageContext, cx: &App) -> 
                 on_link_click(link_url, event, window, cx);
             } else if let Some(preview) = &host {
                 let gallery = resolve_gallery(
-                    &state.read(cx).image_urls(),
+                    &image_urls(&text, cx),
                     cwd.as_deref(),
                     preview.remote_files(),
                 );

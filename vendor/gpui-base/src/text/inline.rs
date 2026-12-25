@@ -701,14 +701,7 @@ impl Inline {
                 }
             }
             if selectable {
-                // Only visible text can start a selection.
-                let mask = window.content_mask().bounds;
-                let shown = placed
-                    .letter_boxes(0..self.text.len())
-                    .into_iter()
-                    .map(|line| line.intersect(&mask))
-                    .filter(|line| !line.is_empty())
-                    .collect();
+                let shown = placed.pressable(window.content_mask().bounds);
                 view.update(cx, |view, _| view.selection_adapter.register_inline(shown));
             }
             if let Some(selected) = selected {

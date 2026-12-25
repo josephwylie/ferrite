@@ -19,7 +19,7 @@ use ferrite_core::thread_log::page::Place;
 use ferrite_core::progress::{ProgressEvent, TaskStatus};
 use ferrite_core::activity::DecisionHandle;
 use ferrite_core::prompt_queue::FollowUp;
-use ferrite_core::{search, QueueEvent, TurnOutcome};
+use ferrite_core::{QueueEvent, TurnOutcome};
 
 /// A provider's process, as the test plays it: the pipe its events go
 /// down, and what it was told. It outlives the Sessions built around it,
@@ -636,11 +636,7 @@ fn lines_of(run: &mut Run, id: &str) -> Vec<String> {
 
 /// How often a search of what was said finds `words`.
 fn found(run: &Run, words: &str) -> usize {
-    let query = search::Request::Find { query: words.into() };
-    match crate::store::Said::default().answer(&run.engine.store, &query).unwrap() {
-        search::Reply::Found(found) => found.total,
-        reply => panic!("{reply:?}"),
-    }
+    crate::store::Said::default().find(&run.engine.store, words).unwrap().total
 }
 
 /// The prompts it holds and has handed over go to the Engine that takes it

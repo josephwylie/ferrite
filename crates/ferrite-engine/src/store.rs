@@ -2379,9 +2379,6 @@ impl Store {
 pub struct ThreadSnapshot {
     pub id: ThreadId,
     provider: Provider,
-    /// The schema the log on disk declares — what tells `writer` an old log
-    /// needs upgrading before anything lands after it.
-    schema: u32,
     workspace: Option<PersistedBinding>,
     session_project_root: Option<PathBuf>,
     model: Option<String>,
@@ -2688,7 +2685,6 @@ fn parse(id: ThreadId, bytes: &[u8]) -> Result<Parsed, LoadError> {
         snapshot: ThreadSnapshot {
             id,
             provider: facts.provider,
-            schema: header.schema,
             workspace: facts.workspace,
             session_project_root: facts.session_project_root,
             model: facts.model,

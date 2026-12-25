@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
-use ferrite_core::activity::{AgentKey, DecisionHandle, Subject};
+use ferrite_core::activity::{AgentKey, DecisionHandle, Look, Subject};
 pub use ferrite_core::activity::ToolTiming;
 pub use ferrite_core::digest::title_from_prompt;
 pub use ferrite_core::pane_update::SubjectUpdate;
@@ -2859,6 +2859,26 @@ impl Cockpit {
             subject: (&subject).into(),
         });
         self.acknowledge_seen();
+    }
+
+    /// A Pane looks elsewhere in `subject` of `thread` now: its rows around
+    /// there are held, and those far from it are not. Answers whether
+    /// `ThreadView::drawn` has other rows for it.
+    pub fn look(&mut self, thread: ThreadKey, subject: &Subject, look: Look) -> bool {
+        self.held_mut(thread.machine()).is_ok_and(|held| {
+            let other = held.mirrors.look(thread.thread(), subject, look);
+            held.catch_up();
+            other
+        })
+    }
+
+    /// Ask at once for what of `thread`'s history could not be read
+    /// (`ThreadView::history_unread`).
+    pub fn read_history_again(&mut self, thread: ThreadKey) {
+        if let Ok(held) = self.held_mut(thread.machine()) {
+            held.mirrors.ask_again(thread.thread());
+            held.catch_up();
+        }
     }
 
     /// Jump to the next Thread waiting on the operator. The Thread landed

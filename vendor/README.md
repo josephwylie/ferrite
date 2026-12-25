@@ -9,16 +9,21 @@ Its Apache-2.0 license and upstream README are retained in that directory.
 
 Rendering patches:
 
-- `Inline::text_line_bounds` returns immediately when its
-text layout is entirely outside the content mask. This avoids per-character
-hitbox calculations for clipped transcript paragraphs during streaming.
-The original function already clipped every returned hitbox to that mask;
-selection calculation and copying of offscreen text remain unchanged.
+- `Inline` finds where a press begins a selection from the lines in view
+  (`PlacedText::pressable`). Upstream asks the layout for the position of
+  every character, each of which walks every glyph before it: a paragraph of
+  1 MB on screen held a frame for minutes. Selection and copying of offscreen
+  text are unchanged.
 
 - `TextViewState` parses a small append on the UI thread (`MAX_SYNC_PARSE_BYTES`,
   counting the open last block it re-parses), so a streamed word is drawn in
   the frame that carried it. Upstream parses every append in the background
   and draws again when the parse lands. A larger append still does.
+
+- `TextViewState` parses the first text it is given on the UI thread, up to
+  `MAX_FIRST_PARSE_BYTES`. Upstream parses one over 4 KB in the background, so
+  its first layout is empty: the transcript's list measured a long answer above
+  what is read as nothing, and the wheel ran past it and those above it.
 
 - `Blocks` (`text/seen_blocks.rs`) builds a view's top-level blocks only on
   screen. A view as tall as its content stands whole inside the transcript's
@@ -32,8 +37,9 @@ selection calculation and copying of offscreen text remain unchanged.
   tab stops.
 
 - `Inline` drops a highlight that overlaps its predecessor, runs past the text
-  or splits a character, instead of shaping runs that abort the app. A retained view re-parses off the main thread, so for a frame
-  its text can trail highlights computed for the next revision.
+  or splits a character, instead of shaping runs that abort the app. A retained
+  view re-parses off the main thread, so for a frame its text can trail
+  highlights computed for the next revision.
 
 - `TextView::link_renderer` lets Ferrite replace local file links with native
   inline attachment cards. The callback leaves ordinary links alone and never

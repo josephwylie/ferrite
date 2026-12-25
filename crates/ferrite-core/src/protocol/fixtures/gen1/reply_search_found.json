@@ -1,1 +1,1 @@
-{"type":"reply","id":319,"ok":{"kind":"search","reply":{"result":"found","hits":[{"thread":12,"at":4096,"who":"agent","line":"the port forward stays open","said_ms":1766400000000,"together":true}],"total":7}}}
+{"type":"reply","id":319,"ok":{"kind":"search","reply":{"result":"found","hits":[{"thread":12,"lines":{"start":4097,"end":5120},"who":"agent","line":"the port forward stays open","said_ms":1766400000000,"together":true}],"total":7}}}

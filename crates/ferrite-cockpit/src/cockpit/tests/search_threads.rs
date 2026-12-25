@@ -7,7 +7,7 @@ use ferrite_core::transcript::Input;
 use std::path::Path;
 
 /// A log of `turns`, each a prompt and its answer, a minute apart.
-fn log(title: &str, turns: impl IntoIterator<Item = (String, String)>) -> String {
+pub(super) fn log(title: &str, turns: impl IntoIterator<Item = (String, String)>) -> String {
     log_every(1, title, turns)
 }
 
@@ -36,7 +36,7 @@ fn long(turns: usize, at: usize) -> String {
     saying(turns, at, "The harbour gate opens at dawn.")
 }
 
-fn saying(turns: usize, at: usize, words: &str) -> String {
+pub(super) fn saying(turns: usize, at: usize, words: &str) -> String {
     let turn = |turn| {
         let answered = if turn == at { words.into() } else { format!("answer {turn}") };
         (format!("question {turn}"), answered)
@@ -52,7 +52,7 @@ fn plant(store: &Path, thread: u64, log: &str) {
 
 /// A window of one open Thread, over a store that holds `logs` as Threads
 /// 1, 2, … parked.
-fn over<'a>(
+pub(super) fn over<'a>(
     name: &str,
     logs: &[String],
     cx: &'a mut TestAppContext,
@@ -69,7 +69,7 @@ fn over<'a>(
 }
 
 /// Type `words` in ⌘K, and what it lists once every Thread has been read.
-fn look_for(words: &str, cx: &mut gpui::VisualTestContext) {
+pub(super) fn look_for(words: &str, cx: &mut gpui::VisualTestContext) {
     cx.simulate_keystrokes("cmd-k");
     tick(cx);
     cx.simulate_input(words);
@@ -113,7 +113,7 @@ pub(super) fn settled(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestConte
 
 /// The marked words are painted inside the transcript the operator reads.
 #[track_caller]
-fn assert_landed(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext) {
+pub(super) fn assert_landed(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext) {
     until(cx, |cx| {
         settled(view, cx);
         shown(view, cx).read_with(cx, |transcript, _| transcript.cited_painted().is_some())
@@ -127,8 +127,13 @@ fn assert_landed(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext) {
     });
 }
 
-fn in_passage(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext) -> bool {
-    view.read_with(cx, |view, cx| view.panes[view.focused(cx)].read(cx).passage.is_some())
+/// Whether the rows drawn end before the Thread does.
+pub(super) fn far_back(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext) -> bool {
+    view.read_with(cx, |view, cx| {
+        let thread = view.panes[view.focused(cx)].read(cx).thread().unwrap();
+        let open = view.cockpit.read(cx).thread(thread).unwrap();
+        open.drawn(&ferrite_core::activity::Subject::Main).is_none_or(|drawn| !drawn.ends)
+    })
 }
 
 fn thread(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext) -> u64 {
@@ -157,7 +162,6 @@ fn a_message_in_a_parked_thread_opens_it_there(cx: &mut TestAppContext) {
     go(&view, cx);
     assert_eq!(thread(&view, cx), 1);
     assert_landed(&view, cx);
-    assert!(!in_passage(&view, cx), "its own rows hold it");
     assert!(fake.sent.borrow().is_empty());
 }
 
@@ -167,12 +171,12 @@ fn a_message_above_what_is_drawn_is_read_where_it_was_said(cx: &mut TestAppConte
     look_for("harbour gate", cx);
     go(&view, cx);
     assert_landed(&view, cx);
-    assert!(in_passage(&view, cx));
+    assert!(far_back(&view, cx));
 
     // End goes back to the conversation as it stands.
     shown(&view, cx).update(cx, |transcript, cx| transcript.page(ferrite_pane::transcript::Page::Bottom, cx));
     settled(&view, cx);
-    assert!(!in_passage(&view, cx));
+    assert!(!far_back(&view, cx));
     assert!(shown(&view, cx).read_with(cx, |transcript, _| transcript.is_following_tail()));
 }
 
@@ -182,33 +186,32 @@ fn a_message_the_transcript_no_longer_holds_is_still_read(cx: &mut TestAppContex
     look_for("harbour gate", cx);
     go(&view, cx);
     assert_landed(&view, cx);
-    assert!(in_passage(&view, cx));
+    assert!(far_back(&view, cx));
 
     // A prompt sent from there is answered at the live end.
     cx.simulate_input("carry on");
     cx.simulate_keystrokes("enter");
     settled(&view, cx);
     assert_eq!(fake.sent.borrow().as_slice(), ["carry on"]);
-    assert!(!in_passage(&view, cx));
+    assert!(!far_back(&view, cx));
 
-    // A Decision that comes up over a passage stands under the word that
-    // the Thread goes on, not in its place.
+    // A Decision that comes up while they read there stands at the live end.
     look_for("harbour gate", cx);
     go(&view, cx);
     assert_landed(&view, cx);
     fake.streams.borrow().last().unwrap().send(decision("over-a-passage")).unwrap();
+    settled(&view, cx);
+    assert!(far_back(&view, cx));
+    shown(&view, cx).update(cx, |transcript, cx| transcript.page(ferrite_pane::transcript::Page::Bottom, cx));
     until(cx, |cx| {
-        shown(&view, cx).update(cx, |transcript, cx| transcript.page(ferrite_pane::transcript::Page::Down, cx));
         settled(&view, cx);
         cx.debug_bounds("decision-actions").is_some()
     });
-    assert!(in_passage(&view, cx));
-    let (end, card) = (cx.debug_bounds("later-boundary").unwrap(), cx.debug_bounds("decision-actions").unwrap());
-    assert!(end.bottom() <= card.top(), "{end:?} over {card:?}");
+    assert!(!far_back(&view, cx));
 }
 
 /// An answer longer than the window is opened where it says the words, not
-/// at its top, in the live rows and in a passage alike. One this long is
+/// at its top, near the live end and far back alike. One this long is
 /// parsed off the window, so it paints some frames after its row does.
 #[gpui::test]
 fn a_long_answer_is_opened_where_it_says_the_words(cx: &mut TestAppContext) {
@@ -219,11 +222,9 @@ fn a_long_answer_is_opened_where_it_says_the_words(cx: &mut TestAppContext) {
     look_for("harbour gate", cx);
     go(&view, cx);
     assert_landed(&view, cx);
-    assert!(!in_passage(&view, cx));
     look_for("quayside gate", cx);
     go(&view, cx);
     assert_landed(&view, cx);
-    assert!(in_passage(&view, cx));
 }
 
 /// The answer above it is parsed off the window, and grows once the words
@@ -293,11 +294,11 @@ fn a_landing_holds_while_the_answer_grows_and_lets_go_to_the_reader(cx: &mut Tes
     say("More of it.\n\n".repeat(60));
     settled(&view, cx);
     // Gone to as from the palette, before the log on disk holds it.
-    let answer: Vec<_> = view.read_with(cx, |view, cx| {
+    let answer = view.read_with(cx, |view, cx| {
         let open = view.panes[view.focused(cx)].read(cx).thread().unwrap();
         let blocks = view.cockpit.read(cx).thread(open).unwrap().transcript().blocks();
         let prompt = blocks.iter().rposition(|block| matches!(block.body, Body::Prompt(_))).unwrap();
-        blocks[prompt + 1..].iter().map(|block| block.id).collect()
+        blocks[prompt + 1].id.line()..ferrite_core::thread_log::page::Place::LAST
     });
     let words = Rc::new(ferrite_core::search::Query::of("copper kettle").unwrap());
     shown(&view, cx).update(cx, |transcript, cx| transcript.land_on(answer, words, cx));
@@ -335,15 +336,8 @@ fn a_second_message_of_the_same_thread_is_gone_to_as_the_first(cx: &mut TestAppC
     });
     let (view, _fake, _dir, cx) = over("search-again", &[log("Long ago", turns)], cx);
     cx.simulate_resize(gpui::size(px(1920.), px(1080.)));
-    for (words, passage) in [
-        ("lighthouse keeper", true),
-        ("copper kettle", true),
-        ("paper boat", false),
-        ("lighthouse keeper", true),
-        ("paper boat", false),
-        ("copper kettle", true),
-        ("lighthouse keeper", true),
-    ] {
+    let [keeper, kettle, boat] = ["lighthouse keeper", "copper kettle", "paper boat"];
+    for words in [keeper, kettle, boat, keeper, boat, kettle, keeper] {
         look_for(words, cx);
         go(&view, cx);
         until(cx, |cx| {
@@ -352,7 +346,6 @@ fn a_second_message_of_the_same_thread_is_gone_to_as_the_first(cx: &mut TestAppC
             drawn.iter().any(|line| line.contains(words))
         });
         assert_landed(&view, cx);
-        assert_eq!(in_passage(&view, cx), passage, "{words}");
         shown(&view, cx).read_with(cx, |transcript, _| {
             let (at, area) = (transcript.cited_painted().unwrap().top(), transcript.scroll().bounds());
             let line = area.top() + area.size.height / 3.;
@@ -392,8 +385,8 @@ fn the_second_of_two_answers_that_say_the_same_is_gone_to(cx: &mut TestAppContex
     assert!((marked[0] - marked[1]).abs() > px(10.), "each is marked where it stands: {marked:?}");
 }
 
-/// From the second of two long answers drawn as one to the first of them, in
-/// a passage: the words are far up a row that is still being parsed.
+/// From the second of two long answers drawn as one to the first of them, far
+/// back: the words are far up a row that is still being parsed.
 #[gpui::test]
 fn the_first_of_two_long_joined_answers_is_gone_to_from_the_second(cx: &mut TestAppContext) {
     let past = long(400, 1000);
@@ -419,29 +412,28 @@ fn the_first_of_two_long_joined_answers_is_gone_to_from_the_second(cx: &mut Test
         }
         go(&view, cx);
         assert_landed(&view, cx);
-        assert!(in_passage(&view, cx));
         let said = if down == 0 { "BBB" } else { "AAA" };
         let drawn = cx.update(|window, _| window.debug_text("view-thread-1")).unwrap_or_default();
         assert!(drawn.iter().any(|line| line.contains(said)), "{said} not in {drawn:?}");
     }
 }
 
-/// A prompt sent from a passage goes to the top of the live rows, with the
+/// A prompt sent from far back goes to the top of the live rows, with the
 /// room under it for its answer, though none of them has been measured.
 #[gpui::test]
-fn a_prompt_sent_from_a_passage_goes_to_the_top(cx: &mut TestAppContext) {
+fn a_prompt_sent_from_far_back_goes_to_the_top(cx: &mut TestAppContext) {
     let (view, fake, _dir, cx) = over("search-send", &[long(400, 150)], cx);
     cx.simulate_resize(gpui::size(px(1920.), px(1080.)));
     look_for("harbour gate", cx);
     go(&view, cx);
     assert_landed(&view, cx);
-    assert!(in_passage(&view, cx));
+    assert!(far_back(&view, cx));
     ferrite_ui::motion::testing::drive();
     cx.simulate_input("carry on");
     cx.simulate_keystrokes("enter");
     until(cx, |cx| {
         super::send_scroll::at(16, cx);
-        !fake.sent.borrow().is_empty() && !in_passage(&view, cx)
+        !fake.sent.borrow().is_empty() && !far_back(&view, cx)
     });
     for _ in 0..40 {
         super::send_scroll::at(16, cx);
@@ -483,7 +475,7 @@ fn a_prompt_over_a_long_answer_is_brought_to_the_reading_line(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-fn the_way_back_from_a_passage_is_the_pill(cx: &mut TestAppContext) {
+fn the_way_back_from_far_back_is_the_pill(cx: &mut TestAppContext) {
     let (view, _fake, _dir, cx) = over("search-pill", &[long(400, 150)], cx);
     look_for("harbour gate", cx);
     go(&view, cx);
@@ -493,7 +485,7 @@ fn the_way_back_from_a_passage_is_the_pill(cx: &mut TestAppContext) {
     let pill = cx.debug_bounds("scroll-to-end").expect("the pill");
     cx.simulate_click(pill.center(), gpui::Modifiers::none());
     settled(&view, cx);
-    assert!(!in_passage(&view, cx));
+    assert!(!far_back(&view, cx));
 }
 
 /// The log changed between the answer and ⏎: the Thread opens and says so.

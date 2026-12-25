@@ -408,11 +408,8 @@ fn an_interrupted_upgrade_never_loses_a_record() {
         ReplaceStep::Durable,
     ] {
         for (name, fixture, _, _) in FIXTURES {
-            let schema = parse(ThreadId::new(0), fixture.as_bytes())
-                .unwrap()
-                .snapshot
-                .schema;
-            if schema == SCHEMA_VERSION {
+            let header: Header = serde_json::from_str(fixture.lines().next().unwrap()).unwrap();
+            if header.schema == SCHEMA_VERSION {
                 continue; // Nothing to upgrade.
             }
             let dir = scratch(&format!("upgrade-fault-{step:?}-{name}"));

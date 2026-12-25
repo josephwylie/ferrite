@@ -2181,7 +2181,8 @@ fn a_child_nobody_shows_completes_once_and_says_the_same_time_whenever_it_shows(
     let mut completions = || {
         cockpit.set_visible_subject(thread, subject.clone());
         let view = cockpit.thread(thread).unwrap();
-        let ends = view.last(&subject).rows.into_iter().filter_map(|block| match &block.body {
+        let drawn = view.drawn(&subject).expect("it shows");
+        let ends = drawn.rows().filter_map(|block| match &block.body {
             Body::TurnEnd(end) if end.completed() => Some(end.text()),
             _ => None,
         });

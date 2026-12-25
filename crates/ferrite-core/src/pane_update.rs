@@ -6,10 +6,6 @@ use crate::activity::{ActivityEvent, ActivityInput, ActivityUpdate, AgentKey, Ex
 use crate::transcript::{BlockId, Input};
 use crate::{SessionEvent, ThreadId};
 
-/// The most rows a Pane draws of a Subject: its last. Laying out a Transcript
-/// costs with what it draws, and nobody reads as far back while it runs.
-pub const DRAWN_ROWS: usize = 200;
-
 /// What one frame changed for one Pane. Threads that produced nothing are
 /// absent: a quiet Pane costs the renderer nothing. The Engine names its
 /// Thread by id; a Cockpit, which holds several machines, by its key

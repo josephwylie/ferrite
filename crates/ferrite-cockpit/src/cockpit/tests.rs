@@ -273,6 +273,16 @@ impl Session for Scripted {
         self.stopped.borrow_mut().push(key.clone());
         Ok(())
     }
+    /// Cuts in place, at once.
+    fn rewind(
+        &mut self,
+        _: ferrite_engine::providers::RewindRequest,
+    ) -> std::io::Result<ferrite_engine::providers::RewindAck> {
+        let (answer, ack) = ferrite_core::doorbell::sync_channel(1);
+        let cut = ferrite_engine::providers::Cut::InPlace;
+        answer.send(Ok(ferrite_engine::providers::Rewound { cut, files: None })).unwrap();
+        Ok(ack)
+    }
     /// Forks afresh, at once: the new Thread's agent starts its own.
     fn fork(
         &mut self,
@@ -718,6 +728,12 @@ fn quotes(replies: &[ferrite_core::replies::Reply]) -> Vec<(&str, &str)> {
         .iter()
         .map(|reply| (reply.quote.as_str(), reply.text.as_str()))
         .collect()
+}
+
+/// The words of the rows a Pane draws of `open`'s Main.
+fn drawn_text(open: &ferrite_client::cockpit::ThreadView) -> String {
+    let drawn = open.drawn(&ferrite_core::activity::Subject::Main).unwrap_or_default();
+    ferrite_core::transcript::plain_text(&drawn.rows().collect::<Vec<_>>())
 }
 
 fn tick(cx: &mut gpui::VisualTestContext) {

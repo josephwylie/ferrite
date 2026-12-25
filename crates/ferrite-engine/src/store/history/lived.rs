@@ -19,12 +19,12 @@ use ferrite_core::provider::Provider;
 use ferrite_core::thread_log::heard::{lines, Heard};
 use ferrite_core::thread_log::page::Place;
 use ferrite_core::thread_log::{LogRecord, Record};
-use ferrite_core::transcript::{plain_text, Block, Body, Input, Status};
+use ferrite_core::transcript::{plain_text, Block, BlockId, Body, Input, Status};
 use ferrite_core::{Decision, DecisionDelivery, SessionEvent, ThreadId};
 
 use super::check::{linked, roster, subjects, Report};
 use super::tests::{read, WAYS};
-use super::window::{beside, Answers, Link, Paged, Serves, VIEWPORT};
+use super::window::{beside, Answers, Link, Paged, Serves};
 use super::{Cuts, LogPages, END};
 use crate::pr_watch::Commands;
 use crate::store::compat_tests::scratch;
@@ -71,6 +71,9 @@ pub(super) enum Step {
     Load(usize),
     /// The operator goes back down to its last row.
     Down(usize),
+    /// The operator jumps to a row of the Subject at this place, that many
+    /// fifths into its log.
+    Jump(usize, usize),
     /// The operator is done with that Subagent.
     Hide(usize),
     /// Compare all there is to see.
@@ -99,6 +102,7 @@ impl fmt::Display for Step {
             Self::Flush => write!(f, "-- flush"),
             Self::Load(at) => write!(f, "-- load {at}"),
             Self::Down(at) => write!(f, "-- down {at}"),
+            Self::Jump(at, fifths) => write!(f, "-- jump {at} {fifths}"),
             Self::Hide(at) => write!(f, "-- hide {at}"),
             Self::Look => write!(f, "-- look"),
         }
@@ -157,8 +161,8 @@ impl Server {
         report.states("beside the log", beside(whole.view()), beside(view));
         report.facts(whole, view);
         for subject in subjects(whole.view()) {
-            report.subject(whole, &self.reader, &subject);
-            report.reloads(reloaded, &self.reader, &subject);
+            let after = report.reloads(reloaded, &self.reader, &subject);
+            report.subject(whole, &self.reader, &subject, after);
         }
 
         let [all, main] = [whole.view(), view].map(|view| view.main().transcript());
@@ -241,8 +245,8 @@ impl Lives {
         let server = Server::open(store.log_pages_cut(id, &writer, SERVES.0), None);
         let open = |(nth, ((cuts, most), link)): (usize, ((Cuts, usize), &Link))| {
             let history = store.log_pages_cut(id, &writer, cuts);
-            let pane = (length / 8 + nth) % 2 == 0;
-            Paged::open(history, (cuts, most), pane, *link, &server.serves(writer.end()))
+            let stays = (length / 8 + nth) % 2 == 0;
+            Paged::open(history, (cuts, most), stays, *link, &server.serves(writer.end()))
         };
         let paged: Vec<_> = ways.zip(links).enumerate().map(open).collect();
         Self {
@@ -334,14 +338,6 @@ impl Lives {
 
     fn input(&mut self, input: Input) -> Result<(), String> {
         self.clock.advance(Duration::from_millis(1));
-        if let Input::Event(
-            SessionEvent::ConversationReset { .. }
-            | SessionEvent::Activity(ActivityEvent::Alias { .. }),
-        ) = &input
-        {
-            // One history ends, or two become one in another order.
-            self.paged.iter_mut().for_each(|it| it.missing.clear());
-        }
         self.hear(as_heard(input))
     }
 
@@ -497,6 +493,12 @@ impl Lives {
                 self.paged.iter_mut().for_each(|it| it.down(&subject));
                 Ok(())
             }
+            Step::Jump(at, fifths) => {
+                let subject = self.subject(*at);
+                let row = Place::at(self.writer().end().offset() * *fifths as u64 / 5);
+                self.paged.iter_mut().for_each(|it| it.jump(&subject, BlockId::first(row)));
+                Ok(())
+            }
             Step::Hide(at) => {
                 let subject = self.subject(*at);
                 self.paged.iter_mut().for_each(|it| it.hide(&subject));
@@ -523,47 +525,38 @@ impl Lives {
         Ok(())
     }
 
-    /// Go up to the first row of `subject` and down to its last, looking at
-    /// each on the way.
+    /// Go up through every row of `subject`, down again and once more from the
+    /// first, to where it jumps: each time it sees what a replay of the log
+    /// shows, and holds a few pages of it.
     fn scroll_through(&mut self, subject: &Subject) -> Result<(), Differs> {
-        let whence = format!("with every page of {subject:?}");
-        let serves = self.server.serves(self.writer.as_ref().expect("a Server runs").end());
         for paged in &mut self.paged {
-            let way = paged.way();
-            let differs = |what: String| Differs {
-                what,
-                detail: format!("{whence}, {way}"),
-            };
             paged.load(subject);
-            paged.settle(&serves).map_err(differs)?;
-            while !paged.pane && !paged.reader().starts_the_log(subject) {
-                let first = paged.reader().starts(subject).pop();
-                paged.look(subject, 0);
-                paged.settle(&serves).map_err(differs)?;
-                if paged.reader().starts(subject).pop() >= first {
-                    return Err(differs("no more pages come".into()));
-                }
-            }
+            paged.down(subject);
         }
-        self.look(&whence)?;
+        self.look(&format!("at the end of {subject:?}"))?;
+        let cuts = Cuts { page: 1, piece: 1 };
+        let reloaded = read(&self.store, self.id, cuts).reload().unwrap();
+        let all = reloaded.view().subject(subject).expect("listed").transcript().blocks();
         let serves = self.server.serves(self.writer.as_ref().expect("a Server runs").end());
-        for paged in self.paged.iter_mut().filter(|paged| !paged.pane) {
+        for paged in self.paged.iter_mut().filter(|paged| !paged.stays) {
             let way = paged.way();
-            for first in (0..paged.reader().rows(subject).len()).step_by(VIEWPORT) {
-                let went = |what: String| Differs {
+            for go in ["up", "down", "down from where it jumps to"] {
+                if go.len() > 4 {
+                    paged.jump(subject, BlockId::first(Place::at(0)));
+                }
+                let differs = |what: String, detail: String| Differs {
                     what,
-                    detail: format!("{whence}, down to row {first}, {way}"),
+                    detail: format!("{subject:?}, {go}, {way}\n{detail}"),
                 };
-                paged.look(subject, first);
-                paged.settle(&serves).map_err(went)?;
-                let rows = paged.reader().rows(subject);
-                let mut looked_at = rows[first..].iter().take(VIEWPORT);
-                if looked_at.any(|(_, block)| block.is_none()) {
-                    return Err(went("a row it looks at does not come back".into()));
+                let mut seen = paged.through(subject, go == "up", &serves).map_err(|what| differs(what, String::new()))?;
+                seen.retain(|row| !paged.reader().is_draft(subject, row));
+                if seen != all {
+                    let detail = format!("--- whole\n{all:#?}\n--- seen\n{seen:#?}");
+                    return Err(differs("other rows go by than a replay shows".into(), detail));
                 }
             }
         }
-        self.look(&format!("{whence}, back down"))
+        self.look(&format!("after every row of {subject:?}"))
     }
 
     fn look(&mut self, whence: &str) -> Result<(), Differs> {
@@ -572,7 +565,7 @@ impl Lives {
         self.writer().write_now().unwrap();
         for paged in &mut self.paged {
             let coloured = paged.reader().colour();
-            paged.draw(coloured).expect("rows that are there");
+            paged.draw(coloured);
         }
         self.server.reader.colour();
         self.whole.apply(ActivityInput::DrainHighlights);

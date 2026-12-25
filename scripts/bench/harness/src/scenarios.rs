@@ -574,7 +574,7 @@ fn settle(window: &mut Window) -> (Duration, Duration) {
     (started.elapsed(), longest)
 }
 
-fn wait_for(window: &mut Window, words: &str, patience: Duration) -> bool {
+pub fn wait_for(window: &mut Window, words: &str, patience: Duration) -> bool {
     wait_until(window, patience, |window| window.answer_shows(words))
 }
 
@@ -608,18 +608,18 @@ pub enum Before {
 const SWEPT_FOR: Duration = Duration::from_millis(300);
 
 /// A window beside `kept`'s long Thread, which it does not show yet.
-struct Beside {
-    window: Window,
-    server: ServerProcess,
+pub struct Beside {
+    pub window: Window,
+    pub server: ServerProcess,
     witness: ferrite_core::link::Attached,
-    long: ThreadId,
+    pub long: ThreadId,
     /// The words that end its last answer, and that answer's turn.
-    marker: String,
-    log_bytes: u64,
-    store: PathBuf,
+    pub marker: String,
+    pub log_bytes: u64,
+    pub store: PathBuf,
 }
 
-fn beside(kept: &Path, before: Before) -> Beside {
+pub fn beside(kept: &Path, before: Before) -> Beside {
     let built = Built::load(kept);
     let (long, marker, log_bytes) = built.threads[0].clone();
     let dir = fixture::scratch("switch");

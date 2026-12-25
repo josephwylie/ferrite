@@ -10,10 +10,9 @@ use std::time::{Duration, Instant};
 use ferrite_core::attachment_transfer::file_name_any;
 use ferrite_core::clock;
 use ferrite_core::prompt_files;
-use ferrite_core::protocol::WireRecord;
-use ferrite_core::search::{self, Found, Hit, Passage, Query, Reply, Request, Who};
+use ferrite_core::search::{self, Found, Hit, Query, Who};
 use ferrite_core::thread_log::activity::Execution as PersistedExecution;
-use ferrite_core::thread_log::LogRecord;
+use ferrite_core::thread_log::page::Place;
 use ferrite_core::transcript::plain_answer;
 
 use super::read_mark::ReadMark;
@@ -24,9 +23,6 @@ const UNASKED: Duration = Duration::from_secs(10 * 60);
 /// How many hits one Thread, and all of them, may list.
 const PER_THREAD: usize = 3;
 const LISTED: usize = 30;
-/// What an answer round a message holds on each side of it, at most.
-const MESSAGES_AROUND: usize = 20;
-const BYTES_AROUND: usize = 512 * 1024;
 /// How many logs are read at once.
 const READERS: usize = 4;
 
@@ -45,25 +41,14 @@ struct Kept {
 impl Said {
     /// Reads what the logs gained since the last search, then answers. Slow
     /// the first time: never for the Server's pump.
-    pub fn answer(&self, store: &Store, request: &Request) -> io::Result<Reply> {
+    pub fn find(&self, store: &Store, query: &str) -> io::Result<Found> {
         let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
         kept.asked = Some(clock::instant());
-        match request {
-            Request::Find { query } => {
-                let Some(query) = Query::of(query) else {
-                    return Ok(Reply::Found(Found::default()));
-                };
-                kept.read_all(store)?;
-                Ok(Reply::Found(kept.find(&query)))
-            }
-            Request::Around { thread, at } => {
-                let mut log = kept.logs.remove(thread).unwrap_or_default();
-                let read = log.read_on(store, *thread)?;
-                let passage = log.around(read, *at)?;
-                kept.logs.insert(*thread, log);
-                Ok(Reply::Around { passage })
-            }
-        }
+        let Some(query) = Query::of(query) else {
+            return Ok(Found::default());
+        };
+        kept.read_all(store)?;
+        Ok(kept.find(&query))
     }
 
     /// Let go of it all once nobody has searched for `UNASKED`. The Server's
@@ -120,8 +105,9 @@ impl Kept {
             rank: search::Rank,
             thread: ThreadId,
             message: &'a Message,
-            /// The message's name (`Hit::at`).
-            name: u64,
+            /// Where the message after it begins, if one does.
+            next: Option<u64>,
+            header: u64,
             at: std::ops::Range<usize>,
         }
         let mut matched: Vec<_> = self
@@ -129,10 +115,12 @@ impl Kept {
             .iter()
             .filter(|(_, log)| !log.owned)
             .flat_map(|(thread, log)| {
-                log.heard.messages.iter().filter_map(|message| {
+                let messages = &log.heard.messages;
+                messages.iter().enumerate().filter_map(|(nth, message)| {
+                    let next = messages.get(nth + 1).map(|next| next.at);
                     let found = query.find(&message.text)?;
                     let rank = std::cmp::Reverse((found.together, message.said_ms));
-                    Some(Matched { rank, thread: *thread, message, name: message.at - log.header, at: found.at })
+                    Some(Matched { rank, thread: *thread, message, next, header: log.header, at: found.at })
                 })
             })
             .collect();
@@ -152,7 +140,7 @@ impl Kept {
             .take(LISTED)
             .map(|hit| Hit {
                 thread: hit.thread,
-                at: hit.name,
+                lines: place(hit.message.at, hit.header)..hit.next.map_or(Place::LAST, |next| place(next, hit.header)),
                 who: hit.message.who,
                 line: hit.message.line(query, hit.at),
                 said_ms: hit.message.said_ms,
@@ -161,6 +149,11 @@ impl Kept {
             .collect();
         Found { hits, total }
     }
+}
+
+/// The `Place` of what is `at` in a file whose header is `header` long.
+fn place(at: u64, header: u64) -> Place {
+    Place::at(at - header + Place::FIRST.offset())
 }
 
 /// One Thread's messages and how far its log was read for them.
@@ -181,15 +174,14 @@ struct SaidLog {
 
 impl SaidLog {
     /// Read what the log gained since the last time, or all of it when it is
-    /// no longer the log that was read. Answers the file it now knows: an
-    /// upgrade may put another in its place at any moment.
-    fn read_on(&mut self, store: &Store, id: ThreadId) -> io::Result<LogRead> {
+    /// no longer the log that was read.
+    fn read_on(&mut self, store: &Store, id: ThreadId) -> io::Result<()> {
         ferrite_core::disk::pump::waits();
         let mut log = store.read_log(id)?;
         let file = log.file.metadata()?;
         let stat = (file.len(), file.modified()?);
         if self.stat == Some(stat) {
-            return Ok(log);
+            return Ok(());
         }
         let from = match &self.mark {
             Some(mark) if mark.still_marks(&mut log)? => mark.through,
@@ -203,7 +195,7 @@ impl SaidLog {
             if at == 0 {
                 self.header = line.len() as u64 + 1;
                 self.owned = serde_json::from_slice::<Header>(line).is_ok_and(|header| header.owner.is_some());
-                return true;
+                return;
             }
             match Line::of(line) {
                 Line::Passed => {}
@@ -213,93 +205,17 @@ impl SaidLog {
                     Err(_) => self.heard.open = None,
                 },
             }
-            true
         })?;
         self.mark = Some(ReadMark::of(&mut log, through)?);
         self.stat = Some(stat);
-        Ok(log)
-    }
-
-    /// The message named `at`, with what stood round it in `log`, the file
-    /// `read_on` answered.
-    fn around(&self, mut log: LogRead, at: u64) -> io::Result<Option<Passage>> {
-        let messages = &self.heard.messages;
-        let at = at.saturating_add(self.header);
-        let Some(message) = messages
-            .binary_search_by_key(&at, |message| message.at)
-            .ok()
-            .filter(|index| !messages[*index].text.is_empty())
-        else {
-            return Ok(None);
-        };
-        // From a prompt where one is near, so the first answer has its own.
-        let from = message.saturating_sub(MESSAGES_AROUND);
-        let from = (from..=message).find(|index| messages[*index].who == Who::You).unwrap_or(from);
-        let next = messages.get(message + 1).map_or(u64::MAX, |next| next.at);
-        let until = messages.get(message + 1 + MESSAGES_AROUND).map_or(u64::MAX, |last| last.at);
-
-        let mut before = std::collections::VecDeque::new();
-        let mut held = 0;
-        let mut records = Vec::new();
-        let mut own = 0;
-        let mut after = 0;
-        let mut earlier = from > 0;
-        let mut later = false;
-        log.seek(io::SeekFrom::Start(messages[from].at))?;
-        each_line(&mut log, messages[from].at, |line_at, line| {
-            if line_at >= until || after > BYTES_AROUND {
-                later = true;
-                return false;
-            }
-            let Some(record) = shown(line) else {
-                return true;
-            };
-            if line_at < at {
-                held += line.len();
-                before.push_back((line_at, line.len(), record));
-            } else {
-                records.push(record);
-                if line_at < next {
-                    own += 1;
-                } else {
-                    after += line.len();
-                }
-            }
-            true
-        })?;
-        // Cut where a message begins, never inside one.
-        while held > BYTES_AROUND {
-            earlier = true;
-            loop {
-                held -= before.pop_front().map_or(0, |(_, bytes, _)| bytes);
-                let Some((begins, ..)) = before.front() else {
-                    break;
-                };
-                if messages.binary_search_by_key(begins, |message| message.at).is_ok() {
-                    break;
-                }
-            }
-        }
-        let first = before.len();
-        let records = before.into_iter().map(|(.., record)| record).chain(records).collect();
-        Ok(Some(Passage { records, message: first..first + own, earlier, later }))
+        Ok(())
     }
 }
 
-/// A line a transcript of Main replays; the Store's own and a Subagent's
-/// are not.
-fn shown(line: &[u8]) -> Option<WireRecord> {
-    if kind_of(line) == Some(b"activity") && matches!(Line::of(line), Line::Passed) {
-        return None;
-    }
-    let record: LogRecord = serde_json::from_slice(line).ok()?;
-    record.input().is_some().then(|| WireRecord::Known(Box::new(record)))
-}
-
-/// Reads whole lines from `at` on, each with where it starts, until `hear`
-/// has had enough or the log ends. Answers where the first line not heard
-/// starts. A last line with no newline is not there yet.
-fn each_line(log: &mut impl Read, mut at: u64, mut hear: impl FnMut(u64, &[u8]) -> bool) -> io::Result<u64> {
+/// Reads whole lines from `at` on, each with where it starts. Answers where
+/// the first line not heard starts: a last one with no newline is not there
+/// yet.
+fn each_line(log: &mut impl Read, mut at: u64, mut hear: impl FnMut(u64, &[u8])) -> io::Result<u64> {
     let mut log = BufReader::with_capacity(1024 * 1024, log);
     // The beginning of a line that runs over the buffer's end.
     let mut begun = Vec::new();
@@ -317,9 +233,7 @@ fn each_line(log: &mut impl Read, mut at: u64, mut hear: impl FnMut(u64, &[u8]) 
                 begun.extend_from_slice(piece);
                 &begun
             };
-            if !hear(at, line) {
-                return Ok(at);
-            }
+            hear(at, line);
             at += line.len() as u64 + 1;
             from += length + 1;
             begun.clear();

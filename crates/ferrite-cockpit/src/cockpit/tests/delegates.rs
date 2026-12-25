@@ -204,7 +204,8 @@ fn a_delegate_call_is_t3s_task_row_on_its_machine(cx: &mut TestAppContext) {
     let face = |cx: &mut gpui::VisualTestContext| {
         view.read_with(cx, |view, cx| {
             let open = view.cockpit.read(cx).thread(thread).unwrap();
-            let faces = view.delegate_faces(thread, &open.last(&Subject::Main).rows, cx);
+            let drawn: Vec<_> = open.drawn(&Subject::Main).unwrap().rows().collect();
+            let faces = view.delegate_faces(thread, &drawn, cx);
             assert_eq!(faces.len(), 1, "the one call, by its id");
             assert_eq!(faces[0].0, "call-d");
             faces[0].1.clone()
