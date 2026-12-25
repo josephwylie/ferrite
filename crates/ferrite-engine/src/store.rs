@@ -629,8 +629,15 @@ fn temp_beside(path: &Path) -> PathBuf {
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
-    path.with_file_name(format!("{name}.tmp-{}-{n}", std::process::id()))
+    path.with_file_name(format!("{name}.tmp-{}-{n}", *START))
 }
+
+/// This process in the names of its temp files. The pid alone is not it: a
+/// Server that takes over by `exec` keeps that of the one before.
+static START: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    format!("{}-{:x}", std::process::id(), since.unwrap_or_default().as_nanos())
+});
 
 /// A Thread's log as it stood when `Store::log_at` was asked, to be read on
 /// another thread: what was accepted by then may still be on its way there.
@@ -2158,7 +2165,7 @@ impl Store {
     /// The same of its index. A desk the Thread had before may still be writing
     /// one, so only what another process left is stale.
     fn sweep_index_temps(&self, id: ThreadId) {
-        let ours = format!("log.index.tmp-{}-", std::process::id());
+        let ours = format!("log.index.tmp-{}-", *START);
         self.sweep(id, |name| name.starts_with("log.index.tmp-") && !name.starts_with(&ours));
     }
 
