@@ -376,6 +376,9 @@ fn an_index_is_not_written_where_little_room_is_left() {
     *store_lock(&store.faults().free) = Some(1_000_000);
     keep(&store, id);
     assert!(!index_of(&store, id).exists());
+    let read = store.bytes_read();
+    kept(&store, id).save_to(Place::at(2_000));
+    assert_eq!(store.bytes_read(), read, "nor is the log read for it");
     *store_lock(&store.faults().free) = None;
     keep(&store, id);
     assert!(index_of(&store, id).exists());
@@ -400,9 +403,10 @@ fn an_index_does_not_take_the_place_of_one_that_covers_more() {
     assert!(covers(&store, id) < whole);
 }
 
-/// A line that was read and then refused has all that was read let go.
+/// A line that was read and then refused has all that was read let go. It is
+/// read again for the index, which covers no less than it was asked to.
 #[test]
-fn a_change_the_disk_refused_leaves_the_index_there_was() {
+fn an_index_saved_after_a_refused_change_covers_all_that_was_said() {
     let store = Store::open(scratch("kept-taken-back")).unwrap();
     let binding = WorkspaceBinding::Main { checkout: "/fixture/repo".into() };
     let (id, mut writer) = store.create(Provider::Claude, None, binding).unwrap();
@@ -410,12 +414,13 @@ fn a_change_the_disk_refused_leaves_the_index_there_was() {
     writer.record_prompt("said");
     writer.write_fully().unwrap();
     pages.save_to(writer.end());
-    let before = covers(&store, id);
+    assert_eq!(covers(&store, id), writer.end().offset());
     writer.record_prompt(&"and said ".repeat(5_000));
     writer.write_fully().unwrap();
-    pages.read_on(writer.end()).unwrap();
+    let end = writer.end();
+    pages.read_on(end).unwrap();
     store.faults().fail_commit.store(true, Relaxed);
     amend(&mut writer, |facts| facts.title = Some("refused".into())).unwrap_err();
     pages.save();
-    assert!(covers(&store, id) >= before);
+    assert_eq!(covers(&store, id), end.offset());
 }

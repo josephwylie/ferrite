@@ -296,6 +296,30 @@ fn a_restart_that_cannot_relaunch_carries_on_here() {
     assert_eq!(harness.server.join().unwrap(), 0);
 }
 
+/// The disk still saves as the wait for it runs out: the restart is refused,
+/// and the pump, which panics here where it waits for the disk, carries on.
+#[test]
+fn a_restart_the_disk_holds_up_carries_on_here() {
+    let (saved, saves) = mpsc::channel::<()>();
+    let harness = serve_configured(
+        scratch("handover-disk"),
+        None,
+        Tuning::default(),
+        Box::new(|server| {
+            server.quiesce = Duration::from_millis(50);
+            server.apart(move || Ok::<_, String>(drop(saves.recv())), |_, _| {});
+        }),
+    );
+    let mut window = attach(&harness.address);
+    window.command(1, Op::Restart { when: When::Now });
+    window.until(|window| !window.notices.is_empty());
+    assert_eq!(window.notices, vec![ferrite_core::protocol::NOT_RESTARTED.to_string()]);
+    assert!(harness.relaunched.try_recv().is_err(), "no successor was started");
+    drop(saved);
+    window.command(2, Op::Stop { when: When::Now });
+    assert_eq!(harness.server.join().unwrap(), 0);
+}
+
 /// A hand-off as the build before the Server opened a Thread by pages wrote
 /// it (`main` at 4bf08d4aa): the first test above run there to its restart,
 /// its file and its Store copied as its successor was given it. The Store's
