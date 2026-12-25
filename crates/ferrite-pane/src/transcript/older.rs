@@ -395,6 +395,48 @@ pub(super) mod tests {
         assert_eq!(seen, sent);
     }
 
+    /// A page that brings answers too long to parse within a frame is drawn
+    /// once they are parsed, each as tall as all it says, above what is read.
+    #[gpui::test]
+    fn long_answers_are_parsed_before_their_rows_come(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = linking_view("parsed-ahead", cx);
+        let mut transcript = Transcript::default();
+        for turn in 0..4 {
+            send(&mut transcript, &format!("Step {turn}"), turn);
+            say(&mut transcript, &format!("{}\n\n", "long ago ".repeat(100)).repeat(20));
+            finish(&mut transcript);
+        }
+        let edge = transcript.blocks().len();
+        for turn in 4..20 {
+            send(&mut transcript, &format!("Step {turn}"), turn);
+            say(&mut transcript, "Done.");
+            finish(&mut transcript);
+        }
+        let pages: [Arc<[Block]>; 2] = [transcript.blocks()[..edge].into(), transcript.blocks()[edge..].into()];
+        show(&view, &pages, 1..2, cx);
+        cx.run_until_parked();
+        view.update(cx, |view, cx| view.scroll_to(ScrollTarget::Top, cx));
+        cx.run_until_parked();
+        let before = read_in_view(&view, cx);
+        let first = |cx: &mut gpui::VisualTestContext| view.read_with(cx, |view, _| view.pages()[0][0].id);
+
+        show(&view, &pages, 0..2, cx);
+        assert_eq!(first(cx), pages[1][0].id, "drawn before its answers were parsed");
+        assert_stand(&view, &before, 0., "while they are parsed", cx);
+        cx.run_until_parked();
+        assert_eq!(first(cx), pages[0][0].id);
+        assert_stand(&view, &before, 0., "the page came", cx);
+
+        let answers: Vec<_> = pages[0].iter().filter(|block| matches!(block.body, Body::Prompt(_))).map(|block| block.id).collect();
+        let mut tall = 0.;
+        while view.read_with(cx, |view, _| !view.prompts_in_view(&view.rows).contains(&answers[3])) {
+            wheel_up(400., cx);
+            tall += 400.;
+            assert!(tall < 100_000., "the wheel ran past them");
+        }
+        assert!(tall > 2_000., "20 paragraphs are only {tall} px tall");
+    }
+
     /// The live end is not among the rows a reader far back has: what comes at
     /// their end is no end to follow, and the pill goes to the live one, as End
     /// does, once that is here.
