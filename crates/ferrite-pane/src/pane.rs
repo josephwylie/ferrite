@@ -1910,6 +1910,7 @@ mod tests {
                     cited: Default::default(),
                     above: None,
                     below: None,
+                    newest: None,
                     sent_above: None,
                     parent: None,
                     unread: Vec::new(),

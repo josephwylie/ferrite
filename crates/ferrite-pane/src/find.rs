@@ -198,6 +198,8 @@ pub enum Rest {
     Coming,
     /// It could not be searched.
     Unread,
+    /// More was said since, not all of which was here.
+    More,
 }
 
 impl Find {
@@ -343,7 +345,8 @@ impl Find {
 
     /// What the count reads: `3 of 17` (the prototype's `.find`), `no
     /// matches`, or nothing before a query. `3 of 17…` while the rest of the
-    /// text is searched, and `3 of 17 here` where it could not be.
+    /// text is searched, `3 of 17 here` where it could not be, and `3 of 17+`
+    /// where more may have been said since.
     pub fn count(&self) -> Option<SharedString> {
         if self.query.needle.is_empty() {
             return None;
@@ -352,10 +355,12 @@ impl Find {
             Rest::None => "",
             Rest::Coming => "\u{2026}",
             Rest::Unread => " here",
+            Rest::More => "+",
         };
         Some(match self.active {
             Some(at) => format!("{} of {}{rest}", at + 1, self.hits.len()).into(),
             None if self.rest == Rest::Coming => "searching\u{2026}".into(),
+            None if self.rest == Rest::More => "no matches yet".into(),
             None => format!("no matches{rest}").into(),
         })
     }

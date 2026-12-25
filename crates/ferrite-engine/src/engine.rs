@@ -57,6 +57,7 @@ pub use commands::{folders, Sent};
 #[cfg(test)]
 mod delete_tests;
 mod events;
+mod finds;
 mod following;
 mod handoff;
 #[cfg(test)]
@@ -1445,6 +1446,7 @@ pub struct Engine {
     stale_sessions: BTreeSet<ThreadId>,
     /// What the windows said of themselves, for the API (ADR 0030).
     windows: windows::Windows,
+    finds: finds::Finds,
     /// Each open Thread's Attention changes, counted for the API.
     attention_count: windows::AttentionCount,
     /// The live Sessions as reviewr's turn tracking last heard of them,
@@ -1532,6 +1534,7 @@ impl Engine {
             titles: titles::Titles::default(),
             stale_sessions: BTreeSet::new(),
             windows: Default::default(),
+            finds: Default::default(),
             attention_count: Default::default(),
             turn_agents: Vec::new(),
             turns: Default::default(),

@@ -91,6 +91,7 @@ impl Engine {
             windows.focused = None;
         }
         windows.composing.retain(|(said, _)| *said != window);
+        self.finds.window_gone(window);
     }
 
     /// A closed Thread's Composers went with its Panes: no window holds a

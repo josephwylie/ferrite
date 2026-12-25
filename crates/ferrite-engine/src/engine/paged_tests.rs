@@ -10,6 +10,7 @@ use crate::store::history::check::{subjects, Report};
 use crate::store::history::world::World;
 use crate::store::revive_tests::Rng;
 use ferrite_core::clock::ThreadFixture;
+use ferrite_core::search::Needle;
 use ferrite_core::thread_log::LogRecord;
 use ferrite_core::transcript::plain_text;
 
@@ -237,6 +238,34 @@ fn a_rewind_to_an_older_page_still_says_what_was_last_answered() {
     assert!(asked_log > 0, "the page that has it was away");
     let rows = engine.threads[&thread].transcript().blocks();
     assert!(plain_text(rows).contains("answer 1"));
+}
+
+/// Whoever types faster than a search ends has the Server make the one that
+/// runs, which it gives up, and the last. Another history's, and another
+/// window's, take no part in that.
+#[test]
+fn a_window_that_asks_again_has_its_last_search_made_and_none_before() {
+    let (_clock, mut engine, thread, _said) = served("find-again");
+    let (go, waits) = mpsc::channel::<()>();
+    // The disk is slow: nothing is read of the log for now.
+    drop(engine.threads[&thread].desk.ask(move |_| drop(waits.recv())));
+    let mut find = |window, subject, text: &str| {
+        let needle = Needle { text: text.into(), match_case: false };
+        engine.find_within(window, thread, subject, needle, |found| found.map(|found| found.rows.len()))
+    };
+    let agent = Subject::Subagent(AgentKey::new(Provider::Claude, "nobody", "nothing"));
+    let other_window = find(2, Subject::Main, "a");
+    let typed: Vec<_> = ["a", "an", "ans", "answ"].map(|text| find(1, Subject::Main, text)).into();
+    let other_history = find(1, agent.clone(), "a");
+    let last = find(1, Subject::Main, "answer");
+    drop(go);
+    let answered = |of: Receiver<Result<usize, String>>| of.recv_timeout(PATIENCE);
+    assert_eq!(answered(last), Ok(Ok(1)));
+    assert!(answered(other_history).is_ok());
+    assert_eq!(answered(other_window), Ok(Ok(1)));
+    for (at, one) in typed.into_iter().enumerate() {
+        assert!(!matches!(answered(one), Ok(Ok(_))), "search {at} was made to its end");
+    }
 }
 
 /// A made-up Thread as its Server lives it: opened off its log by a reopen,

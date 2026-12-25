@@ -137,6 +137,7 @@ pub(super) mod tests {
                 content_revision: (revision + 1, 0, 0),
                 above: (shown.start > 0).then_some(More::Coming),
                 below: (shown.end < pages.len()).then_some(More::Coming),
+                newest: pages.last().and_then(|page| page.last()).map(|block| block.id),
                 sent_above,
                 ..view.input.presentation.clone()
             };

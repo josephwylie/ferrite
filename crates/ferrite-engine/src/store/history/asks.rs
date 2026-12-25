@@ -445,6 +445,28 @@ fn a_window_that_scrolls_in_rows_not_here_yet_is_given_those() {
     assert!(thread.names(main).len() < 20);
 }
 
+/// A window that goes on scrolling in them before the answer comes asks one
+/// question after another, and has what it scrolled to in the end.
+#[test]
+fn a_window_that_scrolls_on_before_the_answer_waits_for_it() {
+    let main = &Subject::Main;
+    let mut thread = Thread::of(200, 1);
+    let all: Vec<_> = thread.history.reload().unwrap().view().main().transcript().blocks().iter().map(|row| row.id).collect();
+    thread.serve();
+    thread.reader.look(main, Look::Rows(all[100]..=all[102]));
+    let question = thread.reader.ask().unwrap();
+    for at in (40..100).rev() {
+        thread.reader.look(main, Look::Rows(all[at]..=all[at + 2]));
+        assert!(thread.reader.ask().is_none(), "at {at} it asks while an answer is on its way");
+    }
+    let answer = thread.answer(&question);
+    assert!(thread.reader.take(answer).is_some());
+    thread.serve();
+    let drawn: Vec<_> = thread.reader.drawn(main).unwrap().rows().map(|row| row.id).collect();
+    assert!(drawn.contains(&all[40]), "{drawn:?}");
+    thread.reloads();
+}
+
 /// A call of long ago ends while the window looks elsewhere: its row is right
 /// once the window goes there.
 #[test]
