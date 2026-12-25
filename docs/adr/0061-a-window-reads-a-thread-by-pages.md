@@ -117,7 +117,9 @@ open at any moment (`store/history/window.rs`).
   So a reader far back holds none of the live end's rows but the newest page,
   which goes on hearing.
 - **What is drawn does not move the row that is read.** What a Pane drew
-  stands until the rows it goes to are here. A turn that ended is drawn whole
+  stands until the rows it goes to are here. Rows whose
+  texts are too long to parse within a frame come once those are parsed, off the
+  window's thread (`transcript/ahead.rs`). A turn that ended is drawn whole
   or not at all, up to 2 MB of log, because its work folds away under its
   prompt, and part of a turn would not. The first and the last row say that
   there is more, or offer to read again what could not be.
@@ -125,7 +127,10 @@ open at any moment (`store/history/window.rs`).
   says how often each row has the words (`search::Request::Within`), reading
   the Subject's pages as a window's are read. That count gives each hit its
   number, so the numbers stay as pages come and go. A step to a hit goes to its
-  row.
+  row. An answer names the question it is to, and one to an earlier question is
+  dropped. The Server makes one search for a window at a time: of those it is
+  asked for meanwhile it makes the newest. Where rows were said since that this
+  window has not drawn, the total is "at least" (`3 of 17+`).
 - **What acts on a row asks the history for it.** Which rows there are is read
   off `ThreadView::rows`, which has each row of a Subject, here or gone. What a
   Pane draws and what a page holds decide nothing. A row's words are had by
