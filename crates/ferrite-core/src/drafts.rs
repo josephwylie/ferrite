@@ -73,31 +73,26 @@ impl Drafts {
     /// Thread, which the operator can clear. The first version stored one
     /// string per Thread; those are imported here, the only place that text
     /// is split into parts, and the file is rewritten in the current
-    /// version.
+    /// version. Of any other version, a later one too, the words are kept
+    /// and the rows they cite are not: it may name those otherwise.
     pub fn load(dir: &Path) -> Self {
         let Ok(bytes) = fs::read(dir.join(Self::FILE)) else {
             return Self::default();
         };
-        if let Ok(mut stored) = serde_json::from_slice::<Stored>(&bytes) {
-            if stored.version < Self::VERSION {
-                let fresh = stored.fresh.iter_mut().map(|draft| &mut draft.content);
-                for content in stored.threads.iter_mut().map(|draft| &mut draft.content).chain(fresh) {
-                    // It names the row otherwise.
-                    content.replies.iter_mut().for_each(|reply| reply.source = None);
-                }
-            }
+        if let Ok(stored) = serde_json::from_slice::<Stored>(&bytes) {
             let threads = stored
                 .threads
                 .into_iter()
                 .map(|stored| (stored.thread, stored.content));
-            return Self::with(threads, stored.fresh);
+            let drafts = Self::with(threads, stored.fresh);
+            return if stored.version == Self::VERSION { drafts } else { drafts.citing_no_row() };
         }
         if let Ok(stored) = serde_json::from_slice::<Version2>(&bytes) {
             let threads = stored
                 .threads
                 .into_iter()
                 .map(|(thread, content)| (this_computers(thread), content));
-            return Self::with(threads, stored.fresh);
+            return Self::with(threads, stored.fresh).citing_no_row();
         }
         let Ok(legacy) = serde_json::from_slice::<BTreeMap<ThreadId, String>>(&bytes) else {
             return Self::default();
@@ -128,6 +123,14 @@ impl Drafts {
                 .map(|(at, draft)| (DraftId::new(at as u64), draft))
                 .collect(),
         }
+    }
+
+    fn citing_no_row(mut self) -> Self {
+        let fresh = self.fresh.values_mut().map(|draft| &mut draft.content);
+        for content in self.threads.values_mut().chain(fresh) {
+            content.replies.iter_mut().for_each(|reply| reply.source = None);
+        }
+        self
     }
 
     /// Write `<dir>/drafts.json`, creating `dir` if needed, so that a crash
