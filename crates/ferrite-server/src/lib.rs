@@ -61,6 +61,8 @@ mod github;
 mod handoff;
 mod keep_awake;
 mod machine_load;
+#[cfg(unix)]
+mod open_files;
 pub mod peers;
 mod places;
 mod pr_watch;
@@ -177,6 +179,8 @@ pub fn run(options: Options) -> i32 {
     // path reads `… (deleted)` once it has.
     let executable = std::env::current_exe().unwrap_or_default();
     ferrite_core::diagnostics::open_server(&options.settings_dir);
+    #[cfg(unix)]
+    open_files::raise();
     // A successor runs in the environment of the Server it replaces, which
     // adopted it already, and the Store waits unclaimed meanwhile.
     if options.handoff.is_none() {

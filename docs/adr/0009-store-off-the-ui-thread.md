@@ -72,9 +72,10 @@ sooner:
 - *A write, a sync or a read through it failed.* Once a share or a drive went
   away, its open files stay bad after it is back. The next try opens the log
   again.
-- *The process has more than 32 open.* It may hold only so many (macOS 256,
-  unless it asks for more), and a Server's start uses the log of every open
-  Thread at one moment: with 40 of them, 88 files stayed open without this
+- *The process has more than 32 open.* It may hold only so many: macOS allows
+  256, and a Server asks for up to 10,240 as it starts
+  (`ferrite-server/src/open_files.rs`). A Server's start uses the log of every
+  open Thread at one moment: with 40 of them, 88 files stayed open without this
   limit. An agent takes three pipes, so 40 agents and 32 files come to 152. A
   Thread at work uses three files, so 10 of them stay under the limit. It is on
   files kept for later: one that is being written, synced or read is open
