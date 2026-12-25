@@ -7,8 +7,8 @@ vendored for Ferrite's Review slot (ADR 0021). MIT, © 2026 Dmitry Persiyanov
 - Upstream: `https://github.com/persiyanov/herdr-reviewr`
 - Taken at: `859dd5b11a5280fe282de56b52378b20a54fa10a` (2026-10-06), version
   0.46.0
-- Edition 2024, MSRV 1.97, upstream's lints, `rustfmt.toml` and
-  `clippy.toml`.
+- Edition 2024, MSRV 1.97, upstream's lints and `clippy.toml`. Upstream's
+  `rustfmt.toml` is left out: the root's turns formatting off, here too.
 
 ## What is here
 

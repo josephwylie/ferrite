@@ -64,7 +64,7 @@ jobs:
           # The crate-graph tests run cargo tree, which asks rustc for its
           # version through the wrapper; this job installs no sccache.
           RUSTC_WRAPPER: ''
-        run: python -m unittest test_check_tangle test_check_pump_disk test_check_look_census test_check_crate_graph test_junit_summary test_quarantine
+        run: python -m unittest test_check_tangle test_check_pump_disk test_check_look_census test_check_crate_graph test_junit_summary test_quarantine test_rerun_dropped
       - id: scope
         name: Check architecture and select verification
         env:
@@ -125,25 +125,18 @@ jobs:
         if: ${{ !cancelled() && needs.scope.outputs.checks == 'true' }}
         run: python3 scripts/check_crate_graph.py
       # Each build below needs the one before it, so a broken app is reported
-      # once here.
-      - name: Build app
-        id: build
+      # once here. Nothing else builds the visual-reference scenes, so a change
+      # to what they call broke them unseen.
+      - name: Build the app, check the visual-reference build and the perf harness
+        id: typecheck
         if: ${{ !cancelled() && needs.scope.outputs.checks == 'true' }}
-        run: cargo build -p ferrite --locked
-      # Nothing else builds the scene fixtures behind this feature, so a
-      # change to what they call broke them unseen.
-      # The perf harness builds on the same headless window, so checking it in
-      # the same command compiles only the harness itself.
-      - name: Check the visual-reference build and the perf harness
-        id: visual-reference
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: cargo check -p ferrite -p ferrite-bench --locked --features ferrite/visual-reference
+        run: scripts/typecheck.sh --build
       # Nothing else on most PRs compiles the code behind these features: the
       # packaged browser run starts only for Browser changes (ci_scope.py).
       # The CEF download is the slow part of the check, and Cargo.lock pins it.
       - uses: actions/cache@v4
         id: cef-cache
-        if: ${{ !cancelled() && steps.visual-reference.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.typecheck.outcome == 'success' }}
         with:
           path: ${{ runner.temp }}/cef
           key: cef-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/Cargo.lock') }}
