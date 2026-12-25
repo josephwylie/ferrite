@@ -829,10 +829,10 @@ fn contrast(one: gpui::Rgba, other: gpui::Rgba) -> f32 {
     (one.max(other) + 0.05) / (one.min(other) + 0.05)
 }
 
-/// Every letter of a selected file chip, its line number and its icon with
-/// them, reads at least as well as the line number does unselected.
+/// Every part of a file chip, its line number and its icon too, clears the
+/// contrast meta text has on any ground (4.5 to 1), selected or not.
 #[test]
-fn a_selected_chip_is_as_readable_as_its_line_number_was() {
+fn a_selected_chip_is_readable() {
     let faintest = |painted: Painted| {
         let chip = painted.boxes[0];
         let ground = |at: gpui::Point<f32>| {
@@ -862,7 +862,7 @@ fn a_selected_chip_is_as_readable_as_its_line_number_was() {
         "the chip is in the selection"
     );
     let selected = faintest(selected);
-    assert!(selected >= unselected, "{selected} selected, {unselected} not");
+    assert!(selected >= 4.5 && unselected >= 4.5, "{selected} selected, {unselected} not");
 }
 
 /// Paragraphs that wrap in a column 300 wide, and their words as copied.

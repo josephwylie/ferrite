@@ -1182,14 +1182,15 @@ impl Element for Inline {
             window.set_cursor_style(CursorStyle::IBeam, hitbox);
         }
 
-        let on_selection = view.as_ref().map(|view| TextStyleRefinement {
-            background_color: Some(view.read(cx).text_view_style.selection()),
-            ..Default::default()
-        });
         for (start, child) in children {
-            let is_selected = selected.as_ref().is_some_and(|selected| selected.contains(start));
-            let style = on_selection.clone().filter(|_| is_selected);
-            window.with_text_style(style, |window| child.paint(window, cx));
+            let selection = view
+                .as_ref()
+                .filter(|_| selected.as_ref().is_some_and(|selected| selected.contains(start)))
+                .map(|view| TextStyleRefinement {
+                    background_color: Some(view.read(cx).text_view_style.selection()),
+                    ..Default::default()
+                });
+            window.with_text_style(selection, |window| child.paint(window, cx));
         }
         for mark in &over_cards {
             mark.paint(window);

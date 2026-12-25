@@ -142,9 +142,6 @@ pub const CONTROL_RING_HOVER: Paint = mix(INK, 0.26);
 pub const GLASS: Paint = mix(INK, 0.06);
 /// A file chip's fill under the pointer.
 pub const GLASS_HOVER: Paint = mix(INK, 0.11);
-/// Over a selected file chip's fill: the selection under it lightens it too
-/// far for its words.
-pub const CHIP_SELECTED: Paint = mix(GROUND, 0.25);
 /// A key cap's fill.
 pub const CAP: Paint = mix(INK, 0.12);
 /// The primary button: fill and inset ring, at rest and under the pointer.
