@@ -37,7 +37,8 @@ pub struct Drafts {
     fresh: BTreeMap<DraftId, FreshDraft>,
 }
 
-/// The file as written. Bump `VERSION` when a part changes shape.
+/// The file as written. Bump `VERSION` when a part changes shape, or when a
+/// `BlockId` in it names something else.
 #[derive(Serialize, Deserialize)]
 struct Stored {
     version: u32,
@@ -62,7 +63,7 @@ struct Version2 {
 impl Drafts {
     /// The file's name under the store directory.
     pub const FILE: &'static str = "drafts.json";
-    const VERSION: u32 = 3;
+    const VERSION: u32 = 4;
 
     /// Read `<dir>/drafts.json`. A missing or unreadable file is no drafts:
     /// they are conveniences, and a damaged file is replaced at the next
@@ -77,7 +78,14 @@ impl Drafts {
         let Ok(bytes) = fs::read(dir.join(Self::FILE)) else {
             return Self::default();
         };
-        if let Ok(stored) = serde_json::from_slice::<Stored>(&bytes) {
+        if let Ok(mut stored) = serde_json::from_slice::<Stored>(&bytes) {
+            if stored.version < Self::VERSION {
+                let fresh = stored.fresh.iter_mut().map(|draft| &mut draft.content);
+                for content in stored.threads.iter_mut().map(|draft| &mut draft.content).chain(fresh) {
+                    // It names the row otherwise.
+                    content.replies.iter_mut().for_each(|reply| reply.source = None);
+                }
+            }
             let threads = stored
                 .threads
                 .into_iter()
@@ -405,7 +413,7 @@ mod tests {
         assert_eq!(drafts.thread(&here(2)), Some(&words("plain")));
 
         let rewritten = fs::read_to_string(dir.join(Drafts::FILE)).unwrap();
-        assert!(rewritten.contains("\"version\":3"));
+        assert!(rewritten.contains("\"version\":4"));
         assert_eq!(Drafts::load(&dir), drafts);
         fs::remove_dir_all(&dir).unwrap();
     }
