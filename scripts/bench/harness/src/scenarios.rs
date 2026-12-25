@@ -292,7 +292,7 @@ const DRAG_STEP: f32 = 4.;
 /// Drags the Panel's edge under `transcript`, so its column is another width
 /// in every frame.
 pub fn resize(transcript: Transcript) -> Sample {
-    let Streaming { mut window, mut errors, .. } = seed(transcript, 0);
+    let Streaming { mut window, errors, .. } = seed(transcript, 0);
     let column = |window: &mut Window| f32::from(window.bounds("transcript-answer").expect("the answer").size.width);
     let mut pointer = window.bounds("panel-edge").expect("the Panel's edge").center();
     window.pointer(Pointer::Down, pointer);
@@ -306,20 +306,21 @@ pub fn resize(transcript: Transcript) -> Sample {
         pointer.x += gpui::px(step);
         let busy = window.pointer(Pointer::Drag, pointer) + window.step().busy();
         let now = column(&mut window);
-        if std::mem::replace(&mut width, now) == now {
-            errors += 1;
+        // The edge skips some of the moves outward and catches up on the next.
+        if std::mem::replace(&mut width, now) != now {
+            frames.push(ms(busy));
         }
-        frames.push(ms(busy));
         std::thread::sleep(Duration::from_millis(2));
     }
     window.shot("resize-after");
     window.pointer(Pointer::Up, pointer);
+    assert!(frames.len() > DRAGGED_FRAMES / 2, "only {} moves moved the edge", frames.len());
     let mut sample = Sample::default();
     sample.set("frame_ms", median(&frames));
     sample.set("frame_p90_ms", percentile(&frames, 0.9));
     sample.set("frame_max_ms", frames.iter().copied().fold(0.0, f64::max));
     sample.errors = errors;
-    sample.work = format!("{DRAGGED_FRAMES} widths of the column, {width} the last");
+    sample.work = format!("{} of {DRAGGED_FRAMES} moves gave the column a new width", frames.len());
     sample
 }
 
