@@ -39,7 +39,8 @@ use crate::store::{temp_beside, Shared};
 /// taken for one of this.
 const FOLD: &str = env!("FERRITE_FOLDS_AS");
 
-/// What an index leaves free of the disk it goes on. Its log needs that more.
+/// What has to be free of a disk for an index to go on it. The log needs that
+/// more.
 const SPARE: u64 = 256 * 1024 * 1024;
 
 /// What the file begins with.
@@ -226,9 +227,6 @@ impl IndexFile {
         let mut bytes = serde_json::to_vec(&Head::of(log, piece, end, &rest)?)?;
         bytes.push(b'\n');
         bytes.extend_from_slice(&rest);
-        if self.free().is_some_and(|free| free < SPARE + bytes.len() as u64) {
-            return Err(io::Error::other("the disk is nearly full"));
-        }
         let unnamed = temp_beside(&self.path);
         let placed = fs::write(&unnamed, &bytes).and_then(|()| {
             let _placing = whose.as_ref().map(|(shared, _)| shared.placing_an_index());
@@ -254,6 +252,16 @@ impl IndexFile {
         let mut head = Vec::new();
         BufReader::new(File::open(&self.path).ok()?).read_until(b'\n', &mut head).ok()?;
         Some(serde_json::from_slice::<Head>(&head).ok()?.end)
+    }
+
+    /// An error where its disk is nearly full, to be asked before a log is
+    /// read for it.
+    pub fn has_room(&self) -> io::Result<()> {
+        pump::waits();
+        match self.free() {
+            Some(free) if free < SPARE => Err(io::Error::other("the disk is nearly full")),
+            _ => Ok(()),
+        }
     }
 
     /// The bytes free on its disk, if the system can say.

@@ -183,7 +183,13 @@ impl LogPages {
         }
     }
 
+    /// Whether its index may be written (`IndexFile::has_room`).
+    pub(super) fn has_room(&self) -> io::Result<()> {
+        self.file.as_ref().map_or(Ok(()), IndexFile::has_room)
+    }
+
     fn write_index(&mut self, end: Place) -> Result<(), Unread> {
+        self.has_room()?;
         self.read_to(end)?;
         let Some(file) = &mut self.file else {
             return Ok(());

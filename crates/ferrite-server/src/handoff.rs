@@ -403,20 +403,19 @@ impl Server {
                 failure.error
             );
         }
-        self.not_restarted(error);
-    }
-
-    /// No restart happened: new work starts again, the API takes its
-    /// callers again and they no longer wait through a gap, and the
-    /// windows hear why.
-    fn not_restarted(&mut self, error: &io::Error) {
-        self.hold_for_restart(false);
+        // The API takes its callers again, who no longer wait through a gap.
         if let Some(accepting) = &mut self.accepting {
             if let Err(error) = accepting.resume() {
                 ferrite_core::log!("server: the API is unavailable: {error}");
             }
         }
         restart_over(self.engine.store().dir());
+        self.not_restarted(error);
+    }
+
+    /// No restart happened: new work starts again, and the windows hear why.
+    fn not_restarted(&mut self, error: &io::Error) {
+        self.hold_for_restart(false);
         self.say(ServerMessage::Notification {
             title: ferrite_core::protocol::NOT_RESTARTED.into(),
             body: Some(error.to_string()),

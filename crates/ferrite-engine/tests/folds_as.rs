@@ -17,6 +17,7 @@ fn any_change_to_what_may_fold_is_another_fold() {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
     };
+    write("Cargo.toml", "one");
     write("Cargo.lock", "one");
     write("crates/engine/Cargo.toml", "core = { path = \"../core\" }\nengine = { path = \".\" }\n");
     write("crates/engine/src/store/fold.rs", "one");
@@ -36,6 +37,7 @@ fn any_change_to_what_may_fold_is_another_fold() {
         "crates/engine/src/store/new.rs",
         "crates/core/src/lib.rs",
         "crates/deep/src/lib.rs",
+        "Cargo.toml",
         "Cargo.lock",
     ];
     for path in changed {

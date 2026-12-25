@@ -35,7 +35,8 @@ subtle = "2"
 # tree via gpui.
 sysinfo = { version = "0.31", default-features = false, features = ["system"] }
 
-# Stopping on a signal (`signals`), and waiting out the Server it replaces.
+# Stopping on a signal (`signals`), waiting out the Server it replaces, and
+# its limit of open files (`open_files`).
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 

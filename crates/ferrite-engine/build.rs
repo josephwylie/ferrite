@@ -13,14 +13,15 @@ fn main() {
 }
 
 /// Another number with any change to the sources of `name`, one of `crates`,
-/// to those of the crates here that it uses, or to which others are locked:
-/// nobody has to know what of it folds. `read` is told of each path.
+/// to those of the crates here that it uses, or to which others are locked and
+/// with which features: nobody has to know what of it folds. `read` is told of
+/// each path.
 pub fn folds_as(crates: &Path, name: &str, read: impl Fn(&Path)) -> u64 {
     let mut used = BTreeSet::new();
     add(crates, name, &mut used);
     let mut hash = DefaultHasher::new();
     let sources = used.iter().flat_map(|name| ["Cargo.toml", "src"].map(|it| crates.join(name).join(it)));
-    for path in sources.chain([crates.join("../Cargo.lock")]) {
+    for path in sources.chain(["Cargo.toml", "Cargo.lock"].map(|it| crates.join("..").join(it))) {
         read(&path);
         hash_all(&path, &mut hash);
     }

@@ -101,6 +101,8 @@ impl Store {
             return Ok(());
         };
         self.sweep_index_temps(id);
+        let mut pages = self.pages(id, Weak::new());
+        pages.has_room()?;
         let mut header = Vec::new();
         BufReader::new(self.read_log(id)?).read_until(b'\n', &mut header)?;
         // Whoever opens the Thread puts a newer log in its place, which cannot
@@ -108,7 +110,7 @@ impl Store {
         if serde_json::from_slice::<Header>(&header)?.schema != SCHEMA_VERSION {
             return Ok(());
         }
-        self.pages(id, Weak::new()).save_all(|| self.rests(id))
+        pages.save_all(|| self.rests(id))
     }
 
     /// Whether nobody opened `thread` or is deleting it. An open Thread has
@@ -132,6 +134,7 @@ mod tests {
     use super::*;
     use crate::store::compat_tests::scratch;
     use crate::store::history::world::World;
+    use crate::store::temp_beside;
 
     fn index_of(store: &Store, id: ThreadId) -> PathBuf {
         store.log_path(id).with_file_name("log.index")
@@ -229,16 +232,32 @@ mod tests {
         assert!(threads.iter().all(|id| index_of(&store, *id).exists()));
     }
 
-    /// Nobody may open the Thread again, so the sweep clears it away.
+    #[test]
+    fn no_log_is_read_for_an_index_the_disk_has_no_room_for() {
+        let (store, threads) = unindexed("indexing-full", 2);
+        *lock(&store.faults().free) = Some(1_000_000);
+        let read = store.bytes_read();
+        store.index_each();
+        assert_eq!(store.bytes_read(), read);
+        *lock(&store.faults().free) = None;
+        store.index_each();
+        assert!(threads.iter().all(|id| index_of(&store, *id).exists()));
+    }
+
+    /// Nobody may open the Thread again, so the sweep clears it away. On macOS
+    /// and Linux a Server that took over by `exec` has the pid of the one that
+    /// left it.
     #[test]
     fn what_a_crash_left_of_an_index_goes_and_what_is_being_written_stays() {
         let (store, threads) = unindexed("indexing-left", 1);
-        let beside = |of: u32| index_of(&store, threads[0]).with_file_name(format!("log.index.tmp-{of}-left"));
-        let [left, written] = [beside(0), beside(std::process::id())];
-        for file in [&left, &written] {
+        let index = index_of(&store, threads[0]);
+        let left = [0, std::process::id()].map(|pid| index.with_file_name(format!("log.index.tmp-{pid}-0")));
+        let written = temp_beside(&index);
+        for file in left.iter().chain([&written]) {
             fs::write(file, "half").unwrap();
         }
         store.index_each();
-        assert!(!left.exists() && written.exists());
+        assert_eq!(left.map(|file| file.exists()), [false; 2]);
+        assert!(written.exists());
     }
 }
