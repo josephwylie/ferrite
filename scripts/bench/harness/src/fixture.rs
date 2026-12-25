@@ -613,6 +613,22 @@ pub fn reply_turn(lines: usize) -> Vec<SessionEvent> {
     events
 }
 
+const LONG_ANSWER: usize = 64 * 1024;
+
+fn long_answer_turn(n: usize, _: &Path) -> Vec<SessionEvent> {
+    let mut text = String::new();
+    for section in n * 100.. {
+        if text.len() >= LONG_ANSWER {
+            break;
+        }
+        text.push_str(&reply_section(section));
+    }
+    text.push_str(&format!("The step ends. {}\n\n", marker(n)));
+    let mut events = Vec::new();
+    conclude(&mut events, n, &text, 400);
+    events
+}
+
 /// A turn whose tool calls are all Main's, about 77 KB of log.
 pub fn solo_turn(n: usize, checkout: &Path) -> Vec<SessionEvent> {
     let mut events = vec![phase(None, Phase::Thinking)];
@@ -834,6 +850,13 @@ pub fn long_reply() -> PathBuf {
 pub fn short_reply() -> PathBuf {
     kept("forkable-reply-30", |dir| {
         build_store(dir, |_, _| reply_turn(30), &[Planned { log_bytes: 0, parked: true }]);
+    })
+}
+
+/// One parked Thread of 40 turns, each answered at 64 KB.
+pub fn long_answers() -> PathBuf {
+    kept("long-answers", |dir| {
+        build_store(dir, long_answer_turn, &[Planned { log_bytes: 40 * LONG_ANSWER as u64, parked: true }]);
     })
 }
 

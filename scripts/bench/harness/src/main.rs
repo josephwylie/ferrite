@@ -263,11 +263,18 @@ const METRICS: &[Metric] = &[
     Metric {
         name: "scroll-back",
         what: "the wheel from a Thread's live end to its first line and back, a notch a frame",
-        cases: &[Case {
-            name: "child180mb",
-            what: "`switch child180mb-warm`'s Thread",
-            run: || scroll_back::scroll_back(fixture::delegating_history()),
-        }],
+        cases: &[
+            Case {
+                name: "child180mb",
+                what: "`switch child180mb-warm`'s Thread",
+                run: || scroll_back::scroll_back(fixture::delegating_history()),
+            },
+            Case {
+                name: "long-answers",
+                what: "a Thread of 40 answers of 64 KB",
+                run: || scroll_back::scroll_back(fixture::long_answers()),
+            },
+        ],
     },
     Metric {
         name: "link-bytes",
