@@ -16,27 +16,30 @@ Set-StrictMode -Version Latest
 
 $repo = Split-Path -Parent $PSScriptRoot
 
-# The test executables `cargo` builds for `-p $package --test $target`.
-function Get-TestExecutable([string] $package, [string] $target) {
-    $built = cargo test -p $package --test $target --no-run --message-format=json 2>$null |
+# The executable `$name` of those `cargo` builds for `-p $package --test $test`:
+# the test itself, or the package's own binary it runs.
+function Get-Executable([string] $package, [string] $test, [string] $name = $test) {
+    $built = cargo test -p $package --test $test --no-run --message-format=json 2>$null |
         ForEach-Object { $_ | ConvertFrom-Json } |
-        Where-Object { $_.reason -eq "compiler-artifact" -and $_.target.name -eq $target -and $_.executable }
+        Where-Object { $_.reason -eq "compiler-artifact" -and $_.target.name -eq $name -and $_.executable }
     if ($LASTEXITCODE -ne 0 -or -not $built) {
-        throw "cargo could not build $package's $target test"
+        throw "cargo could not build $name for $package's $test test"
     }
     return @($built)[-1].executable
 }
 
 Push-Location $repo
 try {
-    $proof = Get-TestExecutable "ferrite-server" "restart_handover"
-    $standin = Get-TestExecutable "ferrite-engine" "it"
+    $proof = Get-Executable "ferrite-server" "restart_handover"
+    $ferrited = Get-Executable "ferrite-server" "restart_handover" "ferrited"
+    $standin = Get-Executable "ferrite-engine" "it"
 } finally {
     Pop-Location
 }
 
 Remove-Item -Force -ErrorAction SilentlyContinue $Out
 $command = "cmd.exe /d /c set FERRITE_PROOF_STANDIN=$standin&& " +
+    "set CARGO_BIN_EXE_ferrited=$ferrited&& " +
     "`"$proof`" --ignored --exact --nocapture " +
     "a_restarted_server_hands_its_running_turn_to_its_successor " +
     "ferrited_restart_mid_turn_exits_0_once_the_successor_runs_the_turn_on > `"$Out`" 2>&1"

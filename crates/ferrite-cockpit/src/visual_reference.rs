@@ -2421,11 +2421,7 @@ fn composer() -> (Scene, Setup) {
     let ferrite = scene.project("ferrite");
     let (thread, feed) = scene.open(Provider::Claude, &ferrite, "Composer queue polish");
     let shot = scene.root.join("queued-rows.png");
-    let _ = std::fs::copy(
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("fixtures/wide.png"),
-        &shot,
-    );
+    std::fs::write(&shot, include_bytes!("../fixtures/wide.png")).unwrap();
     let _ = scene.core.send(
         thread,
         ferrite_core::prompt_files::compose(

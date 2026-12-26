@@ -11,7 +11,7 @@ fn every_letter_is_drawn_in_a_side_chat_while_its_agent_streams() {
 }
 
 fn types(case: &str, work: &str) {
-    let run = Command::new(env!("CARGO_BIN_EXE_ferrite-bench"))
+    let run = Command::new(std::env::var_os("CARGO_BIN_EXE_ferrite-bench").unwrap())
         .args(["typing", "--case", case])
         .stdout(Stdio::piped())
         .spawn()

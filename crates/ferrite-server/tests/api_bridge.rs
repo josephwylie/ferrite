@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use ferrite_core::machine::{Dial, Tunnel};
 
 fn ferrited(store: &Path, word: &str) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_ferrited"));
+    let mut command = Command::new(std::env::var_os("CARGO_BIN_EXE_ferrited").unwrap());
     command
         .arg(word)
         .env("FERRITE_STORE", store)

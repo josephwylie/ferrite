@@ -593,7 +593,9 @@ fn send_landed() -> (Scene, Setup) {
 /// (`claude/reply-sent-chip.png`).
 fn reply_card() -> (Scene, Setup) {
     let scene = conversation("reply-card");
-    let setup: Setup = Box::new(|view, _, cx| {
+    let image = scene.root.join("selection-pill.png");
+    std::fs::write(&image, include_bytes!("../../../fixtures/selection-pill.png")).unwrap();
+    let setup: Setup = Box::new(move |view, _, cx| {
         let index = view.focused(cx);
         view.panes[index].composer(cx).update(cx, |composer, cx| {
             composer.reply(
@@ -601,13 +603,7 @@ fn reply_card() -> (Scene, Setup) {
                 cx,
             );
             // An image beside it: both are tiles of the one tray row.
-            composer.add_files(
-                &[std::path::PathBuf::from(concat!(
-                    env!("CARGO_MANIFEST_DIR"),
-                    "/fixtures/selection-pill.png"
-                ))],
-                cx,
-            );
+            composer.add_files(&[image], cx);
         });
     });
     (scene, setup)
@@ -1134,15 +1130,16 @@ fn lightbox() -> (Scene, Setup) {
     let scene = conversation("lightbox");
     let shots = scene.root.join("shots");
     std::fs::create_dir_all(&shots).unwrap();
-    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
-    let gallery: Vec<std::path::PathBuf> = ["approval-wide", "decision-wide", "edges-wide"]
-        .iter()
-        .map(|name| {
-            let to = shots.join(format!("{name}.png"));
-            let _ = std::fs::copy(source.join(format!("{name}.png")), &to);
-            to
-        })
-        .collect();
+    let pictures: [(&str, &[u8]); 3] = [
+        ("approval-wide.png", include_bytes!("../../../fixtures/approval-wide.png")),
+        ("decision-wide.png", include_bytes!("../../../fixtures/decision-wide.png")),
+        ("edges-wide.png", include_bytes!("../../../fixtures/edges-wide.png")),
+    ];
+    let gallery = pictures.map(|(name, png)| {
+        let to = shots.join(name);
+        std::fs::write(&to, png).unwrap();
+        to
+    });
     let setup: Setup = Box::new(move |view, window, cx| {
         view.panes[0]
             .preview(cx)
@@ -1485,9 +1482,10 @@ fn annotation_editor() -> (Scene, Setup) {
     use ferrite_core::browser::{Document, TabId};
     use ferrite_core::browser_annotations::{self, Capture, Selection, Viewport};
     let scene = conversation("annotation-editor");
-    let image = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/approval-wide.png");
-    let png = std::fs::read(&image).unwrap();
-    let dimensions = image::load_from_memory(&png).unwrap();
+    let png = include_bytes!("../../../fixtures/approval-wide.png");
+    let image = scene.root.join("approval-wide.png");
+    std::fs::write(&image, png).unwrap();
+    let dimensions = image::load_from_memory(png).unwrap();
     let annotation = browser_annotations::retain(
         &scene.root.join("annotation"),
         Capture {
@@ -1509,7 +1507,7 @@ fn annotation_editor() -> (Scene, Setup) {
                 height: 80.,
             },
         },
-        &png,
+        png,
         "Make the primary action clearer".into(),
         vec![],
     )
