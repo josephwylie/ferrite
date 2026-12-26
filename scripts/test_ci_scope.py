@@ -179,6 +179,20 @@ class SelectionTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertIn(path, {pattern for pattern, _ in RULES})
 
+    def test_every_script_the_packaged_browser_workflow_runs_selects_it(self):
+        workflow = (ROOT / ".github/workflows/browser-window.yml").read_text()
+        named = {path.rstrip(".") for path in re.findall(r"scripts/[\w./-]+", workflow)}
+        self.assertIn("scripts/probe-browser-window.py", named)
+        for path in sorted(named):
+            with self.subTest(path=path):
+                self.assertTrue(select(self.packages, [path])["browser"])
+
+    def test_the_real_app_packages_every_crate_but_the_perf_harness(self):
+        for name, package in self.packages.items():
+            with self.subTest(package=name):
+                path = f"{package.directory}/src/some_file.rs"
+                self.assertEqual(select(self.packages, [path], packaged=True)["browser"], name != "ferrite-bench")
+
     def test_other_workflows_select_nothing_here(self):
         for path in [".github/workflows/release.yml", ".github/workflows/browser-controller.yml",
                      ".github/workflows/browser-window.yml"]:
@@ -715,6 +729,126 @@ opt-level = 2
         self.commit("change")
         self.assertEqual(self.scope("--base", base, "--full")["vendored"], "gpui-pre")
         self.assertEqual(self.scope()["vendored"], "gpui-pre")
+
+
+APP_LOCK = """version = 4
+
+[[package]]
+name = "ferrite"
+version = "0.1.0"
+dependencies = ["ferrite-engine"]
+
+[[package]]
+name = "ferrite-engine"
+version = "0.1.0"
+dependencies = ["serde", "tempfile"]
+
+[[package]]
+name = "ferrite-bench"
+version = "0.1.0"
+dependencies = ["ferrite-engine"]
+
+[[package]]
+name = "serde"
+version = "1.0.0"
+source = "registry"
+checksum = "aa"
+
+[[package]]
+name = "tempfile"
+version = "3.0.0"
+source = "registry"
+checksum = "bb"
+"""
+
+
+class PackagedBrowserTests(WorkspaceCase):
+    """Which dependency changes select the packaged browser, and which pushes to main do."""
+
+    def setUp(self):
+        super().setUp()
+        (self.root / "Cargo.toml").write_text('[workspace]\nmembers = ["crates/*", "scripts/bench/harness"]\n')
+        self.write_package("ferrite", '[dependencies]\nferrite-engine = { path = "../ferrite-engine" }\n')
+        self.write_package("ferrite-engine", '[dependencies]\nserde = "1"\n[dev-dependencies]\ntempfile = "3"\n')
+        harness = self.root / "scripts/bench/harness/Cargo.toml"
+        harness.parent.mkdir(parents=True)
+        harness.write_text('[package]\nname = "ferrite-bench"\nversion = "0.1.0"\n[dependencies]\n'
+                           'ferrite-engine = { path = "../../../crates/ferrite-engine" }\n')
+        (self.root / "Cargo.lock").write_text(APP_LOCK)
+
+    def browser_after(self, edits, *args, since="--base"):
+        """Whether a change making `edits` (path, old, new) selects the packaged browser."""
+        base = self.commit("base")
+        kept = {}
+        for path, old, new in edits:
+            file = self.root / path
+            kept[file] = file.read_text()
+            self.assertIn(old, kept[file])
+            file.write_text(kept[file].replace(old, new))
+        self.commit("change")
+        outputs = self.scope(since, base, *args)
+        for file, text in kept.items():
+            file.write_text(text)
+        return outputs["browser"] == "true"
+
+    ENGINE = "crates/ferrite-engine/Cargo.toml"
+    NOT_BUILT = [
+        ("a comment", [(ENGINE, "[dependencies]", "# Why.\n[dependencies]")]),
+        ("a dependency of its tests", [(ENGINE, 'tempfile = "3"', 'tempfile = "3"\nimage = "1"')]),
+        ("an example", [(ENGINE, "[dependencies]", '[[example]]\nname = "check"\n[dependencies]')]),
+        ("the perf harness", [("scripts/bench/harness/Cargo.toml", "[dependencies]", '[dependencies]\nserde = "1"'),
+                              ("Cargo.lock", 'dependencies = ["ferrite-engine"]\n\n[[package]]\nname = "serde"',
+                               'dependencies = ["ferrite-engine", "serde"]\n\n[[package]]\nname = "serde"')]),
+        ("a version only tests link", [("Cargo.lock", 'checksum = "bb"', 'checksum = "b2"')]),
+    ]
+    BUILT = [
+        ("a feature of a dependency", [(ENGINE, 'serde = "1"', 'serde = { version = "1", features = ["rc"] }')]),
+        ("a dependency", [(ENGINE, '[dependencies]', '[dependencies]\nimage = "1"')]),
+        ("a dependency of one platform", [(ENGINE, '[dependencies]', '[target."cfg(windows)".dependencies]\nimage = "1"\n[dependencies]')]),
+        ("a feature of the crate", [(ENGINE, "[dependencies]", "[features]\ndefault = []\n[dependencies]")]),
+        ("a locked version", [("Cargo.lock", 'checksum = "aa"', 'checksum = "a2"')]),
+        ("a profile", [("Cargo.toml", "[workspace]", "[profile.dev]\nopt-level = 1\n[workspace]")]),
+        ("the app's own manifest", [("crates/ferrite/Cargo.toml", "[dependencies]", "# Why.\n[dependencies]")]),
+    ]
+
+    def test_a_pr_runs_the_packaged_browser_for_the_dependencies_the_app_builds_from(self):
+        for edits, expected in [(self.NOT_BUILT, False), (self.BUILT, True)]:
+            for what, edit in edits:
+                with self.subTest(what):
+                    self.assertEqual(self.browser_after(edit), expected)
+
+    def test_a_push_to_main_runs_the_packaged_browser_for_any_code_it_packages(self):
+        for path in ["crates/ferrite-engine/src/lib.rs", "crates/ferrite-core/src/lib.rs", "docs/adr.md", "scripts/bench/harness/src/main.rs",
+                     ".github/workflows/ci.yml", "scripts/probe-browser-window.py", "skills/ferrite/SKILL.md"]:
+            file = self.root / path
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text("before\n")
+        (self.root / "crates/ferrite-engine/src/lib.rs").write_text('const SKILL: &str = include_str!("../../../skills/ferrite/SKILL.md");\n// before\n')
+        for path, packaged in [("crates/ferrite-engine/src/lib.rs", True), ("skills/ferrite/SKILL.md", True),
+                               ("scripts/probe-browser-window.py", True),
+                               # Nothing links this fixture's core.
+                               ("crates/ferrite-core/src/lib.rs", False), ("docs/adr.md", False),
+                               ("scripts/bench/harness/src/main.rs", False), (".github/workflows/ci.yml", False)]:
+            with self.subTest(path=path):
+                self.assertEqual(self.browser_after([(path, "before", "after")], "--packaged", since="--checked"), packaged)
+        for what, edit in self.NOT_BUILT:
+            with self.subTest(what):
+                self.assertFalse(self.browser_after(edit, "--packaged", since="--checked"))
+        for what, edit in self.BUILT:
+            with self.subTest(what):
+                self.assertTrue(self.browser_after(edit, "--packaged", since="--checked"))
+
+    def test_a_pr_leaves_the_rest_of_the_packaged_code_to_main(self):
+        source = self.root / "crates/ferrite-engine/src/lib.rs"
+        source.parent.mkdir()
+        source.write_text("before\n")
+        self.assertFalse(self.browser_after([("crates/ferrite-engine/src/lib.rs", "before", "after")]))
+
+    def test_the_nightly_run_and_a_push_with_nothing_to_compare_run_the_packaged_browser(self):
+        self.commit("base")
+        for args in [[], ["--packaged"], ["--checked", "--packaged"], ["--checked", "0" * 40, "--packaged"]]:
+            with self.subTest(args=args):
+                self.assertEqual(self.scope(*args)["browser"], "true")
 
 
 if __name__ == "__main__":
