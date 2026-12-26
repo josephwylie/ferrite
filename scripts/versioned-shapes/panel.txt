@@ -1,0 +1,60 @@
+version 1, shape e7643a8bff3d
+
+Began #[serde(untagged)]
+Began::After (Option<BlockId>)
+Began::Stamped
+Began::Stamped.same: usize
+Began::Stamped.sent_at: Option<String>
+BlockId #[serde(from="StoredBlockId", into="StoredBlockId")]
+BlockId.line: u64
+BlockId.nth: u32
+MachineKey #[serde(transparent)]
+MachineKey holds (Option<String>)
+Persisted
+Persisted.threads: Vec<PersistedThread>
+Persisted.version: u32
+Persisted.width: Option<f32> #[serde(default, skip_serializing_if="Option::is_none")]
+PersistedThread
+PersistedThread.active: Option<StoredTab>
+PersistedThread.maximized: bool
+PersistedThread.open: bool
+PersistedThread.own_width: f32 #[serde(default, rename="width")]
+PersistedThread.pr_tabs: BTreeMap<u64, PrTab> #[serde(default, skip_serializing_if="BTreeMap::is_empty")]
+PersistedThread.side_chats: Vec<SavedSideChat> #[serde(default, skip_serializing_if="Vec::is_empty")]
+PersistedThread.tabs: Vec<StoredTab>
+PersistedThread.thread: SavedThread #[serde(deserialize_with="saved_or_bare")]
+PrTab #[serde(rename_all="snake_case")]
+PrTab::Code
+PrTab::Guide
+PrTab::Summary
+PrTab::Timeline
+SavedSideChat
+SavedSideChat.began: Began
+SavedSideChat.fork: ThreadId
+SavedSideChat.number: usize
+SavedSideChat.tab: u64
+SavedThread
+SavedThread.machine: MachineKey
+SavedThread.thread: ThreadId
+StepStatus
+StepStatus::Completed
+StepStatus::InProgress
+StepStatus::Pending
+StoredBlockId #[serde(untagged)]
+StoredBlockId::Begun (u64, u32)
+StoredBlockId::Counted (u32)
+StoredTab #[serde(untagged)]
+StoredTab::Known (SurfaceId)
+StoredTab::Retired (Value)
+SurfaceId #[serde(rename_all="snake_case")]
+SurfaceId::Background
+SurfaceId::Browser
+SurfaceId::Changes
+SurfaceId::File (PathBuf)
+SurfaceId::Files
+SurfaceId::Overview
+SurfaceId::PullRequest (u64)
+SurfaceId::SideChat (u64)
+SurfaceId::Terminal (u64)
+ThreadId #[serde(transparent)]
+ThreadId holds (u64)

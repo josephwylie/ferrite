@@ -1,0 +1,42 @@
+version 3, shape 7e7d1fcb2943
+
+Account #[serde(from="Kind", into="Kind")]
+Account::Cli
+Account::Held (AccountId)
+AccountId #[serde(transparent)]
+AccountId holds (String)
+AccountLabel
+AccountLabel.name: Option<String> #[serde(default, skip_serializing_if="Option::is_none")]
+AccountLabel.plan: Option<String> #[serde(default, skip_serializing_if="Option::is_none")]
+File
+File.accounts: Vec<&'a Heard>
+File.schema: u32
+Heard
+Heard.account: Account
+Heard.label: AccountLabel #[serde(default)]
+Heard.limits: RateLimits #[serde(flatten)]
+Kept
+Kept.five_hour: Option<KeptWindow> #[serde(default, skip_serializing_if="Option::is_none")]
+Kept.others: Vec<KeptOther> #[serde(default, skip_serializing_if="Vec::is_empty")]
+Kept.weekly: Option<KeptWindow> #[serde(default, skip_serializing_if="Option::is_none")]
+KeptOther
+KeptOther.reading: KeptWindow #[serde(flatten)]
+KeptOther.window: LimitWindow #[serde(flatten)]
+KeptWindow
+KeptWindow.resets_at: Option<u64> #[serde(default, skip_serializing_if="Option::is_none")]
+KeptWindow.saved_at: Option<u64> #[serde(default, skip_serializing_if="Option::is_none")]
+KeptWindow.used_fraction: f32
+Kind #[serde(tag="kind", rename_all="snake_case")]
+Kind::Cli
+Kind::Held
+Kind::Held.id: AccountId
+LimitWindow
+LimitWindow.minutes: u32
+LimitWindow.scope: Option<String> #[serde(default, skip_serializing_if="Option::is_none")]
+RateLimitWindow
+RateLimitWindow.resets_at: Option<u64>
+RateLimitWindow.saved_at: Option<u64>
+RateLimitWindow.used_fraction: f32
+RateLimitWindow.window: LimitWindow
+RateLimits #[serde(from="Kept", into="Kept")]
+RateLimits holds (Vec<RateLimitWindow>)

@@ -1,0 +1,554 @@
+version 21, shape 39a964354bde
+
+Account #[serde(from="Kind", into="Kind")]
+Account::Cli
+Account::Held (AccountId)
+AccountId #[serde(transparent)]
+AccountId holds (String)
+Answer
+Answer.allowed: bool
+Answer.tool: String
+Baseline
+Baseline::All
+Baseline::Checks
+ContextCategory
+ContextCategory.name: String
+ContextCategory.tokens: u64
+ContextDetails
+ContextDetails.categories: Vec<ContextCategory>
+ContextDetails.is_auto_compact_enabled: Option<bool>
+ContextDetails.mcp_tools: Vec<ContextItem> #[serde(default, skip_serializing_if="Vec::is_empty")]
+ContextDetails.memory_files: Vec<ContextItem> #[serde(default, skip_serializing_if="Vec::is_empty")]
+ContextDetails.skills: Vec<ContextItem> #[serde(default, skip_serializing_if="Vec::is_empty")]
+ContextItem
+ContextItem.name: String
+ContextItem.tokens: u64
+Coverage #[serde(rename_all="snake_case")]
+Coverage::Complete
+Coverage::Live
+Coverage::Partial
+Coverage::ToolActivity
+Coverage::Unavailable
+Cursor
+Cursor.approval_announced: bool
+Cursor.awaiting_approval: Vec<String>
+Cursor.awaiting_baseline: Option<Baseline>
+Cursor.checks_awaited_since_ms: Option<i64>
+Cursor.checks_pending: bool
+Cursor.conflicting: bool
+Cursor.failed_checks: Vec<String>
+Cursor.head: Option<String>
+Cursor.merge_queue: QueueSeen
+Cursor.owed_checks: Vec<String>
+Cursor.passed: bool
+Cursor.passed_checks: Vec<String>
+Cursor.remark_ids: Vec<String>
+Cursor.remarks_through_ms: i64
+Cursor.started_ms: i64
+Cursor.wakes: u32
+Delegate
+Delegate.ended_at: Option<String> #[serde(default, skip_serializing_if="Option::is_none")]
+Delegate.id: DelegateId
+Delegate.machine: String
+Delegate.model: Option<String> #[serde(default, skip_serializing_if="Option::is_none")]
+Delegate.problem: Option<String> #[serde(default, skip_serializing_if="Option::is_none")]
+Delegate.provider: Option<Provider> #[serde(default, skip_serializing_if="Option::is_none")]
+Delegate.request: String
+Delegate.result: Option<String> #[serde(default, skip_serializing_if="Option::is_none")]
+Delegate.server: ServerId
+Delegate.started_at: Option<String> #[serde(default, skip_serializing_if="Option::is_none")]
+Delegate.status: Status
+Delegate.stop_owed: bool #[serde(default, skip_serializing_if="is_false")]
+Delegate.task: String
+Delegate.thread: ThreadId
+Delegate.title: Option<String> #[serde(default, skip_serializing_if="Option::is_none")]
+Delegate.told: bool #[serde(default, skip_serializing_if="is_false")]
+DelegateId
+DelegateId holds (u32)
+DelegateId impl Deserialize: d9c50214896c
+DelegateId impl Serialize: c29502e4cd34
+DelegatedFrom
+DelegatedFrom.account: Option<AccountId> #[serde(default, skip_serializing_if="Option::is_none")]
+DelegatedFrom.label: String
+DelegatedFrom.server: ServerId
+DelegatedFrom.thread: ThreadId
+DelegatedFrom.title: String
+Delegates #[serde(transparent)]
+Delegates holds (Vec<Delegate>)
+Execution #[serde(tag="kind", rename_all="snake_case")]
+Execution::ContentBoundary
+Execution::ContextUsage
+Execution::ContextUsage.context_window: Option<u64>
+Execution::ContextUsage.total_tokens: u64
+Execution::FileChanges
+Execution::FileChanges.edits: Vec<StoredFileEdit>
+Execution::FileChanges.id: String
+Execution::Notice
+Execution::Notice.answer: Option<Answer> #[serde(default, skip_serializing_if="Option::is_none")]
+Execution::Notice.text: String
+Execution::Progress
+Execution::Progress.event: PersistedProgress
+Execution::Prompt
+Execution::Prompt.text: String
+Execution::ReasoningSummaryDelta
+Execution::ReasoningSummaryDelta.summary_index: u64
+Execution::ReasoningSummaryDelta.text: String
+Execution::ReasoningSummaryPart
+Execution::ReasoningSummaryPart.item_id: String
+Execution::ReasoningSummaryPart.snapshot: bool
+Execution::ReasoningSummaryPart.summary_index: u64
+Execution::ReasoningSummaryPart.text: String
+Execution::Retract
+Execution::Retract.ids: Vec<String>
+Execution::Text
+Execution::Text.text: String
+Execution::TextDelta
+Execution::TextDelta.text: String
+Execution::TextSnapshot
+Execution::TextSnapshot.text: String
+Execution::Thinking
+Execution::Thinking.text: String
+Execution::ThinkingDelta
+Execution::ThinkingDelta.text: String
+Execution::ThinkingSnapshot
+Execution::ThinkingSnapshot.text: String
+Execution::TokenUsage
+Execution::TokenUsage.cached_input_tokens: u64
+Execution::TokenUsage.context_window: Option<u64>
+Execution::TokenUsage.input_tokens: u64
+Execution::TokenUsage.output_tokens: u64
+Execution::TokenUsage.reasoning_output_tokens: u64
+Execution::TokenUsage.total_tokens: u64
+Execution::ToolCompleted
+Execution::ToolCompleted.id: String
+Execution::ToolCompleted.is_error: bool
+Execution::ToolCompleted.output: String
+Execution::ToolCompleted.result: PersistedToolResult
+Execution::ToolOutputDelta
+Execution::ToolOutputDelta.id: String
+Execution::ToolOutputDelta.text: String
+Execution::ToolStarted
+Execution::ToolStarted.id: String
+Execution::ToolStarted.input: Value
+Execution::ToolStarted.name: String
+Execution::TurnDiff
+Execution::TurnDiff.diff: String
+Execution::TurnDiff.turn_id: String
+Execution::TurnEnded
+Execution::TurnEnded.cost_usd: Option<f64>
+Execution::TurnEnded.outcome: Outcome
+Execution::UsageDetails
+Execution::UsageDetails.details: UsageDetails
+Facts
+Facts.cap: Option<RuntimeMode> #[serde(default, skip_serializing_if="Option::is_none")]
+Facts.delegated_from: Option<DelegatedFrom> #[serde(default, skip_serializing_if="Option::is_none")]
+Facts.delegates: Delegates #[serde(default, skip_serializing_if="crate::delegate::Delegates::is_empty")]
+Facts.effort: Option<String> #[serde(default)]
+Facts.model: Option<String> #[serde(default)]
+Facts.owner: Option<ThreadOwner> #[serde(default, skip_serializing_if="Option::is_none")]
+Facts.pin: Option<Account> #[serde(default, skip_serializing_if="Option::is_none")]
+Facts.pr_watch: WatchFact #[serde(default, skip_serializing_if="crate::pull_request::WatchFact::is_empty")]
+Facts.project_id: Option<ProjectId> #[serde(default)]
+Facts.provider: Provider
+Facts.request: Option<String> #[serde(default, skip_serializing_if="Option::is_none")]
+Facts.session_project_root: Option<PathBuf> #[serde(default)]
+Facts.snooze: Option<Snooze> #[serde(default, skip_serializing_if="Option::is_none")]
+Facts.title: Option<String> #[serde(default)]
+Facts.workspace: Option<PersistedBinding> #[serde(default)]
+Handed
+Handed.provider: Provider
+Handed.session: Option<String> #[serde(default, skip_serializing_if="Option::is_none")]
+Header
+Header.cap: Option<RuntimeMode> #[serde(default, skip_serializing_if="Option::is_none")]
+Header.delegated_from: Option<DelegatedFrom> #[serde(default, skip_serializing_if="Option::is_none")]
+Header.delegates: Delegates #[serde(default, skip_serializing_if="crate::delegate::Delegates::is_empty")]
+Header.effort: Option<String> #[serde(default)]
+Header.model: Option<String> #[serde(default)]
+Header.owner: Option<ThreadOwner> #[serde(default, skip_serializing_if="Option::is_none")]
+Header.pin: Option<Account> #[serde(default, skip_serializing_if="Option::is_none")]
+Header.pr_watch: WatchFact #[serde(default, skip_serializing_if="crate::pull_request::WatchFact::is_empty")]
+Header.project_id: Option<ProjectId> #[serde(default)]
+Header.provider: Provider
+Header.request: Option<String> #[serde(default, skip_serializing_if="Option::is_none")]
+Header.schema: u32
+Header.session_project_root: Option<PathBuf> #[serde(default)]
+Header.snooze: Option<Snooze> #[serde(default, skip_serializing_if="Option::is_none")]
+Header.title: Option<String> #[serde(default)]
+Header.workspace: Option<PersistedBinding> #[serde(default)]
+Kind #[serde(tag="kind", rename_all="snake_case")]
+Kind::Cli
+Kind::Held
+Kind::Held.id: AccountId
+Over #[serde(rename_all="snake_case")]
+Over::Session
+Over::Turn
+PersistedActivity #[serde(tag="kind", rename_all="snake_case")]
+PersistedActivity::Alias
+PersistedActivity::Alias.from: String
+PersistedActivity::Alias.to: String
+PersistedActivity::BackgroundTurnEnded
+PersistedActivity::BackgroundTurnEnded.cost_usd: Option<f64>
+PersistedActivity::BackgroundTurnEnded.outcome: Outcome
+PersistedActivity::CompletionObservation
+PersistedActivity::CompletionObservation.completed_at: String
+PersistedActivity::CompletionObservation.elapsed_ms: u64
+PersistedActivity::CompletionObservation.input_tokens: Option<u64> #[serde(default, skip_serializing_if="Option::is_none")]
+PersistedActivity::CompletionObservation.output_tokens: Option<u64> #[serde(default, skip_serializing_if="Option::is_none")]
+PersistedActivity::CompletionObservation.subject: PersistedSubject
+PersistedActivity::Content
+PersistedActivity::Content.duration_ms: Option<u64> #[serde(default, skip_serializing_if="Option::is_none")]
+PersistedActivity::Content.event: Execution
+PersistedActivity::Content.id: Option<String>
+PersistedActivity::Content.key: String
+PersistedActivity::Coverage
+PersistedActivity::Coverage.coverage: Coverage
+PersistedActivity::Coverage.key: String
+PersistedActivity::Detached
+PersistedActivity::Detached.key: String
+PersistedActivity::Discovered
+PersistedActivity::Discovered.agent_kind: Option<String>
+PersistedActivity::Discovered.coverage: Coverage
+PersistedActivity::Discovered.description: Option<String>
+PersistedActivity::Discovered.key: String
+PersistedActivity::Discovered.name: Option<String>
+PersistedActivity::Discovered.parent: Option<PersistedSubject>
+PersistedActivity::HistoryContent
+PersistedActivity::HistoryContent.duration_ms: Option<u64> #[serde(default, skip_serializing_if="Option::is_none")]
+PersistedActivity::HistoryContent.event: Execution
+PersistedActivity::HistoryContent.id: Option<String>
+PersistedActivity::HistoryContent.key: String
+PersistedActivity::MainContent
+PersistedActivity::MainContent.duration_ms: Option<u64> #[serde(default, skip_serializing_if="Option::is_none")]
+PersistedActivity::MainContent.event: Execution
+PersistedActivity::MainContent.id: Option<String>
+PersistedActivity::Status
+PersistedActivity::Status.key: String
+PersistedActivity::Status.state: Status
+PersistedBinding #[serde(tag="kind", rename_all="snake_case")]
+PersistedBinding::Main
+PersistedBinding::Main.checkout: PathBuf
+PersistedBinding::Worktree
+PersistedBinding::Worktree.path: PathBuf
+PersistedBinding::Worktree.repo: PathBuf
+PersistedFileEdit
+PersistedFileEdit.hunks: Vec<PersistedHunk>
+PersistedFileEdit.path: String
+PersistedHunk
+PersistedHunk.lines: Vec<String>
+PersistedHunk.new_lines: u32
+PersistedHunk.new_start: u32
+PersistedHunk.old_lines: u32
+PersistedHunk.old_start: u32
+PersistedHunk.section: Option<String> #[serde(default, skip_serializing_if="Option::is_none")]
+PersistedProgress #[serde(tag="kind", rename_all="snake_case")]
+PersistedProgress::Background
+PersistedProgress::Background.detail: String
+PersistedProgress::Background.id: String
+PersistedProgress::Background.label: String
+PersistedProgress::Background.status: StoredTaskStatus
+PersistedProgress::BackgroundSnapshot
+PersistedProgress::BackgroundSnapshot.tasks: Vec<StoredBackgroundTask>
+PersistedProgress::Compacted
+PersistedProgress::Compacted.after: Option<u64> #[serde(default, skip_serializing_if="Option::is_none")]
+PersistedProgress::Compacted.before: Option<u64> #[serde(default, skip_serializing_if="Option::is_none")]
+PersistedProgress::Compacted.failure: Option<String> #[serde(default, skip_serializing_if="Option::is_none")]
+PersistedProgress::Phase
+PersistedProgress::Phase.detail: String
+PersistedProgress::Phase.phase: StoredPhase
+PersistedProgress::Plan
+PersistedProgress::Plan.explanation: String
+PersistedProgress::Plan.steps: Vec<StoredStep>
+PersistedProgress::PlanSettled
+PersistedProgress::PlanSteps
+PersistedProgress::PlanSteps.advance: bool #[serde(default, skip_serializing_if="std::ops::Not::not")]
+PersistedProgress::PlanSteps.done: Vec<usize> #[serde(default, skip_serializing_if="Vec::is_empty")]
+PersistedProgress::PlanSteps.start: Option<usize> #[serde(default, skip_serializing_if="Option::is_none")]
+PersistedProgress::Task
+PersistedProgress::Task.deleted: bool
+PersistedProgress::Task.id: String
+PersistedProgress::Task.status: Option<StoredStepStatus>
+PersistedProgress::Task.subject: String
+PersistedProgress::TasksSnapshot
+PersistedProgress::TasksSnapshot.tasks: Vec<StoredPlanTask>
+PersistedProgress::Tool
+PersistedProgress::Tool.elapsed_ms: Option<u64>
+PersistedProgress::Tool.id: String
+PersistedProgress::Tool.message: String
+PersistedSubject #[serde(tag="kind", rename_all="snake_case")]
+PersistedSubject::Main
+PersistedSubject::Subagent
+PersistedSubject::Subagent.key: String
+PersistedToolResult #[serde(tag="kind", rename_all="snake_case")]
+PersistedToolResult::Background
+PersistedToolResult::Background.task: String
+PersistedToolResult::Command
+PersistedToolResult::Command.duration_ms: Option<u64>
+PersistedToolResult::Command.exit_code: Option<i64>
+PersistedToolResult::Command.stderr: String
+PersistedToolResult::Command.stdout: String
+PersistedToolResult::FileEdit
+PersistedToolResult::FileEdit.hunks: Vec<PersistedHunk>
+PersistedToolResult::FileEdit.path: String
+PersistedToolResult::FileEdits
+PersistedToolResult::FileEdits.edits: Vec<PersistedFileEdit>
+PersistedToolResult::Image
+PersistedToolResult::Opaque
+PersistedToolResult::Structured
+PersistedToolResult::Structured.duration_ms: Option<u64> #[serde(default, skip_serializing_if="Option::is_none")]
+PersistedToolResult::Structured.value: Value
+ProjectId #[serde(transparent)]
+ProjectId holds (u64)
+Provider #[serde(rename_all="lowercase")]
+Provider::Claude
+Provider::Codex
+Provider::Gemini
+Provider::Grok
+QueueSeen
+QueueSeen::Nothing
+QueueSeen::Removal (String)
+QueueSeen::Unread
+Record #[serde(tag="type", rename_all="snake_case")]
+Record::Activity
+Record::Activity.observation: PersistedActivity
+Record::Activity.stopped: Vec<StoppedCall> #[serde(default, skip_serializing_if="Vec::is_empty")]
+Record::Clock
+Record::Clock.at: String
+Record::Closed
+Record::Closed.reason: String
+Record::Closed.stopped: Vec<StoppedCall> #[serde(default, skip_serializing_if="Vec::is_empty")]
+Record::CompletionObservation
+Record::CompletionObservation.account: Option<Account> #[serde(default, skip_serializing_if="Option::is_none")]
+Record::CompletionObservation.completed_at: String
+Record::CompletionObservation.elapsed_ms: u64
+Record::CompletionObservation.input_tokens: Option<u64> #[serde(default, skip_serializing_if="Option::is_none")]
+Record::CompletionObservation.output_tokens: Option<u64> #[serde(default, skip_serializing_if="Option::is_none")]
+Record::ContentBoundary
+Record::ContentBoundary.over: Option<Over> #[serde(default, skip_serializing_if="Option::is_none")]
+Record::ContentBoundary.stopped: Vec<StoppedCall> #[serde(default, skip_serializing_if="Vec::is_empty")]
+Record::ContextDetails
+Record::ContextDetails.details: ContextDetails
+Record::ContextUsage
+Record::ContextUsage.context_window: Option<u64>
+Record::ContextUsage.total_tokens: u64
+Record::ConversationReset
+Record::ConversationReset.session_id: String
+Record::Facts
+Record::Facts.facts: Facts
+Record::FileChanges
+Record::FileChanges.edits: Vec<PersistedFileEdit>
+Record::FileChanges.id: String
+Record::Handover
+Record::Handover.facts: Option<Facts> #[serde(default, skip_serializing_if="Option::is_none")]
+Record::Handover.from: Provider
+Record::Handover.model: Option<String>
+Record::Handover.to: Provider
+Record::Init
+Record::Init.model: String
+Record::Init.session_id: String
+Record::Mark
+Record::Mark.facts: Facts
+Record::Mark.prev: Option<u64> #[serde(default, skip_serializing_if="Option::is_none")]
+Record::Mark.summary: Option<Summary> #[serde(default, skip_serializing_if="Option::is_none")]
+Record::ModelChanged
+Record::ModelChanged.model: String
+Record::Progress
+Record::Progress.event: PersistedProgress
+Record::Prompt
+Record::Prompt.id: Option<String> #[serde(default, skip_serializing_if="Option::is_none")]
+Record::Prompt.text: String
+Record::PromptHanded
+Record::PromptHanded.id: String
+Record::PromptHanded.to: Handed
+Record::PromptHeld
+Record::PromptHeld.id: String
+Record::PromptHeld.replaces: Vec<String> #[serde(default, skip_serializing_if="Vec::is_empty")]
+Record::PromptHeld.text: String
+Record::PromptHeld.to: Option<Handed> #[serde(default, skip_serializing_if="Option::is_none")]
+Record::PromptObservation
+Record::PromptObservation.prompt_id: Option<String> #[serde(default, skip_serializing_if="Option::is_none")]
+Record::PromptObservation.sent_at: String
+Record::PromptsLetGo
+Record::PromptsLetGo.from: Option<Handed> #[serde(default, skip_serializing_if="Option::is_none")]
+Record::PromptsLetGo.ids: Vec<String>
+Record::ReasoningSummary
+Record::ReasoningSummary.summary_index: u64
+Record::ReasoningSummary.text: String
+Record::ResumeAt
+Record::ResumeAt.at: Option<String> #[serde(default, skip_serializing_if="Option::is_none")]
+Record::ResumeAt.drops: Option<String> #[serde(default, skip_serializing_if="Option::is_none")]
+Record::ResumeAt.fork: bool #[serde(default, skip_serializing_if="std::ops::Not::not")]
+Record::ResumeAt.session: String
+Record::Rewind
+Record::Rewind.dropped: u64
+Record::Rewind.prompt: String
+Record::RunState
+Record::RunState.state: StoredRunState
+Record::SummaryPart
+Record::SummaryPart.item_id: String
+Record::SummaryPart.snapshot: bool
+Record::SummaryPart.summary_index: u64
+Record::SummaryPart.text: String
+Record::Text
+Record::Text.text: String
+Record::Thinking
+Record::Thinking.text: String
+Record::TokenUsage
+Record::TokenUsage.cached_input_tokens: u64
+Record::TokenUsage.context_window: Option<u64>
+Record::TokenUsage.input_tokens: u64
+Record::TokenUsage.output_tokens: u64
+Record::TokenUsage.reasoning_output_tokens: u64
+Record::TokenUsage.total_tokens: u64
+Record::ToolCompleted
+Record::ToolCompleted.duration_ms: Option<u64> #[serde(default, skip_serializing_if="Option::is_none")]
+Record::ToolCompleted.id: String
+Record::ToolCompleted.is_error: bool
+Record::ToolCompleted.output: String
+Record::ToolCompleted.result: PersistedToolResult #[serde(default)]
+Record::ToolDenied
+Record::ToolDenied.id: String
+Record::ToolDenied.stopped: Vec<StoppedCall> #[serde(default, skip_serializing_if="Vec::is_empty")]
+Record::ToolOutput
+Record::ToolOutput.id: String
+Record::ToolOutput.text: String
+Record::ToolStarted
+Record::ToolStarted.id: String
+Record::ToolStarted.input: Value
+Record::ToolStarted.name: String
+Record::ToolSummary
+Record::ToolSummary.ids: Vec<String>
+Record::ToolSummary.summary: String
+Record::TurnDiff
+Record::TurnDiff.diff: String
+Record::TurnDiff.turn_id: String
+Record::TurnEnded
+Record::TurnEnded.cost_usd: Option<f64>
+Record::TurnEnded.outcome: Outcome
+Record::TurnEnded.stopped: Vec<StoppedCall> #[serde(default, skip_serializing_if="Vec::is_empty")]
+Record::UsageDetails
+Record::UsageDetails.details: UsageDetails
+Record::Wake
+Record::Wake.outcome: Outcome
+Record::Wake.source: Source #[serde(default, skip_serializing_if="crate::wake::Source::is_pr_watch")]
+Record::Wake.summary: String
+Record::Wake.text: String
+RuntimeMode #[serde(rename_all="snake_case")]
+RuntimeMode::ApprovalRequired
+RuntimeMode::Auto
+RuntimeMode::AutoAcceptEdits
+RuntimeMode::FullAccess
+ServerId #[serde(transparent)]
+ServerId holds (String)
+Snooze
+Snooze.started: SystemTime
+Snooze.until: SystemTime
+Source #[serde(rename_all="snake_case")]
+Source::Delegates
+Source::PrWatch
+Source::Subagents
+StoppedCall
+StoppedCall.agent: Option<String> #[serde(default, skip_serializing_if="Option::is_none")]
+StoppedCall.call: String
+StoppedCall.ms: u64
+StoredBackgroundTask
+StoredBackgroundTask.detail: String
+StoredBackgroundTask.id: String
+StoredBackgroundTask.label: String
+StoredBackgroundTask.status: StoredTaskStatus
+StoredFileEdit
+StoredFileEdit.hunks: Vec<StoredHunk>
+StoredFileEdit.path: String
+StoredHunk
+StoredHunk.lines: Vec<String>
+StoredHunk.new_lines: u32
+StoredHunk.new_start: u32
+StoredHunk.old_lines: u32
+StoredHunk.old_start: u32
+StoredHunk.section: Option<String> #[serde(default, skip_serializing_if="Option::is_none")]
+StoredPhase #[serde(rename_all="snake_case")]
+StoredPhase::Answering
+StoredPhase::Compacting
+StoredPhase::Retrying
+StoredPhase::Thinking
+StoredPhase::Waiting
+StoredPhase::Working
+StoredPlanTask
+StoredPlanTask.id: String
+StoredPlanTask.status: StoredStepStatus
+StoredPlanTask.text: String
+StoredRunState #[serde(rename_all="snake_case")]
+StoredRunState::Idle
+StoredRunState::RequiresAction
+StoredRunState::Running
+StoredStep
+StoredStep.status: StoredStepStatus
+StoredStep.text: String
+StoredStepStatus #[serde(rename_all="snake_case")]
+StoredStepStatus::Completed
+StoredStepStatus::InProgress
+StoredStepStatus::Pending
+StoredTaskStatus #[serde(rename_all="snake_case")]
+StoredTaskStatus::Completed
+StoredTaskStatus::Failed
+StoredTaskStatus::Stopped
+StoredTaskStatus::Unknown
+StoredTaskStatus::Working
+Summary
+Summary.prompted: bool
+Summary.subagents: Option<u64> #[serde(default, skip_serializing_if="Option::is_none")]
+Summary.turns: u64
+ThreadId #[serde(transparent)]
+ThreadId holds (u64)
+ThreadOwner #[serde(rename_all="snake_case")]
+ThreadOwner::Factory (ProjectId)
+ThreadOwner::Task (String)
+Until
+Until::Checks
+Until::Merged
+UsageDetails
+UsageDetails.cached_input_tokens: u64
+UsageDetails.input_tokens: u64
+UsageDetails.output_tokens: u64
+UsageDetails.reasoning_output_tokens: u64
+UsageDetails.scope: UsageScope
+UsageScope #[serde(rename_all="snake_case")]
+UsageScope::Message
+UsageScope::Session
+UsageScope::Turn
+Watch
+Watch.cursor: Cursor
+Watch.number: u64
+Watch.repository: String
+Watch.until: Until
+Watch.url: String
+WatchFact
+WatchFact.ended: Vec<Watch>
+WatchFact.on: Vec<Watch>
+delegate::Status #[serde(rename_all="snake_case")]
+delegate::Status::Cancelled
+delegate::Status::Completed
+delegate::Status::Failed
+delegate::Status::Interrupted
+delegate::Status::Running
+delegate::Status::Starting
+delegate::Status::Waiting
+thread_log::Outcome #[serde(rename_all="snake_case")]
+thread_log::Outcome::Completed
+thread_log::Outcome::Error (String)
+thread_log::Outcome::Interrupted
+thread_log::activity::Status #[serde(rename_all="snake_case")]
+thread_log::activity::Status::Failed
+thread_log::activity::Status::Idle
+thread_log::activity::Status::Interrupted
+thread_log::activity::Status::NotFound
+thread_log::activity::Status::NotLoaded
+thread_log::activity::Status::Paused
+thread_log::activity::Status::Pending
+thread_log::activity::Status::Shutdown
+thread_log::activity::Status::Unknown
+thread_log::activity::Status::Waiting
+thread_log::activity::Status::Working
+wake::Outcome #[serde(rename_all="snake_case")]
+wake::Outcome::Completed
+wake::Outcome::Failed
+wake::Outcome::Updated

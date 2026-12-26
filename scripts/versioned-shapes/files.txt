@@ -1,0 +1,29 @@
+version 2, shape 1db0ee2361b9
+
+MachineKey #[serde(transparent)]
+MachineKey holds (Option<String>)
+OpenFile
+OpenFile.path: PathBuf
+OpenFile.preview: bool
+Persisted
+Persisted.threads: Vec<Saved>
+Persisted.tree_w: Option<f32> #[serde(default, skip_serializing_if="Option::is_none")]
+Persisted.version: u32
+Saved
+Saved.set: WorkingSet #[serde(flatten)]
+Saved.thread: SavedThread #[serde(flatten)]
+SavedThread
+SavedThread.machine: MachineKey
+SavedThread.thread: ThreadId
+Settings
+Settings.auto_save: bool
+Settings.tab_size: usize
+Settings.wrap: bool
+ThreadId #[serde(transparent)]
+ThreadId holds (u64)
+WorkingSet
+WorkingSet.active: Option<usize>
+WorkingSet.files: Vec<OpenFile>
+WorkingSet.preview_tabs: bool
+WorkingSet.settings: Settings
+WorkingSet.show_tree: bool
