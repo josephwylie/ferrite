@@ -118,6 +118,18 @@ class VersionedShapeTests(unittest.TestCase):
         self.write("tabs.rs", TABS.replace("other: u32 }", "other: u32, width: f32 }"))
         self.assertIn("Raise OURS.tabs in crates/notes/src/tabs.rs to 3", self.run_check("--write")[1])
 
+    def test_a_variant_of_an_enum_named_with_its_module_raises_the_number(self):
+        held = TABS.replace("tabs: 2", "tabs: 3").replace("other: u32 }", "other: u32, kind: crate::part::Kind, shade: crate::tone::Kind }")
+        self.write("lib.rs", "mod notes; mod part; mod tabs; mod tone;")
+        self.write("tone.rs", "#[derive(Serialize, Deserialize)]\npub enum Kind { Dim, Lit }\n")
+        self.write("tabs.rs", held)
+        self.assertEqual(self.run_check("--write")[0], 0)
+        self.assertIn("tone::Kind::Lit", (self.root / "scripts/versioned-shapes/tabs.txt").read_text(encoding="utf-8"))
+        self.write("tone.rs", "#[derive(Serialize, Deserialize)]\npub enum Kind { Dim, Lit, Glow }\n")
+        code, said = self.run_check("--write")
+        self.assertEqual(code, 1)
+        self.assertIn("Raise OURS.tabs in crates/notes/src/tabs.rs to 4", said)
+
     def test_a_number_only_rises(self):
         self.write("notes.rs", SOURCE.replace("= 4", "= 3"))
         code, said = self.run_check("--write")
