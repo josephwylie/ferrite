@@ -228,7 +228,8 @@ class SelectionTests(unittest.TestCase):
             ("a check's script", ["scripts/typecheck.sh"], {}, ["checks"]),
             ("ordinary code", [crate], {}, ["checks", "packages"]),
             ("Mac-specific code", [crate], {"macos_code": frozenset([crate])}, ["checks", "macos", "packages"]),
-            ("vendored code", ["vendor/taffy/src/lib.rs"], {}, ["checks", "macos", "packages", "vendored"]),
+            ("vendored code", ["vendor/taffy/src/lib.rs"], {}, ["checks", "packages", "vendored"]),
+            ("vendored Mac code", ["vendor/gpui-pre-macos/src/window.rs"], {}, ["checks", "macos", "packages", "vendored"]),
             ("full-ci", ["docs/audit.md"], {"full": True}, ["checks", "macos", "packages", "vendored"]),
         ]:
             with self.subTest(kind):
@@ -262,14 +263,25 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(select(packages, ["crates/helper/src/lib.rs"])["linux"], [])
 
     def test_what_only_macos_tests_selects_macos_on_a_pr(self):
-        # The vendored tests, with everything that selects them, and files
-        # that no Windows test reads.
-        for path in ["vendor/gpui-pre-macos/src/window.rs", "vendor/gpui-base/src/lib.rs", "README.md", "Cargo.lock",
-                     ".cargo/config.toml", ".github/workflows/ci.yml", "scripts/ci_scope.py", "scripts/macos_only.py",
+        # The vendored crates of Apple's platform, what the macOS job itself
+        # reads, and files that no Windows test reads.
+        for path in ["vendor/gpui-pre-macos/src/window.rs", "vendor/gpui-pre-apple/build.rs", ".cargo/config.toml",
+                     ".config/nextest.toml", ".github/workflows/ci.yml", "scripts/ci_scope.py", "scripts/macos_only.py",
                      "new-build-input", "crates/ferrite-core/src/machine/bootstrap.sh", "crates/ferrite-ui/src/art/art.metal"]:
             with self.subTest(path=path):
                 self.assertTrue(select(self.packages, [path])["macos"])
+        for path in ["vendor/gpui-base/src/lib.rs", "vendor/gpui-pre-windows/src/window.rs", "vendor/README.md",
+                     "README.md", "Cargo.toml", "Cargo.lock"]:
+            with self.subTest(path=path):
+                self.assertFalse(select(self.packages, [path])["macos"])
         self.assertFalse(select(self.packages, ["Cargo.lock"], vendored_builds=False)["macos"])
+
+    def test_linux_tests_the_vendored_crates_of_no_one_platform(self):
+        crates = ["gpui-base", "gpui-component", "gpui-pre", "gpui-pre-platform", "taffy"]
+        for path in ["vendor/taffy/src/lib.rs", "vendor/gpui-pre-macos/src/window.rs", "Cargo.lock"]:
+            with self.subTest(path=path):
+                self.assertEqual(select(self.packages, [path])["linux_vendored"], crates)
+        self.assertEqual(select(self.packages, ["crates/ferrite-ui/src/lib.rs"])["linux_vendored"], [])
 
     def test_packaged_browser_runs_for_what_only_it_sees_whole(self):
         paths = ["crates/ferrite-cockpit/src/cockpit/browser/controls.rs", "crates/ferrite-cockpit/src/cockpit/browser_smoke.rs",
@@ -526,7 +538,7 @@ renamed = { package = "helper", path = "crates/helper" }
         self.assertEqual(result["packages"], ["ferrite-cockpit", "ferrite-core", "ferrite-engine", "ferrite-frame"])
         self.assertEqual(output.read_text(), "browser=true\nchecks=true\nmacos=true\npackages=ferrite-cockpit "
                          "ferrite-core ferrite-engine ferrite-frame\nlinux=ferrite-cockpit "
-                         "ferrite-core ferrite-engine ferrite-frame\nvendored=\n")
+                         "ferrite-core ferrite-engine ferrite-frame\nvendored=\nlinux_vendored=\n")
 
     def test_a_member_in_no_class_fails(self):
         (self.root / "Cargo.toml").write_text('[workspace]\nmembers = ["crates/*", "tools/helper"]\n')
@@ -647,6 +659,15 @@ class MacosCodeTests(WorkspaceCase):
         self.assertTrue(self.edits(gated, gated.replace("    a();\n", "")))
         self.assertFalse(self.edits(gated, gated + "fn next() {}\n"))
         self.assertFalse(self.edits("fn next() {}\n" + gated, gated))
+
+    def test_a_vendored_edit_needs_macos_only_in_code_windows_leaves_out(self):
+        gated = "#[cfg(target_os = \"macos\")]\nfn hold() {\n    a();\n}\n"
+        self.write_package("base", folder="vendor")
+        manifest = self.root / "Cargo.toml"
+        manifest.write_text(manifest.read_text().replace('"crates/*"', '"crates/*", "vendor/*"'))
+        path = "vendor/base/src/lib.rs"
+        self.assertTrue(self.edits(gated, gated.replace("a()", "b()"), path))
+        self.assertFalse(self.edits(gated, gated + "fn next() {}\n", path))
 
     def test_a_gate_added_or_removed_needs_macos(self):
         # `#[cfg(windows)]` over an item takes it from macOS's build.
