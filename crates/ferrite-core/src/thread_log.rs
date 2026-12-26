@@ -28,7 +28,8 @@ use activity::PersistedActivity;
 /// The schema this store writes. Every log names the schema it was written
 /// at in its header line; `load` accepts this version and every version
 /// before it, and refuses anything newer — a log from Ferrite's future must
-/// fail loudly, not half-read.
+/// fail loudly, not half-read. `scripts/check_versioned_shapes.py` says when
+/// a change needs another.
 ///
 /// History:
 /// - **1** — header + event records converted from the Session stream.

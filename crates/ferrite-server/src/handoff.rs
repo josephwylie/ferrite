@@ -50,7 +50,8 @@ use super::wake::Wakes;
 use super::{launch_threads, revive_launch, Server};
 
 /// The hand-off this build writes: raised when a build that reads the last
-/// one could not read this one, or would read it wrong. A field that can be
+/// one could not read this one, or would read it wrong, as
+/// `scripts/check_versioned_shapes.py` finds. A field that can be
 /// told from the rest is derived when an earlier build does not say it.
 const VERSION: u32 = 2;
 /// Those it takes on. 1 is that of a build before a prompt stood at one

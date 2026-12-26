@@ -1,0 +1,610 @@
+version 3, shape ed5435eb4c3f
+
+ActivityRuntime
+ActivityRuntime.agents: Vec<(AgentKey, RuntimeState)>
+ActivityRuntime.connected: bool
+ActivityRuntime.drafts: Vec<Draft> #[serde(default)]
+ActivityRuntime.generation: u64
+ActivityRuntime.main: RuntimeState
+ActivityRuntime.next_decision: u64
+ActivityRuntime.pending: Vec<PendingDecision>
+AgentInfo
+AgentInfo.coverage: TranscriptCoverage
+AgentInfo.description: Option<String>
+AgentInfo.key: AgentKey
+AgentInfo.kind: Option<String>
+AgentInfo.name: Option<String>
+AgentInfo.parent: Option<Subject>
+AgentKey
+AgentKey holds (String)
+AgentRan
+AgentRan.ended: Option<SystemTime>
+AgentRan.took: Duration
+AgentStatus
+AgentStatus::Failed
+AgentStatus::Idle
+AgentStatus::Interrupted
+AgentStatus::NotFound
+AgentStatus::NotLoaded
+AgentStatus::Paused
+AgentStatus::Pending
+AgentStatus::Shutdown
+AgentStatus::Unknown
+AgentStatus::Waiting
+AgentStatus::Working
+Annotation
+Annotation.capture: Capture
+Annotation.comment: String
+Annotation.drawings: Vec<Drawing>
+Annotation.id: String
+Annotation.original: Option<PathBuf> #[serde(default)]
+Annotation.original_sha256: Option<String> #[serde(default)]
+Annotation.pixel_height: Option<u32> #[serde(default)]
+Annotation.pixel_width: Option<u32> #[serde(default)]
+Answer
+Answer.lacked: Vec<Lacked>
+Answer.number: u64
+Answer.read: Place
+BackgroundTask
+BackgroundTask.detail: String
+BackgroundTask.id: String
+BackgroundTask.label: String
+BackgroundTask.status: TaskStatus
+BlockId #[serde(from="StoredBlockId", into="StoredBlockId")]
+BlockId.line: u64
+BlockId.nth: u32
+Capture
+Capture.document: Document
+Capture.native_generation: u64
+Capture.selection: Selection
+Capture.url: String
+Capture.viewport: Viewport
+Choice
+Choice.description: String
+Choice.label: String
+Choice.preview: Option<String>
+Closes
+Closes.foot: bool
+Closes.is: InAnswer
+Closes.item: Option<String>
+Closes.markdown: Option<String>
+Closes.row: BlockId
+Closes.text: Option<String>
+Closing
+Closing.after: Option<BlockId>
+Closing.rows: Vec<Closes>
+ContextCategory
+ContextCategory.name: String
+ContextCategory.tokens: u64
+ContextDetails
+ContextDetails.categories: Vec<ContextCategory>
+ContextDetails.is_auto_compact_enabled: Option<bool>
+ContextDetails.mcp_tools: Vec<ContextItem> #[serde(default, skip_serializing_if="Vec::is_empty")]
+ContextDetails.memory_files: Vec<ContextItem> #[serde(default, skip_serializing_if="Vec::is_empty")]
+ContextDetails.skills: Vec<ContextItem> #[serde(default, skip_serializing_if="Vec::is_empty")]
+ContextItem
+ContextItem.name: String
+ContextItem.tokens: u64
+Decision
+Decision.delivery: DecisionDelivery
+Decision.description: String
+Decision.id: String
+Decision.input: Value
+Decision.kind: DecisionKind
+Decision.policy: DecisionPolicy
+Decision.suggestions: Vec<DecisionChoice>
+Decision.tool_name: String
+Decision.tool_use_id: String
+DecisionChoice
+DecisionChoice.label: String
+DecisionChoice.standing: bool
+DecisionChoice.value: Value
+DecisionDelivery
+DecisionDelivery::Async
+DecisionDelivery::Blocking
+DecisionHandle
+DecisionHandle.generation: u64
+DecisionHandle.request_id: String
+DecisionHandle.serial: u64
+DecisionKind
+DecisionKind::Approval
+DecisionKind::External
+DecisionKind::External.url: String
+DecisionKind::Form
+DecisionKind::Form.fields: Vec<FormField>
+DecisionKind::Questions (Vec<Question>)
+DecisionKind::Unsupported
+DecisionKind::Unsupported.reason: String
+DecisionPolicy
+DecisionPolicy.allow: bool
+DecisionPolicy.deny: bool
+DecisionPolicy.interaction_required: bool
+DecisionPolicy.prefer_deny: bool
+Document
+Document.generation: u64
+Document.tab: TabId
+Draft
+Draft.id: String
+Draft.input: Value
+Draft.name: String
+Drawing #[serde(tag="kind", rename_all="snake_case")]
+Drawing::Arrow
+Drawing::Arrow.from: Point
+Drawing::Arrow.ink: Ink
+Drawing::Arrow.to: Point
+Drawing::Ellipse
+Drawing::Ellipse.bounds: Rect
+Drawing::Ellipse.ink: Ink
+Drawing::Line
+Drawing::Line.from: Point
+Drawing::Line.ink: Ink
+Drawing::Line.to: Point
+Drawing::Pen
+Drawing::Pen.ink: Ink
+Drawing::Pen.points: Vec<Point>
+Drawing::Rectangle
+Drawing::Rectangle.bounds: Rect
+Drawing::Rectangle.ink: Ink
+Drawing::Step
+Drawing::Step.at: Point
+Drawing::Step.ink: Ink
+Drawing::Step.number: u32
+Drawing::Text
+Drawing::Text.at: Point
+Drawing::Text.ink: Ink
+Drawing::Text.text: String
+Drawing::Unknown #[serde(other)]
+ElementContext
+ElementContext.bounds_css: Rect
+ElementContext.name: Option<String>
+ElementContext.role: Option<String>
+ElementContext.selector_hint: Option<String>
+ElementContext.tag: String
+ElementContext.text: Option<String>
+ElementTarget
+ElementTarget.element: PickedElement
+ElementTarget.id: String
+ElementTarget.rect: Rect
+Ended
+Ended::CutOff
+Ended::Done
+Ended::Failed
+Ended::Stopped
+FormChoice
+FormChoice.label: String
+FormChoice.value: String
+FormField
+FormField.description: String
+FormField.id: String
+FormField.kind: FormFieldKind
+FormField.label: String
+FormField.required: bool
+FormFieldKind
+FormFieldKind::Boolean
+FormFieldKind::Boolean.default: Option<bool>
+FormFieldKind::Enum
+FormFieldKind::Enum.default: Option<Value>
+FormFieldKind::Enum.max_items: Option<usize>
+FormFieldKind::Enum.min_items: Option<usize>
+FormFieldKind::Enum.multi_select: bool
+FormFieldKind::Enum.options: Vec<FormChoice>
+FormFieldKind::Integer
+FormFieldKind::Integer.default: Option<i64>
+FormFieldKind::Integer.maximum: Option<i64>
+FormFieldKind::Integer.minimum: Option<i64>
+FormFieldKind::Number
+FormFieldKind::Number.default: Option<f64>
+FormFieldKind::Number.maximum: Option<f64>
+FormFieldKind::Number.minimum: Option<f64>
+FormFieldKind::String
+FormFieldKind::String.default: Option<String>
+FormFieldKind::String.max_length: Option<usize>
+FormFieldKind::String.min_length: Option<usize>
+Gist
+Gist.row: BlockId
+Gist.says: Says
+Gone
+Gone.closing: Closing
+Gone.gists: Vec<Gist>
+HandedBack
+HandedBack.call: String
+HandedBack.ended: Ended
+HandedBack.title: String
+HandedBack.took: Option<Duration>
+Held
+Held.long: bool
+Held.newest: Option<Span>
+Held.older: Vec<Span>
+Held.reach: Reach
+Held.subject: Subject
+Held.unread: bool
+HistoryShape
+HistoryShape.log: u32
+HistoryShape.pages: u32
+Id
+Id holds (u64)
+Ids
+Ids impl Deserialize: 983c626beed2
+Ids impl Serialize: 3ccd7d58eabb
+Ids.known: BTreeSet<Id>
+Ids.order: VecDeque<Id>
+InAnswer
+InAnswer::Across
+InAnswer::Ends
+InAnswer::Section
+InAnswer::Trails
+Ink
+Ink.color: String
+Ink.width: f64
+Kept
+Kept.five_hour: Option<KeptWindow> #[serde(default, skip_serializing_if="Option::is_none")]
+Kept.others: Vec<KeptOther> #[serde(default, skip_serializing_if="Vec::is_empty")]
+Kept.weekly: Option<KeptWindow> #[serde(default, skip_serializing_if="Option::is_none")]
+KeptOther
+KeptOther.reading: KeptWindow #[serde(flatten)]
+KeptOther.window: LimitWindow #[serde(flatten)]
+KeptWindow
+KeptWindow.resets_at: Option<u64> #[serde(default, skip_serializing_if="Option::is_none")]
+KeptWindow.saved_at: Option<u64> #[serde(default, skip_serializing_if="Option::is_none")]
+KeptWindow.used_fraction: f32
+Known
+Known.discovered: u64
+Known.info: AgentInfo
+Known.last_heard: u64
+Known.ran: Option<AgentRan>
+Known.rest: Page
+Known.told: ToldIds
+Lacked
+Lacked.newest: Option<Page>
+Lacked.older: Vec<Older>
+Lacked.subject: Subject
+Last
+Last.covered: Option<AgentStatus>
+Last.last_item: Option<(String, bool)>
+Last.last_status: Option<AgentStatus>
+LimitWindow
+LimitWindow.minutes: u32
+LimitWindow.scope: Option<String> #[serde(default, skip_serializing_if="Option::is_none")]
+Line
+Line.place: Place
+Line.record: LogRecord
+Live
+Live.end: Place
+Live.runtime: ActivityRuntime
+LiveFeedback #[serde(rename_all="camelCase")]
+LiveFeedback.bounds: Rect
+LiveFeedback.comment: String
+LiveFeedback.created_at: String
+LiveFeedback.elements: Vec<ElementTarget>
+LiveFeedback.id: String
+LiveFeedback.page_title: Option<String>
+LiveFeedback.page_url: String
+LiveFeedback.regions: Vec<RegionTarget>
+LiveFeedback.screenshot: LiveScreenshot
+LiveFeedback.strokes: Vec<StrokeTarget>
+LiveFeedback.style_changes: Vec<StyleChange>
+LiveOutput
+LiveOutput.chars: u64
+LiveOutput.snap: u64
+LiveOutput.snapped_at: u64
+LiveOutput.thinking: u64
+LiveOutput.thinking_chars: u64
+LiveOutput.thought_before: u64
+LiveScreenshot #[serde(tag="kind", rename_all="snake_case")]
+LiveScreenshot::Captured
+LiveScreenshot::Captured.crop: Rect
+LiveScreenshot::Unavailable
+LiveScreenshot::Unavailable.reason: String
+LogRecord #[serde(transparent)]
+LogRecord holds (Record)
+McpServer
+McpServer.error: Option<String>
+McpServer.name: String
+McpServer.status: McpStatus
+McpStatus #[serde(rename_all="snake_case")]
+McpStatus::Connected
+McpStatus::Connecting
+McpStatus::Disabled
+McpStatus::Failed
+McpStatus::NeedsAuth
+McpStatus::Unknown
+More
+More holds (u64, u64, String)
+Older
+Older::Held (Span)
+Older::Read (Page)
+Opening
+Opening.live: Option<Live>
+Opening.newest: Page
+Opening.roster: Roster
+OutputTail
+OutputTail.last: String
+OutputTail.line: String
+Page
+Page.gone: Option<Gone>
+Page.known_as: Subject
+Page.span: Span
+Page.stretch: Stretch
+Page.subject: Subject
+PendingDecision
+PendingDecision.decision: Decision
+PendingDecision.handle: DecisionHandle
+PendingDecision.reply_error: Option<String>
+PendingDecision.subject: Option<Subject>
+PendingDecision.submitting: bool
+Phase
+Phase::Answering
+Phase::Compacting
+Phase::Retrying
+Phase::Thinking
+Phase::Waiting
+Phase::Working
+PickedElement #[serde(rename_all="camelCase")]
+PickedElement.component_name: Option<String>
+PickedElement.html_preview: String
+PickedElement.page_title: Option<String>
+PickedElement.page_url: String
+PickedElement.picked_at: String
+PickedElement.selector: Option<String>
+PickedElement.source: Option<SourceFrame>
+PickedElement.stack: Vec<SourceFrame>
+PickedElement.styles: String
+PickedElement.tag_name: String
+Place #[serde(transparent)]
+Place holds (u64)
+PlanStep
+PlanStep.status: StepStatus
+PlanStep.text: String
+Point
+Point.x: f64
+Point.y: f64
+Progress
+Progress.before_settling: Option<Vec<PlanStep>>
+Progress.detail: String
+Progress.explanation: String
+Progress.has_plan: bool
+Progress.latest_tool: Option<String>
+Progress.phase: Option<Phase>
+Progress.plan: Vec<PlanStep>
+Progress.summary: String
+Progress.task_ids: Vec<String>
+Progress.tasks: Vec<BackgroundTask>
+Progress.tools: BTreeMap<String, ToolProgress>
+RateLimitWindow
+RateLimitWindow.resets_at: Option<u64>
+RateLimitWindow.saved_at: Option<u64>
+RateLimitWindow.used_fraction: f32
+RateLimitWindow.window: LimitWindow
+RateLimits #[serde(from="Kept", into="Kept")]
+RateLimits holds (Vec<RateLimitWindow>)
+Reach
+Reach::Around
+Reach::Around.after: bool
+Reach::Around.apart: bool
+Reach::Around.before: bool
+Reach::Around.from: Option<Place>
+Reach::To (Place)
+Record is held to the log's version
+Rect
+Rect.height: f64
+Rect.width: f64
+Rect.x: f64
+Rect.y: f64
+RegionTarget
+RegionTarget.id: String
+RegionTarget.rect: Rect
+Roster
+Roster.agents: Vec<Known>
+Roster.main: ToldIds
+Roster.names: BTreeMap<AgentKey, Vec<AgentKey>>
+Runtime
+Runtime.context_details: Option<ContextDetails>
+Runtime.covered: Option<Status> #[serde(default)]
+Runtime.last_cost: Option<f64>
+Runtime.last_input_report: u64
+Runtime.last_report: u64
+Runtime.live: LiveOutput
+Runtime.model: Option<String>
+Runtime.output_tails: BTreeMap<String, OutputTail>
+Runtime.progress: Progress
+Runtime.prompted: Option<bool> #[serde(default)]
+Runtime.running_calls: BTreeSet<String>
+Runtime.session: SessionFacts #[serde(flatten)]
+Runtime.session_id: Option<String>
+Runtime.settled_at: BTreeMap<String, SystemTime>
+Runtime.status: Status
+Runtime.test_counts: BTreeMap<String, TestCounter>
+Runtime.turn_diff: Option<TurnDiff>
+Runtime.turn_input_tokens: u64
+Runtime.turn_outcome: Option<TurnOutcome>
+Runtime.turn_output_tokens: u64
+Runtime.turn_started: Option<Instant> #[serde(with="crate::clock::carried::option")]
+Runtime.usage: Option<Usage>
+Runtime.usage_details: Option<UsageDetails>
+RuntimeState
+RuntimeState.busy: bool
+RuntimeState.fresh: bool
+RuntimeState.last: Option<Last> #[serde(default)]
+RuntimeState.outcome: Option<TurnOutcome>
+RuntimeState.status: AgentStatus
+RuntimeState.timings: HashMap<String, ToolTiming>
+RuntimeState.transcript: Runtime
+Says
+Says::Call
+Says::Call.changed: Vec<(String, usize, usize)>
+Says::Call.handed_back: Option<HandedBack>
+Says::Call.tally: Option<Tally>
+Says::Call.test_run: Option<TestRun>
+Says::Notice (String)
+Says::Prompt
+Says::Prompt.annotations: Vec<Annotation>
+Says::Prompt.id: Option<String>
+Says::Prompt.sent_at: Option<String>
+Says::Prompt.title: Option<String>
+Says::TurnEnd
+Says::TurnEnd.at: Option<String>
+Says::TurnEnd.completed: bool
+Says::TurnEnd.worked_ms: Option<u64>
+Selection #[serde(tag="kind", rename_all="snake_case")]
+Selection::Element
+Selection::Element.context: ElementContext
+Selection::Live
+Selection::Live.feedback: LiveFeedback
+Selection::Region
+Selection::Region.height: f64
+Selection::Region.width: f64
+Selection::Region.x: f64
+Selection::Region.y: f64
+Selection::Unknown #[serde(other)]
+SessionFacts #[serde(default)]
+SessionFacts.cli_tools: Vec<String>
+SessionFacts.cli_version: Option<String>
+SessionFacts.hooks: BTreeMap<String,(String, Option<String>)>
+SessionFacts.mcp_authorizations: BTreeMap<String, String>
+SessionFacts.mcp_servers: Vec<McpServer>
+SessionFacts.plan: Option<String>
+SessionFacts.rate_limits: RateLimits
+SessionFacts.stop_refusals: BTreeMap<String,(u32, String)>
+SourceFrame #[serde(rename_all="camelCase")]
+SourceFrame.column_number: Option<u32>
+SourceFrame.file_name: Option<String>
+SourceFrame.function_name: Option<String>
+SourceFrame.line_number: Option<u32>
+Span
+Span.end: Option<Place>
+Span.read: Place
+Span.start: Place
+Status
+Status::Blocked
+Status::Closed
+Status::Idle
+Status::Streaming
+StepStatus
+StepStatus::Completed
+StepStatus::InProgress
+StepStatus::Pending
+StoredBlockId #[serde(untagged)]
+StoredBlockId::Begun (u64, u32)
+StoredBlockId::Counted (u32)
+Stretch
+Stretch.before: Vec<Line>
+Stretch.lines: Vec<Line>
+Stretch.owed: Vec<Line>
+Stretch.standing: Standing
+StrokeTarget
+StrokeTarget.bounds: Rect
+StrokeTarget.color: String
+StrokeTarget.id: String
+StrokeTarget.points: Vec<Point>
+StrokeTarget.width: f64
+StyleChange #[serde(rename_all="camelCase")]
+StyleChange.previous_value: String
+StyleChange.property: String
+StyleChange.selector: Option<String>
+StyleChange.target_id: String
+StyleChange.value: String
+Subject
+Subject::Main
+Subject::Subagent (AgentKey)
+TabId #[serde(transparent)]
+TabId holds (u64)
+Tally
+Tally::Failed (String)
+Tally::Passed
+TaskStatus
+TaskStatus::Completed
+TaskStatus::Failed
+TaskStatus::Stopped
+TaskStatus::Unknown
+TaskStatus::Working
+TestCounter
+TestCounter.done: u32
+TestCounter.partial: String
+TestCounter.total: u32
+TestRun
+TestRun::Ended (Tests)
+TestRun::Unfinished
+Tests
+Tests::Failed
+Tests::Failed.count: Option<usize>
+Tests::Passed
+Tests::Passed.count: Option<usize>
+ToldIds
+ToldIds.coverage: TranscriptCoverage
+ToldIds.retracted: Ids
+ToldIds.runtime: RuntimeState
+ToldIds.seen: Ids
+ToolProgress
+ToolProgress.elapsed_ms: Option<u64>
+ToolProgress.message: String
+ToolTiming
+ToolTiming::Done (Duration)
+ToolTiming::Running (#[serde(with="crate::clock::carried")]Instant)
+TranscriptCoverage
+TranscriptCoverage::Complete
+TranscriptCoverage::Live
+TranscriptCoverage::Partial
+TranscriptCoverage::ToolActivity
+TranscriptCoverage::Unavailable
+TurnDiff
+TurnDiff.diff: String
+TurnDiff.omitted_bytes: usize
+TurnDiff.turn_id: String
+TurnOutcome
+TurnOutcome::Completed
+TurnOutcome::Error (String)
+TurnOutcome::Interrupted
+Usage
+Usage.context_window: Option<u64>
+Usage.total_tokens: u64
+UsageDetails
+UsageDetails.cached_input_tokens: u64
+UsageDetails.input_tokens: u64
+UsageDetails.output_tokens: u64
+UsageDetails.reasoning_output_tokens: u64
+UsageDetails.scope: UsageScope
+UsageScope #[serde(rename_all="snake_case")]
+UsageScope::Message
+UsageScope::Session
+UsageScope::Turn
+Viewport
+Viewport.device_scale: f64
+Viewport.height_css: f64
+Viewport.width_css: f64
+WireHeard
+WireHeard.at_ms: u64
+WireHeard.input: WireInput
+WireHeard.place: Option<Place> #[serde(default, skip_serializing_if="Option::is_none")]
+WireHeard.seq: u64
+WireHeard.then: Vec<More> #[serde(default, skip_serializing_if="Vec::is_empty")]
+WireInput is held to the protocol's version
+WireOpening
+WireOpening.opening: Opening
+WireOpening.times: Vec<i64>
+activity::pass::Standing
+activity::pass::Standing.last_item: Option<(String, bool)>
+activity::pass::Standing.last_status: Option<AgentStatus>
+activity::pass::Standing.status: AgentStatus
+activity::pass::Standing.transcript: Standing
+questions::Question
+questions::Question.allow_other: bool
+questions::Question.header: String
+questions::Question.id: Option<String>
+questions::Question.multi_select: bool
+questions::Question.options: Vec<Choice>
+questions::Question.question: String
+questions::Question.secret: bool
+thread_log::page::Question
+thread_log::page::Question.held: Vec<Held>
+thread_log::page::Question.number: u64
+transcript::standing::Standing
+transcript::standing::Standing.clock: Option<String>
+transcript::standing::Standing.compacting: bool
+transcript::standing::Standing.detail: String
+transcript::standing::Standing.past_prompted: bool
+transcript::standing::Standing.phase: Option<Phase>
+transcript::standing::Standing.prompted: bool
+transcript::standing::Standing.status: Status
+transcript::standing::Standing.stopped: Vec<String>
+transcript::standing::Standing.turn_outcome: Option<TurnOutcome>
+transcript::standing::Standing.unfinished: Vec<String>

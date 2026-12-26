@@ -1,0 +1,13 @@
+version 1, shape 1e115b7bbd64
+
+ModelInfo
+ModelInfo.default_effort: Option<String>
+ModelInfo.detail: String
+ModelInfo.display: String
+ModelInfo.efforts: Vec<String>
+ModelInfo.endpoint: Option<String> #[serde(default, skip_serializing_if="Option::is_none")]
+ModelInfo.resolved: Option<String>
+ModelInfo.value: String
+Snapshot
+Snapshot.models: Vec<ModelInfo>
+Snapshot.schema: u32

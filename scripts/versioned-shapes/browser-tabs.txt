@@ -1,0 +1,13 @@
+version 1, shape 01f05b0d62bb
+
+Saved
+Saved.next: u64
+Saved.threads: BTreeMap<ThreadId, SavedTabs>
+Saved.version: u32
+SavedTabs
+SavedTabs.active: Option<TabId>
+SavedTabs.tabs: Vec<(TabId, String, u64)>
+TabId #[serde(transparent)]
+TabId holds (u64)
+ThreadId #[serde(transparent)]
+ThreadId holds (u64)
