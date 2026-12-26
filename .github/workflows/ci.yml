@@ -258,8 +258,8 @@ jobs:
           test "$MACOS" = true
           test "$RESULT" = success
 
-  # What Windows leaves out of the tests is mostly Unix code: 429 of 446 are in
-  # crates that draw nothing, and most script a provider's CLI through a shell.
+  # Of the 446 tests Windows leaves out, 376 run here: they are Unix code in
+  # crates that draw nothing, most of it a provider's CLI scripted in a shell.
   # Linux runners start in seconds, so each such crate runs all its tests here,
   # and no list of the Unix ones has to be kept.
   linux-tests:
