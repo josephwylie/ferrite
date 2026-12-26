@@ -281,12 +281,15 @@ def rule(path: str) -> str | None:
 
 
 def mac_specific(path: str, vendored: bool, macos_code: bool) -> str | None:
-    """Why a PR that changes a member's `path` needs the macOS job, or None.
+    """Why a PR that changes `path` needs the macOS job, or None.
     The Windows jobs run every other test and check a PR selects, and a push
     to main runs macOS for all of it."""
     for needed, why in (
         (vendored, "only macOS runs the vendored tests"),
-        (path.endswith((".sh", ".plist", ".icns", ".metal", ".m", ".swift")), "no Windows test reads this kind of file"),
+        (path.endswith((".sh", ".plist", ".icns", ".metal", ".m", ".mm", ".swift", ".entitlements", ".applescript")),
+         "no Windows test reads this kind of file"),
+        # Whichever crate or line it is: which ones the Mac build alone has is not computed.
+        (path.endswith(("Cargo.lock", "/Cargo.toml", "/build.rs")), "it can change the Mac build alone"),
         (macos_code, "code Windows does not build"),
     ):
         if needed:
@@ -338,7 +341,7 @@ def select(packages: dict[str, Package], paths: list[str], full: bool = False, b
         if selects not in (None, NOTHING):
             inputs.add(selects)
             reasons.add(f"{selects}: {path}")
-        if (owners or selects in EVERYTHING) and (why := mac_specific(path, selects in EVERYTHING, path in macos_code)):
+        if (owners or selects in EVERYTHING | {DEPENDENCIES}) and (why := mac_specific(path, selects in EVERYTHING, path in macos_code)):
             needs_macos = True
             reasons.add(f"macOS: {why}: {path}")
     # An input no rule knows may be one only the packaged run reads.
@@ -444,7 +447,7 @@ def changed_macos_code(root: Path, base: str, head: str, paths: list[str]) -> fr
     found = set()
     readers = [cache(partial(shown, root, revision)) for revision in (base, head)]
     for path in paths:
-        if path.startswith("vendor/") or not path.endswith((".rs", "/Cargo.toml")):
+        if path.startswith("vendor/") or not path.endswith(".rs"):
             continue
         before, after = (left_out(path, read) for read in readers)
         if not before | after:

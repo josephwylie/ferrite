@@ -2,7 +2,8 @@
 
 ci_scope.py asks, to tell whether a PR needs the macOS job. It reads what a
 `cfg` says, so macOS code in a new file needs no list. What it cannot see is
-code that both platforms build and that behaves differently on each.
+code that both platforms build and that behaves differently on each, and a
+module that `#[path]` names.
 """
 
 from functools import cache
@@ -23,10 +24,10 @@ PLATFORM = re.compile(r"\b(?:unix|windows|target_\w+)\b")
 # blanks strings.
 TARGET = re.compile(r'\b(target_\w+)\s*=\s*"(\w+)"')
 CFG = re.compile(r"#(?P<inner>!?)\[\s*cfg(?P<attr>_attr)?\s*\(|\bcfg!\s*\(")
+CHOICE = re.compile(r"\bcfg_(?:if|select)!\s*[{(]")
 BRACKETS = re.compile(r"[][{}();,]")
 ATTRIBUTE = re.compile(r"\s*#\[")
 WORD = re.compile(r"\s*(\w*)")
-TABLE = re.compile(r"^\[target\.'cfg\((.*)\)'\.")
 # How an item starts that ends at its semicolon, whatever braces it holds, and
 # how any item starts: a comma ends only a field, an argument or a match arm.
 TO_SEMICOLON = {"let", "use", "static", "const", "type"}
@@ -99,9 +100,14 @@ def block_start(text: str, at: int) -> int:
 def rust_lines(source: str) -> set[int]:
     """The lines a Windows build leaves out of a Rust file, with each `cfg`
     that names a platform: to change one moves code between the builds. A
-    block that asks `cfg!` which platform it is on counts whole."""
+    block that asks `cfg!` which platform it is on counts whole, as does a
+    `cfg_if!` or `cfg_select!` that names one."""
     text = code(TARGET.sub(r"\1_\2", source))
     found = set()
+    for choice in CHOICE.finditer(text):
+        stop = end(text, choice.end())
+        if PLATFORM.search(text, choice.end(), stop):
+            found.update(range(text.count("\n", 0, choice.start()) + 1, text.count("\n", 0, stop) + 2))
     for cfg in CFG.finditer(text):
         close = end(text, cfg.end())
         predicate = text[cfg.end():close - 1]
@@ -123,27 +129,11 @@ def rust_lines(source: str) -> set[int]:
     return found
 
 
-def manifest_lines(source: str) -> set[int]:
-    """The lines of a Cargo.toml's tables for targets Windows is not."""
-    found, inside = set(), False
-    for number, line in enumerate(source.splitlines(), 1):
-        if line.startswith("["):
-            table = TABLE.match(line)
-            inside = bool(table) and differs(TARGET.sub(r"\1_\2", table[1]), macos_only=True)
-        if inside:
-            found.add(number)
-    return found
-
-
 def left_out(path: str, read: Callable[[str], str | None]) -> set[int]:
     """The lines of `path` that a Windows build leaves out: all of them when
     a module above it is left out. `read` gives a file's text, or None."""
     source = read(path)
     if source is None:
-        return set()
-    if path.endswith("/Cargo.toml"):
-        return manifest_lines(source)
-    if not path.endswith(".rs"):
         return set()
     if module_left_out(path, read):
         return set(range(1, source.count("\n") + 2))

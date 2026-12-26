@@ -62,13 +62,6 @@ class LeftOutTests(unittest.TestCase):
         self.assertFalse(self.left_out("fn OLD() {}\n", "crates/core/src/link/shared.rs", **above))
         self.assertTrue(self.left_out("fn OLD() {}\n", "crates/core/tests/it/support.rs", tests__it__main="#[cfg(unix)]\nmod support;\n"))
 
-    def test_a_dependency_only_macos_links(self):
-        manifest = ('[package]\nname = "core"\n[dependencies]\nserde = "1"\n[target.\'cfg(unix)\'.dependencies]\nlibc = "0.2"\n'
-                    '[target.\'cfg(windows)\'.dependencies]\nwindows-sys = "0.61"\n')
-        for name, expected in [("libc", True), ("serde", False), ("windows-sys", False)]:
-            with self.subTest(name=name):
-                self.assertEqual(self.left_out(manifest.replace(name, "OLD"), "crates/core/Cargo.toml"), expected)
-
     def test_a_file_that_is_not_there_has_no_lines(self):
         self.assertEqual(left_out("crates/core/src/lib.rs", {}.get), set())
 
