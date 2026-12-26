@@ -121,53 +121,44 @@ class SelectionTests(unittest.TestCase):
                  "scripts/git-hooks/post-commit", "scripts/bench/edit-loop.sh", "scripts/core-sides.json"]
         for path in paths:
             with self.subTest(path=path):
-                result = select(self.packages, [path], windows=True)
-                self.assertFalse(result["code"])
+                result = select(self.packages, [path], macos=True)
+                self.assertFalse(result["checks"])
+                self.assertFalse(result["macos"])
                 self.assertEqual(result["packages"] + result["vendored"], [])
 
     def test_what_every_test_run_reads_selects_every_package(self):
         for path in [".config/quarantine.toml", "scripts/quarantine.py", "scripts/junit_summary.py"]:
             with self.subTest(path=path):
-                result = select(self.packages, [path], windows=True)
+                result = select(self.packages, [path])
                 self.assertEqual(result["packages"], self.ferrite)
                 self.assertEqual(result["vendored"], self.vendored)
                 self.assertTrue(result["checks"])
-                self.assertTrue(result["windows"])
+                self.assertTrue(result["macos"])
 
-    def test_the_untangling_guards_select_the_macos_checks_only(self):
+    def test_what_only_the_windows_checks_job_runs_never_selects_macos(self):
         # No step names the tangle's baseline: check_tangle.py reads it.
         for path in ["scripts/check_tangle.py", "scripts/tangle.json", "scripts/check_crate_graph.py",
-                     "scripts/check_look_census.py", "scripts/look-census.json"]:
+                     "scripts/check_look_census.py", "scripts/look-census.json", "scripts/stage-windows.ps1",
+                     "scripts/copy-chromium-windows.ps1", "scripts/tests/windows-stage.ps1"]:
             with self.subTest(path=path):
-                result = select(self.packages, [path], windows=True)
-                self.assertTrue(result["code"])
+                result = select(self.packages, [path], macos=True)
                 self.assertTrue(result["checks"])
-                self.assertFalse(result["windows"])
+                self.assertFalse(result["macos"])
                 self.assertEqual(result["packages"] + result["vendored"], [])
 
     def test_reasons_name_the_members_a_change_selects_through(self):
         # A baseline lowered beside the code is not why its packages run.
         result = select(self.packages, ["crates/ferrite-ui/src/lib.rs", "scripts/tangle.json"])
-        self.assertEqual(result["reasons"], ["changed member: ferrite-ui", "macOS checks input: scripts/tangle.json"])
+        self.assertEqual(result["reasons"], ["Windows checks input: scripts/tangle.json", "changed member: ferrite-ui"])
 
-    def test_a_script_only_the_macos_checks_run_selects_them_alone(self):
+    def test_a_script_of_the_checks_both_platforms_run_selects_no_tests(self):
         for path in ["scripts/typecheck.sh", "scripts/check_raw_presses.py", "scripts/raw-presses.json"]:
-            with self.subTest(path=path):
-                result = select(self.packages, [path], windows=True)
-                self.assertTrue(result["code"])
-                self.assertTrue(result["checks"])
-                self.assertFalse(result["windows"])
-                self.assertEqual(result["packages"] + result["vendored"], [])
-
-    def test_the_windows_staging_scripts_select_the_windows_checks_only(self):
-        for path in ["scripts/stage-windows.ps1", "scripts/copy-chromium-windows.ps1", "scripts/tests/windows-stage.ps1"]:
-            with self.subTest(path=path):
-                main = select(self.packages, [path], windows=True)
-                self.assertTrue(main["windows"])
-                self.assertFalse(main["checks"])
-                self.assertEqual(main["packages"] + main["vendored"], [])
-                # A PR leaves them to main, as it does every Windows check.
-                self.assertFalse(select(self.packages, [path])["code"])
+            for main in [True, False]:
+                with self.subTest(path=path, main=main):
+                    result = select(self.packages, [path], macos=main)
+                    self.assertTrue(result["checks"])
+                    self.assertEqual(result["macos"], main)
+                    self.assertEqual(result["packages"] + result["vendored"], [])
 
     def test_every_script_this_workflow_runs_has_its_own_rule(self):
         # The scripts/ rule selects nothing, so a script a new check runs
@@ -183,7 +174,7 @@ class SelectionTests(unittest.TestCase):
         for path in [".github/workflows/release.yml", ".github/workflows/browser-controller.yml",
                      ".github/workflows/browser-window.yml"]:
             with self.subTest(path=path):
-                self.assertFalse(select(self.packages, [path], windows=True)["code"])
+                self.assertFalse(select(self.packages, [path], macos=True)["checks"])
         self.assertTrue(select(self.packages, [".github/workflows/browser-window.yml"])["browser"])
 
     def test_vendored_tests_run_only_for_vendored_code_and_what_builds_it(self):
@@ -205,9 +196,9 @@ class SelectionTests(unittest.TestCase):
                              ("README.md", "gpui-base"),
                              ("crates/ferrite-core/src/test_temp.rs", "ferrite-focus-notify")]:
             with self.subTest(path=path):
-                result = select(self.packages, [path], windows=True)
+                result = select(self.packages, [path], macos=True)
                 self.assertIn(reader, result["packages"] + result["vendored"])
-        self.assertFalse(select(self.packages, ["skills/verify-ferrite/SKILL.md"])["code"])
+        self.assertFalse(select(self.packages, ["skills/verify-ferrite/SKILL.md"])["checks"])
 
     def test_vendored_crates_are_tested_together(self):
         # Their run names gpui-pre-macos's test-support feature, which Cargo
@@ -220,13 +211,39 @@ class SelectionTests(unittest.TestCase):
             with self.subTest(package=name):
                 self.assertIn(select(self.packages, [f"{package.directory}/src/lib.rs"])["vendored"], ([], self.vendored))
 
-    def test_windows_runs_for_what_a_push_to_main_changed(self):
-        crate = select(self.packages, ["crates/ferrite-server/src/calls.rs"], windows=True)
-        self.assertTrue(crate["windows"])
+    def test_macos_runs_for_what_a_push_to_main_changed(self):
+        path = ["crates/ferrite-server/src/calls.rs"]
+        crate = select(self.packages, path, macos=True)
+        self.assertTrue(crate["macos"])
         self.assertEqual(crate["packages"], ["ferrite", "ferrite-cockpit", "ferrite-server"])
         self.assertEqual(crate["vendored"], [])
-        self.assertFalse(select(self.packages, ["docs/audit.md"], windows=True)["code"])
-        self.assertFalse(select(self.packages, ["crates/ferrite-server/src/calls.rs"])["windows"])
+        self.assertEqual(select(self.packages, path), crate | {"macos": False})
+
+    def test_what_a_pr_runs_by_the_kind_of_its_change(self):
+        crate = "crates/ferrite-server/src/calls.rs"
+        for kind, paths, given, runs in [
+            ("documentation", ["docs/audit.md", "CONTEXT.md"], {}, []),
+            ("a script no check runs", ["scripts/install-app.sh"], {}, []),
+            ("a guard's script", ["scripts/check_tangle.py"], {}, ["checks"]),
+            ("a check's script", ["scripts/typecheck.sh"], {}, ["checks"]),
+            ("ordinary code", [crate], {}, ["checks", "packages"]),
+            ("Mac-specific code", [crate], {"macos_code": frozenset([crate])}, ["checks", "macos", "packages"]),
+            ("vendored code", ["vendor/taffy/src/lib.rs"], {}, ["checks", "macos", "packages", "vendored"]),
+            ("full-ci", ["docs/audit.md"], {"full": True}, ["checks", "macos", "packages", "vendored"]),
+        ]:
+            with self.subTest(kind):
+                result = select(self.packages, paths, **given)
+                self.assertEqual([part for part in ("checks", "macos", "packages", "vendored") if result[part]], runs)
+
+    def test_what_only_macos_tests_selects_macos_on_a_pr(self):
+        # The vendored tests, with everything that selects them, and files
+        # that no Windows test reads.
+        for path in ["vendor/gpui-pre-macos/src/window.rs", "vendor/gpui-base/src/lib.rs", "README.md", "Cargo.lock",
+                     ".cargo/config.toml", ".github/workflows/ci.yml", "scripts/ci_scope.py", "scripts/macos_only.py",
+                     "new-build-input", "crates/ferrite-core/src/machine/bootstrap.sh", "crates/ferrite-ui/src/art/art.metal"]:
+            with self.subTest(path=path):
+                self.assertTrue(select(self.packages, [path])["macos"])
+        self.assertFalse(select(self.packages, ["Cargo.lock"], vendored_builds=False)["macos"])
 
     def test_packaged_browser_runs_for_what_only_it_sees_whole(self):
         paths = ["crates/ferrite-cockpit/src/cockpit/browser/controls.rs", "crates/ferrite-cockpit/src/cockpit/browser_smoke.rs",
@@ -244,7 +261,7 @@ class SelectionTests(unittest.TestCase):
                 self.assertTrue(select(self.packages, [path])["browser"])
 
     def test_other_changes_leave_the_packaged_browser_to_main(self):
-        # These still run the macOS checks, so ci.yml checks the CEF builds.
+        # These still run the checks, so ci.yml checks the CEF builds.
         paths = ["crates/ferrite-cockpit/src/cockpit.rs", "crates/ferrite-cockpit/src/cockpit/decisions.rs",
                  "crates/ferrite-server/src/lib.rs", "crates/ferrite-ui/src/lib.rs", "scripts/raw-presses.json",
                  ".github/workflows/ci.yml", ".config/nextest.toml"]
@@ -254,13 +271,12 @@ class SelectionTests(unittest.TestCase):
                 self.assertTrue(result["checks"])
                 self.assertFalse(result["browser"])
 
-    def test_full_ci_selects_windows_and_the_label_selects_the_packaged_browser(self):
+    def test_full_ci_selects_macos_and_the_label_selects_the_packaged_browser(self):
         path = ["crates/ferrite-ui/src/lib.rs"]
         full = select(self.packages, path, full=True)
         self.assertEqual(full["packages"], self.ferrite)
-        self.assertTrue(full["windows"])
+        self.assertTrue(full["macos"])
         self.assertFalse(full["browser"])
-        self.assertFalse(select(self.packages, path)["windows"])
         self.assertTrue(select(self.packages, path, browser=True)["browser"])
 
     def test_vendored_crates_are_members_kept_out_of_package_runs(self):
@@ -284,11 +300,10 @@ class SelectionTests(unittest.TestCase):
 
     def test_documentation_only_explicitly_skips_checks(self):
         result = select(self.packages, ["CONTEXT.md", "AGENTS.md", "docs/audit.md", "docs/image.png", "skills/verify-ferrite/SKILL.md"],
-                        windows=True)
-        self.assertFalse(result["code"])
-        self.assertFalse(result["browser"])
+                        macos=True)
         self.assertFalse(result["checks"])
-        self.assertFalse(result["windows"])
+        self.assertFalse(result["browser"])
+        self.assertFalse(result["macos"])
         self.assertEqual(result["packages"], [])
         self.assertEqual(result["vendored"], [])
         self.assertFalse(any(result["decisions"].values()))
@@ -297,7 +312,7 @@ class SelectionTests(unittest.TestCase):
     def test_markdown_inside_packages_and_vendor_is_not_assumed_documentation(self):
         for path in ["crates/ferrite-engine/tests/fixtures/message.md", "vendor/gpui-base/README.md"]:
             with self.subTest(path=path):
-                self.assertTrue(select(self.packages, [path])["code"])
+                self.assertTrue(select(self.packages, [path])["checks"])
 
     def test_empty_diff_and_explicit_full_cannot_skip(self):
         for paths, full in [([], False), (["README.md"], True)]:
@@ -356,7 +371,7 @@ renamed = { package = "gpui-kit", version = "1" }
             self.git("config", "user.email", "ci-scope@example.invalid")
             self.git("config", "user.name", "CI scope test")
         self.git("add", ".")
-        self.git("-c", "commit.gpgsign=false", "commit", "-qm", message)
+        self.git("-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", message)
         return self.git("rev-parse", "HEAD")
 
 
@@ -483,7 +498,7 @@ renamed = { package = "helper", path = "crates/helper" }
             main()
         result = json.loads(stdout.getvalue())
         self.assertEqual(result["packages"], ["ferrite-cockpit", "ferrite-core", "ferrite-engine", "ferrite-frame"])
-        self.assertEqual(output.read_text(), "code=true\nbrowser=true\nchecks=true\nwindows=true\npackages=ferrite-cockpit "
+        self.assertEqual(output.read_text(), "browser=true\nchecks=true\nmacos=true\npackages=ferrite-cockpit "
                          "ferrite-core ferrite-engine ferrite-frame\nvendored=\n")
 
     def test_a_member_in_no_class_fails(self):
@@ -506,7 +521,7 @@ renamed = { package = "helper", path = "crates/helper" }
         for path in ["skills/core/SKILL.md", "crates/ferrite-engine/icons/x.svg", "crates/ferrite-engine/src/shared.rs"]:
             with self.subTest(path=path):
                 self.assertIn("ferrite-core", select(packages, [path])["packages"])
-        self.assertFalse(select(packages, ["skills/other/SKILL.md"])["code"])
+        self.assertFalse(select(packages, ["skills/other/SKILL.md"])["checks"])
 
     def test_a_push_checks_everything_since_the_newest_commit_whose_run_succeeded(self):
         frame = self.root / "crates/ferrite-frame/src/lib.rs"
@@ -518,9 +533,9 @@ renamed = { package = "helper", path = "crates/helper" }
         (self.root / "README.md").write_text("Ferrite\n")
         head = self.commit("document")
         # Newest first; the head's own run and commits this clone lacks are passed over.
-        outputs = self.scope("--checked", head, "1234567890abcdef1234567890abcdef12345678", checked, "--windows")
+        outputs = self.scope("--checked", head, "1234567890abcdef1234567890abcdef12345678", checked, "--macos")
         self.assertEqual(outputs["packages"], "ferrite-frame")
-        self.assertEqual(outputs["windows"], "true")
+        self.assertEqual(outputs["macos"], "true")
 
     def test_a_push_with_no_checked_commit_it_descends_from_checks_everything(self):
         base = self.commit("base")
@@ -529,9 +544,9 @@ renamed = { package = "helper", path = "crates/helper" }
         # A first push, an unknown commit, and one a forced push left behind.
         for checked in [[], ["0" * 40], ["1234567890abcdef1234567890abcdef12345678"], [base]]:
             with self.subTest(checked=checked):
-                outputs = self.scope("--checked", *checked, "--windows")
+                outputs = self.scope("--checked", *checked, "--macos")
                 self.assertEqual(outputs["packages"], self.EVERYTHING)
-                self.assertEqual(outputs["windows"], "true")
+                self.assertEqual(outputs["macos"], "true")
 
     def test_a_base_with_no_common_history_checks_everything(self):
         base = self.commit("base")
@@ -558,7 +573,7 @@ renamed = { package = "helper", path = "crates/helper" }
         self.commit("rename")
         paths = changed_paths(self.root, base, "HEAD")
         self.assertIn("crates/ferrite-core/source.rs", paths)
-        self.assertTrue(select(workspace(self.root), paths)["code"])
+        self.assertTrue(select(workspace(self.root), paths)["checks"])
 
     def test_a_changed_cef_gate_selects_the_packaged_browser(self):
         source = self.root / "crates/ferrite-cockpit/src/lib.rs"
@@ -576,6 +591,64 @@ renamed = { package = "helper", path = "crates/helper" }
                 contextlib.redirect_stdout(io.StringIO()):
             main()
         self.assertIn("browser=true\n", output.read_text())
+
+
+class MacosCodeTests(WorkspaceCase):
+    """Whether a PR's edit needs macOS: only where a Windows build leaves the edited code out."""
+
+    LIB = "crates/ferrite-core/src/lib.rs"
+
+    def write(self, path, text):
+        file = self.root / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(text)
+
+    def edits(self, before, after, path=LIB):
+        """Whether a PR that turns `before` into `after` runs macOS."""
+        self.write(path, before)
+        base = self.commit("base")
+        self.write(path, after)
+        self.commit("edit")
+        outputs = self.scope("--base", base)
+        self.assertEqual(outputs["checks"], "true")
+        self.assertIn("ferrite-core", outputs["packages"])
+        return outputs["macos"] == "true"
+
+    def test_an_edit_needs_macos_only_in_code_windows_leaves_out(self):
+        gated = "#[cfg(unix)]\nfn hold() {\n    a();\n}\n"
+        self.assertTrue(self.edits(gated, gated.replace("a()", "b()")))
+        self.assertTrue(self.edits(gated, gated.replace("    a();\n", "")))
+        self.assertFalse(self.edits(gated, gated + "fn next() {}\n"))
+        self.assertFalse(self.edits("fn next() {}\n" + gated, gated))
+
+    def test_a_gate_added_or_removed_needs_macos(self):
+        # `#[cfg(windows)]` over an item takes it from macOS's build.
+        plain = "const KEEP: usize = 1;\nfn hold() {}\n"
+        for gate in ["#[cfg(windows)]\n", "#[cfg(unix)]\n"]:
+            with self.subTest(gate=gate):
+                self.assertTrue(self.edits(plain, gate + plain))
+                self.assertTrue(self.edits(gate + plain, plain))
+
+    def test_macos_code_in_a_new_or_a_removed_file_needs_macos(self):
+        source = self.root / "crates/ferrite-core/src/power.rs"
+        self.write(self.LIB, "")
+        base = self.commit("base")
+        self.write("crates/ferrite-core/src/power.rs", "#[cfg(target_os = \"macos\")]\nfn sleep() {}\n")
+        added = self.commit("add")
+        self.assertEqual(self.scope("--base", base)["macos"], "true")
+        source.unlink()
+        self.commit("remove")
+        self.assertEqual(self.scope("--base", added)["macos"], "true")
+
+    def test_the_reason_names_the_file(self):
+        self.write(self.LIB, "#[cfg(unix)]\nfn hold() {}\n")
+        base = self.commit("base")
+        self.write(self.LIB, "#[cfg(unix)]\nfn hold() { save(); }\n")
+        self.commit("edit")
+        out = io.StringIO()
+        with patch.object(sys, "argv", ["ci_scope.py", "--root", str(self.root), "--base", base]), contextlib.redirect_stdout(out):
+            main()
+        self.assertIn(f"macOS: code Windows does not build: {self.LIB}", json.loads(out.getvalue())["reasons"])
 
 
 LOCK = """version = 4
@@ -653,6 +726,7 @@ opt-level = 2
         self.assertEqual(outputs["vendored"], "")
         self.assertEqual(outputs["packages"], self.EVERYTHING)
         self.assertEqual(outputs["checks"], "true")
+        self.assertEqual(outputs["macos"], "false")
 
     def test_a_dependency_added_to_a_ferrite_crate_leaves_the_vendored_tests_out(self):
         self.assertEqual(self.after(self.lock, '["notify 9.0.0", "serde"]', '["image", "notify 9.0.0", "serde"]')["vendored"], "")
