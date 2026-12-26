@@ -1,0 +1,1449 @@
+version 2, shape 2b38f6fcf93a
+
+Account #[serde(from="Kind", into="Kind")]
+Account::Cli
+Account::Held (AccountId)
+AccountId #[serde(transparent)]
+AccountId holds (String)
+AccountLabel
+AccountLabel.name: Option<String> #[serde(default, skip_serializing_if="Option::is_none")]
+AccountLabel.plan: Option<String> #[serde(default, skip_serializing_if="Option::is_none")]
+Active
+Active.account: Account
+Active.provider: Provider
+Active.set_ms: i64 #[serde(default)]
+ActiveAccounts #[serde(transparent)]
+ActiveAccounts holds (Vec<Active>)
+ActivityRuntime
+ActivityRuntime.agents: Vec<(AgentKey, RuntimeState)>
+ActivityRuntime.connected: bool
+ActivityRuntime.drafts: Vec<Draft> #[serde(default)]
+ActivityRuntime.generation: u64
+ActivityRuntime.main: RuntimeState
+ActivityRuntime.next_decision: u64
+ActivityRuntime.pending: Vec<PendingDecision>
+Agent
+Agent.effort: Option<String> #[serde(default, skip_serializing_if="Option::is_none")]
+Agent.model: Option<String> #[serde(default, skip_serializing_if="Option::is_none")]
+Agent.provider: Provider
+AgentInfo
+AgentInfo.coverage: TranscriptCoverage
+AgentInfo.description: Option<String>
+AgentInfo.key: AgentKey
+AgentInfo.kind: Option<String>
+AgentInfo.name: Option<String>
+AgentInfo.parent: Option<Subject>
+AgentKey
+AgentKey holds (String)
+AgentStatus
+AgentStatus::Failed
+AgentStatus::Idle
+AgentStatus::Interrupted
+AgentStatus::NotFound
+AgentStatus::NotLoaded
+AgentStatus::Paused
+AgentStatus::Pending
+AgentStatus::Shutdown
+AgentStatus::Unknown
+AgentStatus::Waiting
+AgentStatus::Working
+Alias
+Alias::Agent (String)
+Alias::Invocation (String)
+Alias::Task (String)
+Asked
+Asked.id: String
+Asked.then: Then
+At
+At::Gone
+At::Queued
+At::Queued.native: String
+At::Sending
+At::Sending.since: Instant #[serde(with="ferrite_core::clock::carried")]
+At::Unlisted
+At::Unlisted.since: Instant #[serde(with="ferrite_core::clock::carried")]
+Attention #[serde(rename_all="snake_case")]
+Attention::Blocked
+Attention::Done
+Attention::Idle
+Attention::Working
+AttentionCount
+AttentionCount.seq: u64
+AttentionCount.threads: HashMap<ThreadId, Counted>
+BackgroundTask
+BackgroundTask.detail: String
+BackgroundTask.id: String
+BackgroundTask.label: String
+BackgroundTask.status: TaskStatus
+BackgroundTerminals #[serde(default)]
+BackgroundTerminals.open: BTreeMap<String, Terminal>
+BootIdentity
+BootIdentity.boot: Instant #[serde(with="ferrite_core::clock::carried")]
+BootIdentity.boot_id: String
+BootIdentity.next_generation: u64
+BootIdentity.revision: u64
+BrainScanner
+BrainScanner.brain_dir: PathBuf
+BrainScanner.child_order: Vec<String>
+BrainScanner.children: HashMap<String, ChildMeta>
+BrainScanner.history_mode: bool
+BrainScanner.root_id: String
+BrainScanner.root_transcript: TranscriptState
+Cancelling
+Cancelling.id: String
+Cancelling.native: String
+Cancelling.then: Then
+Catalogs #[serde(default)]
+Catalogs.model_cursors: HashSet<String>
+Catalogs.model_pages: usize
+Catalogs.model_rows: Vec<Value>
+Catalogs.models_pending: Option<Value>
+Catalogs.serial: u64
+Catalogs.skills_dirty: bool
+Catalogs.skills_params: Value
+Catalogs.skills_pending: Option<Value>
+Child
+Child.active_turn: Option<String>
+Child.info: AgentInfo
+Child.invocation: Option<String>
+Child.lifecycle_revision: u64
+Child.parent: String
+Child.read_queued: bool
+Child.reading: bool
+Child.refresh_after_read: bool
+ChildMeta
+ChildMeta.completed_emitted: bool
+ChildMeta.parent_id: String
+ChildMeta.raw_state: String
+ChildMeta.role: Option<String>
+ChildMeta.status: AgentStatus
+ChildMeta.transcript: TranscriptState
+ChildMeta.type_name: Option<String>
+ChildState
+ChildState.info: AgentInfo
+ChildState.key: AgentKey
+ChildState.prompt_emitted: bool
+ChildState.started_at: Instant #[serde(with="ferrite_core::clock::carried")]
+ChildState.status: AgentStatus
+ChildState.wire_streaming: bool
+Choice
+Choice.description: String
+Choice.label: String
+Choice.preview: Option<String>
+ClaudeCapabilities #[serde(default)]
+ClaudeCapabilities.account: AccountLabel
+ClaudeCapabilities.commands: Vec<SessionCommand>
+ClaudeCapabilities.models: Vec<ModelInfo>
+ClaudeCapabilities.permission_mode: String
+CliHandoff
+CliHandoff.adapter: Value
+CliHandoff.process: ProcessHandoff<H>
+CliHandoff.provider: Provider
+CliHandoff.unread: Vec<u8>
+CodexCapabilities #[serde(default)]
+CodexCapabilities.approval_policy: String
+CodexCapabilities.model: String
+CodexCapabilities.model_provider: String
+CodexCapabilities.reasoning_effort: Option<String>
+CodexCapabilities.sandbox: String
+CommandSource #[serde(rename_all="snake_case", tag="kind")]
+CommandSource::BuiltIn
+CommandSource::Command
+CommandSource::Mcp
+CommandSource::Plugin
+CommandSource::Plugin.plugin: String
+CommandSource::Skill
+CommandSource::Unknown #[serde(other)]
+ContentDecoder #[serde(default)]
+ContentDecoder.decision_order: VecDeque<String>
+ContentDecoder.decisions: BTreeSet<String>
+ContentDecoder.tool_order: VecDeque<String>
+ContentDecoder.tools: BTreeSet<String>
+ContextCategory
+ContextCategory.name: String
+ContextCategory.tokens: u64
+ContextDetails
+ContextDetails.categories: Vec<ContextCategory>
+ContextDetails.is_auto_compact_enabled: Option<bool>
+ContextDetails.mcp_tools: Vec<ContextItem> #[serde(default, skip_serializing_if="Vec::is_empty")]
+ContextDetails.memory_files: Vec<ContextItem> #[serde(default, skip_serializing_if="Vec::is_empty")]
+ContextDetails.skills: Vec<ContextItem> #[serde(default, skip_serializing_if="Vec::is_empty")]
+ContextItem
+ContextItem.name: String
+ContextItem.tokens: u64
+Controls #[serde(default)]
+Controls.listing: Option<Listing>
+Controls.pending: HashMap<String, Purpose>
+Controls.refresh_dirty: bool
+Controls.serial: u64
+Controls.servers: BTreeMap<String, McpServer>
+Controls.sign_in_expired: bool
+Counted
+Counted.attention: Attention
+Counted.completed: Option<u64>
+Counted.seq: u64
+Decision
+Decision.delivery: DecisionDelivery
+Decision.description: String
+Decision.id: String
+Decision.input: Value
+Decision.kind: DecisionKind
+Decision.policy: DecisionPolicy
+Decision.suggestions: Vec<DecisionChoice>
+Decision.tool_name: String
+Decision.tool_use_id: String
+DecisionChoice
+DecisionChoice.label: String
+DecisionChoice.standing: bool
+DecisionChoice.value: Value
+DecisionDelivery
+DecisionDelivery::Async
+DecisionDelivery::Blocking
+DecisionHandle
+DecisionHandle.generation: u64
+DecisionHandle.request_id: String
+DecisionHandle.serial: u64
+DecisionKind
+DecisionKind::Approval
+DecisionKind::External
+DecisionKind::External.url: String
+DecisionKind::Form
+DecisionKind::Form.fields: Vec<FormField>
+DecisionKind::Questions (Vec<Question>)
+DecisionKind::Unsupported
+DecisionKind::Unsupported.reason: String
+DecisionNotice
+DecisionNotice.at: SystemTime
+DecisionNotice.dismissed: bool
+DecisionNotice.id: DecisionNoticeId
+DecisionNotice.kind: RequestKind
+DecisionNotice.read: bool
+DecisionNotice.seq: u64
+DecisionNotice.subject: Option<Subject>
+DecisionNoticeId
+DecisionNoticeId.handle: DecisionHandle
+DecisionNoticeId.thread: ThreadId
+DecisionPolicy
+DecisionPolicy.allow: bool
+DecisionPolicy.deny: bool
+DecisionPolicy.interaction_required: bool
+DecisionPolicy.prefer_deny: bool
+DelegateId
+DelegateId holds (u32)
+DelegateId impl Deserialize: d9c50214896c
+DelegateId impl Serialize: c29502e4cd34
+Delegated
+Delegated.ended_at: Option<String> #[serde(default, skip_serializing_if="Option::is_none")]
+Delegated.id: DelegateId
+Delegated.machine: String
+Delegated.problem: Option<String> #[serde(default, skip_serializing_if="Option::is_none")]
+Delegated.provider: Option<Provider> #[serde(default, skip_serializing_if="Option::is_none")]
+Delegated.result: Option<String> #[serde(default, skip_serializing_if="Option::is_none")]
+Delegated.server: ServerId
+Delegated.started_at: Option<String> #[serde(default, skip_serializing_if="Option::is_none")]
+Delegated.status: Status
+Delegated.stop_owed: bool #[serde(default, skip_serializing_if="is_false")]
+Delegated.thread: ThreadId
+Delegated.title: Option<String> #[serde(default, skip_serializing_if="Option::is_none")]
+DelegatedFrom
+DelegatedFrom.account: Option<AccountId> #[serde(default, skip_serializing_if="Option::is_none")]
+DelegatedFrom.label: String
+DelegatedFrom.server: ServerId
+DelegatedFrom.thread: ThreadId
+DelegatedFrom.title: String
+Delegating
+Delegating.delegates: Vec<Delegated> #[serde(default, skip_serializing_if="Vec::is_empty")]
+Delegating.holds: bool #[serde(default, skip_serializing_if="is_false")]
+Delivery #[serde(rename_all="snake_case")]
+Delivery::Folding
+Delivery::Holding
+Delivery::Queued
+Delivery::Sending
+Delivery::Steering
+Delivery::Unknown #[serde(other)]
+Digest
+Digest.active_ms: Option<i64> #[serde(default, skip_serializing_if="Option::is_none")]
+Digest.at_work: bool #[serde(default, skip_serializing_if="std::ops::Not::not")]
+Digest.background_work: bool #[serde(default)]
+Digest.branch: Option<String> #[serde(default, skip_serializing_if="Option::is_none")]
+Digest.changed_files: Vec<FileChange> #[serde(default)]
+Digest.delegated_from: Option<DelegatedFrom> #[serde(default, skip_serializing_if="Option::is_none")]
+Digest.delegating: Delegating #[serde(default, skip_serializing_if="crate::delegate::Delegating::is_empty")]
+Digest.finish: Finish #[serde(default)]
+Digest.model: Option<String> #[serde(default, skip_serializing_if="Option::is_none")]
+Digest.operator_turn: bool #[serde(default)]
+Digest.outcome: Option<WireOutcome> #[serde(default, skip_serializing_if="Option::is_none")]
+Digest.pending: Vec<PendingEntry> #[serde(default)]
+Digest.prompt_title: Option<String> #[serde(default, skip_serializing_if="Option::is_none")]
+Digest.shown: Option<ShownWall> #[serde(default, skip_serializing_if="Option::is_none")]
+Digest.status: WireStatus #[serde(default)]
+Digest.subagents: usize #[serde(default)]
+Digest.turn_started_ms: Option<u64> #[serde(default, skip_serializing_if="Option::is_none")]
+Digest.turns: usize #[serde(default)]
+Digest.wall: WallCard #[serde(default)]
+Digest.watching: Watching #[serde(default, skip_serializing_if="crate::pull_request::Watching::is_empty")]
+Digest.working: bool #[serde(default)]
+Digest.working_descendants: usize #[serde(default)]
+Digest.written_ms: Option<i64> #[serde(default, skip_serializing_if="Option::is_none")]
+Drafts #[serde(default)]
+Drafts.open: HashMap<u64, Draft>
+Dropping
+Dropping.asked: bool
+Dropping.id: String
+Earlier
+Earlier.admitting: Vec<String>
+Earlier.cancel: Option<Asked>
+Earlier.dropped: Vec<String>
+Earlier.items: Vec<QueuedPrompt>
+Earlier.metadata: Metadata
+Earlier.recovered: Vec<(String, bool)>
+Earlier.resend: Vec<String>
+Earlier.unsettled: Vec<String> #[serde(default)]
+Effect
+Effect::DeleteThread
+Effect::DeleteThread.thread: ThreadId
+Effect::Interrupt
+Effect::Interrupt.thread: ThreadId
+Effect::Notify
+Effect::Notify.detail: Option<String>
+Effect::Notify.project: ProjectId
+Effect::Notify.status: Status
+Effect::Notify.task: TaskId
+Effect::Notify.title: String
+Effect::Park
+Effect::Park.thread: ThreadId
+Effect::Prompt
+Effect::Prompt.text: String
+Effect::Prompt.thread: ThreadId
+Effect::ReadGitHub
+Effect::ReadGitHub.query: GitHubQuery
+Effect::ReadGitHub.version: u32
+Effect::ReadGitHub.workflow: WorkflowId
+Effect::ReadHead
+Effect::ReadHead.number: u64
+Effect::ReadHead.repository: String
+Effect::ReadHead.task: TaskId
+Effect::RemoveWorktree
+Effect::RemoveWorktree.path: PathBuf
+Effect::StartCoordinator
+Effect::StartCoordinator.agent: Option<Agent>
+Effect::StartCoordinator.project: ProjectId
+Effect::StartCoordinator.prompt: String
+Effect::StartWorker
+Effect::StartWorker.agent: Agent
+Effect::StartWorker.branch: String
+Effect::StartWorker.project: ProjectId
+Effect::StartWorker.prompt: String
+Effect::StartWorker.task: TaskId
+Effect::StartWorker.worktree: Option<PathBuf>
+Effect::Tidy
+Effect::Tidy.path: PathBuf
+Effect::Tidy.task: TaskId
+Effect::Tune
+Effect::Tune.thread: ThreadId
+EngineHandoff
+EngineHandoff.active_accounts: ActiveAccounts #[serde(default)]
+EngineHandoff.attention: AttentionCount
+EngineHandoff.boot: BootIdentity
+EngineHandoff.ephemeral: Vec<(String, SessionHandoff<H>)> #[serde(default="Vec::new")]
+EngineHandoff.notifications: Notifications
+EngineHandoff.threads: Vec<ThreadHandoff<H>>
+Envelope
+Envelope.log_schema: u32 #[serde(default)]
+Envelope.predecessor: Option<Transferred> #[serde(default)]
+Envelope.processes: Vec<ProcessHandoff<Transferred>> #[serde(default)]
+Envelope.version: u32
+FileChange
+FileChange.added: usize
+FileChange.path: String
+FileChange.removed: usize
+Finish
+Finish.answer: Option<String> #[serde(default, skip_serializing_if="Option::is_none")]
+Finish.failing_tests: Option<String> #[serde(default, skip_serializing_if="Option::is_none")]
+Finish.worked_ms: Option<u64> #[serde(default, skip_serializing_if="Option::is_none")]
+Following
+Following.gathered: Follow #[serde(flatten)]
+Following.seen: VecDeque<Seen> #[serde(default)]
+FormChoice
+FormChoice.label: String
+FormChoice.value: String
+FormField
+FormField.description: String
+FormField.id: String
+FormField.kind: FormFieldKind
+FormField.label: String
+FormField.required: bool
+FormFieldKind
+FormFieldKind::Boolean
+FormFieldKind::Boolean.default: Option<bool>
+FormFieldKind::Enum
+FormFieldKind::Enum.default: Option<Value>
+FormFieldKind::Enum.max_items: Option<usize>
+FormFieldKind::Enum.min_items: Option<usize>
+FormFieldKind::Enum.multi_select: bool
+FormFieldKind::Enum.options: Vec<FormChoice>
+FormFieldKind::Integer
+FormFieldKind::Integer.default: Option<i64>
+FormFieldKind::Integer.maximum: Option<i64>
+FormFieldKind::Integer.minimum: Option<i64>
+FormFieldKind::Number
+FormFieldKind::Number.default: Option<f64>
+FormFieldKind::Number.maximum: Option<f64>
+FormFieldKind::Number.minimum: Option<f64>
+FormFieldKind::String
+FormFieldKind::String.default: Option<String>
+FormFieldKind::String.max_length: Option<usize>
+FormFieldKind::String.min_length: Option<usize>
+GitHubQuery
+GitHubQuery.etag: Option<String>
+GitHubQuery.kind: StartKind
+GitHubQuery.source: GitHubSource
+GitHubSource #[serde(default)]
+GitHubSource.extra_instructions: String #[serde(skip_serializing_if="String::is_empty")]
+GitHubSource.label: Option<String> #[serde(skip_serializing_if="Option::is_none")]
+GitHubSource.repository: Option<String> #[serde(skip_serializing_if="Option::is_none")]
+GitHubSource.trigger: Trigger
+Handed
+Handed.provider: Provider
+Handed.session: Option<String> #[serde(default, skip_serializing_if="Option::is_none")]
+Handoff
+Handoff.engine: EngineHandoff<Transferred>
+Handoff.envelope: Envelope #[serde(flatten)]
+Handoff.left: Vec<(ThreadId, String)>
+Handoff.server: ServerHandoff
+Held
+Held.id: String
+Held.text: String
+HostedLaunch
+HostedLaunch.account: Account #[serde(default)]
+HostedLaunch.cwd: PathBuf
+HostedLaunch.effort: Option<String>
+HostedLaunch.mode: Option<RuntimeMode>
+HostedLaunch.model: Option<String>
+HostedLaunch.provider: Provider
+HostedLaunch.title: Option<String>
+HostedSubagent
+HostedSubagent.asking: bool #[serde(default)]
+HostedSubagent.done: bool
+HostedSubagent.ended_at: Option<Instant> #[serde(with="ferrite_core::clock::carried::option")]
+HostedSubagent.events: Vec<(u64, WireInput)>
+HostedSubagent.launch: HostedLaunch
+HostedSubagent.next_seq: u64
+HostedSubagent.next_steer_seq: u64
+HostedSubagent.pending_prompts: VecDeque<String>
+HostedSubagent.turn_active: bool
+Inbox #[serde(default)]
+Inbox.eligible: bool
+Inbox.enabled: bool
+Inbox.pending: Option<String>
+Inbox.session: Option<String>
+Kept
+Kept.five_hour: Option<KeptWindow> #[serde(default, skip_serializing_if="Option::is_none")]
+Kept.others: Vec<KeptOther> #[serde(default, skip_serializing_if="Vec::is_empty")]
+Kept.weekly: Option<KeptWindow> #[serde(default, skip_serializing_if="Option::is_none")]
+KeptOther
+KeptOther.reading: KeptWindow #[serde(flatten)]
+KeptOther.window: LimitWindow #[serde(flatten)]
+KeptWindow
+KeptWindow.resets_at: Option<u64> #[serde(default, skip_serializing_if="Option::is_none")]
+KeptWindow.saved_at: Option<u64> #[serde(default, skip_serializing_if="Option::is_none")]
+KeptWindow.used_fraction: f32
+Kind #[serde(tag="kind", rename_all="snake_case")]
+Kind::Cli
+Kind::Held
+Kind::Held.id: AccountId
+Last
+Last.covered: Option<AgentStatus>
+Last.last_item: Option<(String, bool)>
+Last.last_status: Option<AgentStatus>
+LaunchArgs
+LaunchArgs.args: Vec<String>
+LaunchArgs.provider: Provider
+LimitWindow
+LimitWindow.minutes: u32
+LimitWindow.scope: Option<String> #[serde(default, skip_serializing_if="Option::is_none")]
+Listing #[serde(default)]
+Listing.cursors: HashSet<String>
+Listing.pages: usize
+Listing.rows: BTreeMap<String, McpServer>
+Listing.updates: BTreeMap<String, McpServer>
+LiveOutput
+LiveOutput.chars: u64
+LiveOutput.snap: u64
+LiveOutput.snapped_at: u64
+LiveOutput.thinking: u64
+LiveOutput.thinking_chars: u64
+LiveOutput.thought_before: u64
+Locator
+Locator.root: PathBuf
+Locator.session: String
+Locator.task: String
+MainStreamBlock
+MainStreamBlock.delivery: Option<String>
+MainStreamBlock.index: u64
+MainStreamBlock.kind: MainStreamKind
+MainStreamBlock.message: String
+MainStreamKind
+MainStreamKind::Text
+MainStreamKind::Thinking
+MainThought
+MainThought.follows_thought: bool
+MainThought.id: String
+MainThought.message: String
+MainThought.text: String
+MainTurnTracker #[serde(default)]
+MainTurnTracker.early_turns: HashMap<String, String>
+MainTurnTracker.main_thread_id: Option<String>
+ManagedStatus #[serde(rename_all="snake_case")]
+ManagedStatus::Completed
+ManagedStatus::Failed
+ManagedStatus::Interrupted
+ManagedStatus::Pending
+ManagedStatus::Waiting
+ManagedStatus::Working
+ManagedSubagent
+ManagedSubagent.cap: Option<RuntimeMode>
+ManagedSubagent.cwd: Option<PathBuf>
+ManagedSubagent.decisions: HashMap<String, String>
+ManagedSubagent.effort: Option<String>
+ManagedSubagent.ended_at: Option<Instant> #[serde(with="ferrite_core::clock::carried::option")]
+ManagedSubagent.error: Option<String>
+ManagedSubagent.id: String
+ManagedSubagent.key: AgentKey
+ManagedSubagent.machine: Option<String>
+ManagedSubagent.model: Option<String>
+ManagedSubagent.next_steer_seq: u64
+ManagedSubagent.notify_on_complete: bool
+ManagedSubagent.pending_prompts: VecDeque<String>
+ManagedSubagent.provider: Provider
+ManagedSubagent.started_at: Instant #[serde(with="ferrite_core::clock::carried")]
+ManagedSubagent.status: ManagedStatus
+ManagedSubagent.summary: Option<String>
+ManagedSubagent.title: String
+ManagedSubagent.told: bool
+McpMenu #[serde(default)]
+McpMenu.due: Option<u32>
+McpMenu.initializing: bool
+McpMenu.known: Vec<SessionCommand>
+McpMenu.pending: HashMap<String, Step>
+McpMenu.serial: u32
+McpServer
+McpServer.error: Option<String>
+McpServer.name: String
+McpServer.status: McpStatus
+McpStatus #[serde(rename_all="snake_case")]
+McpStatus::Connected
+McpStatus::Connecting
+McpStatus::Disabled
+McpStatus::Failed
+McpStatus::NeedsAuth
+McpStatus::Unknown
+Metadata
+Metadata.after_turn: Vec<Held> #[serde(default)]
+Metadata.consumed: Vec<String>
+Metadata.pending: IndexMap<String, String>
+ModelInfo
+ModelInfo.default_effort: Option<String>
+ModelInfo.detail: String
+ModelInfo.display: String
+ModelInfo.efforts: Vec<String>
+ModelInfo.endpoint: Option<String> #[serde(default, skip_serializing_if="Option::is_none")]
+ModelInfo.resolved: Option<String>
+ModelInfo.value: String
+NativeRequest
+NativeRequest::Approval
+NativeRequest::Approval.allow: bool
+NativeRequest::Approval.choices: Vec<Value>
+NativeRequest::Approval.deny: bool
+NativeRequest::External
+NativeRequest::Form (Vec<FormField>)
+NativeRequest::McpApproval (Vec<Value>)
+NativeRequest::Permissions (Value)
+NativeRequest::Questions (Vec<Question>)
+NativeRequest::Unsupported
+NativeRequests #[serde(default)]
+NativeRequests.pending: HashMap<String, NativeRequest>
+NestedSpawn #[serde(default)]
+NestedSpawn.bound_to: Option<String>
+NestedSpawn.call_id: String
+NestedSpawn.kind: Option<String>
+NestedSpawn.role: Option<String>
+Notice
+Notice.at: SystemTime
+Notice.id: NoticeId
+Notice.outcome: TurnOutcome
+Notice.read: bool
+Notice.thread: ThreadId
+NoticeId
+NoticeId holds (u64)
+Notifications
+Notifications.decisions: BTreeMap<DecisionNoticeId, DecisionNotice> #[serde(with="by_id")]
+Notifications.grace: Duration
+Notifications.next: u64
+Notifications.notices: VecDeque<Notice>
+Notifications.phases: BTreeMap<ThreadId, Phase>
+Notifications.raised: u64
+Numbering
+Numbering.browser: u64
+Numbering.drives: u64
+Numbering.renders: u64
+Outcome #[serde(rename_all="snake_case")]
+Outcome::Completed
+Outcome::Failed
+Outcome::Updated
+OutputTail
+OutputTail.last: String
+OutputTail.line: String
+PendingDecision
+PendingDecision.decision: Decision
+PendingDecision.handle: DecisionHandle
+PendingDecision.reply_error: Option<String>
+PendingDecision.subject: Option<Subject>
+PendingDecision.submitting: bool
+PendingEntry
+PendingEntry.decision: WireDecision
+PendingEntry.handle: WireHandle
+PendingEntry.subject: Option<WireSubject> #[serde(default, skip_serializing_if="Option::is_none")]
+PendingEntry.thread: ThreadId
+PendingSpawn
+PendingSpawn.bound_to: Option<String>
+PendingSpawn.call_id: String
+PendingSpawn.kind: Option<String>
+PendingSpawn.parent: Subject
+PendingSpawn.prompt: Option<String>
+PendingSpawn.role: Option<String>
+PendingSpawn.started_at: Instant #[serde(with="ferrite_core::clock::carried")]
+PlanStep
+PlanStep.status: StepStatus
+PlanStep.text: String
+ProcessHandoff
+ProcessHandoff.group: bool #[cfg(unix)] #[serde(default)]
+ProcessHandoff.job: H #[cfg(windows)]
+ProcessHandoff.pid: u32
+ProcessHandoff.process: H #[cfg(windows)]
+ProcessHandoff.stderr: H
+ProcessHandoff.stdin: H
+ProcessHandoff.stdout: H
+Progress
+Progress.before_settling: Option<Vec<PlanStep>>
+Progress.detail: String
+Progress.explanation: String
+Progress.has_plan: bool
+Progress.latest_tool: Option<String>
+Progress.phase: Option<Phase>
+Progress.plan: Vec<PlanStep>
+Progress.summary: String
+Progress.task_ids: Vec<String>
+Progress.tasks: Vec<BackgroundTask>
+Progress.tools: BTreeMap<String, ToolProgress>
+ProjectId #[serde(transparent)]
+ProjectId holds (u64)
+Prompt
+Prompt.stage: Stage
+Prompt.text: String
+Provider #[serde(rename_all="lowercase")]
+Provider::Claude
+Provider::Codex
+Provider::Gemini
+Provider::Grok
+Published
+Published.digest: Option<Digest>
+Published.digest_owed: bool
+Published.seq: u64
+Published.state: Option<ThreadState>
+Question
+Question.allow_other: bool
+Question.header: String
+Question.id: Option<String>
+Question.multi_select: bool
+Question.options: Vec<Choice>
+Question.question: String
+Question.secret: bool
+QueueItem
+QueueItem.delivery: Delivery
+QueueItem.id: String
+QueueItem.text: String
+QueuedPrompt
+QueuedPrompt.client_id: String
+QueuedPrompt.id: String
+QueuedPrompt.text: String
+RateLimitWindow
+RateLimitWindow.resets_at: Option<u64>
+RateLimitWindow.saved_at: Option<u64>
+RateLimitWindow.used_fraction: f32
+RateLimitWindow.window: LimitWindow
+RateLimits #[serde(from="Kept", into="Kept")]
+RateLimits holds (Vec<RateLimitWindow>)
+Read
+Read.child: String
+Read.pages: usize
+Read.revision: u64
+Read.thread: Option<Value>
+Read.turns: Vec<Value>
+Recalled
+Recalled.held: Vec<(String, Went)>
+Recalled.prompts: Vec<String>
+Recalled.resume_at: Option<ResumePoint>
+Replies #[serde(default)]
+Replies.pending: HashMap<u64, String>
+Replies.questions: HashMap<String, Vec<Question>>
+RequestKind
+RequestKind::Permission
+RequestKind::Question
+ResumePoint
+ResumePoint.at: Option<String>
+ResumePoint.drops: Option<String>
+ResumePoint.fork: bool
+ResumePoint.session: String
+Rewinds #[serde(default)]
+Rewinds.next: u64
+Ring
+Ring.bytes: usize
+Ring.entries: VecDeque<(u64, ServerMessage, usize)>
+Ring.floor: u64
+Runtime
+Runtime.context_details: Option<ContextDetails>
+Runtime.covered: Option<Status> #[serde(default)]
+Runtime.last_cost: Option<f64>
+Runtime.last_input_report: u64
+Runtime.last_report: u64
+Runtime.live: LiveOutput
+Runtime.model: Option<String>
+Runtime.output_tails: BTreeMap<String, OutputTail>
+Runtime.progress: Progress
+Runtime.prompted: Option<bool> #[serde(default)]
+Runtime.running_calls: BTreeSet<String>
+Runtime.session: SessionFacts #[serde(flatten)]
+Runtime.session_id: Option<String>
+Runtime.settled_at: BTreeMap<String, SystemTime>
+Runtime.status: Status
+Runtime.test_counts: BTreeMap<String, TestCounter>
+Runtime.turn_diff: Option<TurnDiff>
+Runtime.turn_input_tokens: u64
+Runtime.turn_outcome: Option<TurnOutcome>
+Runtime.turn_output_tokens: u64
+Runtime.turn_started: Option<Instant> #[serde(with="crate::clock::carried::option")]
+Runtime.usage: Option<Usage>
+Runtime.usage_details: Option<UsageDetails>
+RuntimeMode #[serde(rename_all="snake_case")]
+RuntimeMode::ApprovalRequired
+RuntimeMode::Auto
+RuntimeMode::AutoAcceptEdits
+RuntimeMode::FullAccess
+RuntimeState
+RuntimeState.busy: bool
+RuntimeState.fresh: bool
+RuntimeState.last: Option<Last> #[serde(default)]
+RuntimeState.outcome: Option<TurnOutcome>
+RuntimeState.status: AgentStatus
+RuntimeState.timings: HashMap<String, ToolTiming>
+RuntimeState.transcript: Runtime
+Section
+Section.stamp: Stamp
+Section.wake: Wake
+Seen
+Seen::Completed
+Seen::Completed.at: Instant #[serde(with="ferrite_core::clock::carried")]
+Seen::Completed.id: String
+Seen::Completed.is_error: bool
+Seen::Listed
+Seen::Listed.at: Instant #[serde(with="ferrite_core::clock::carried")]
+Seen::Listed.listed: Vec<PathBuf>
+Seen::Started
+Seen::Started.id: String
+Seen::Started.input: Value
+Seen::Started.name: String
+ServerHandoff
+ServerHandoff.decisions: BTreeSet<(ThreadId, WireHandle)>
+ServerHandoff.factory: Vec<Effect> #[serde(default)]
+ServerHandoff.numbering: Numbering #[serde(default)]
+ServerHandoff.rings: Vec<(ThreadId, Ring)>
+ServerHandoff.subagents: Option<Value> #[serde(default)]
+ServerHandoff.wakes: Wakes
+ServerId #[serde(transparent)]
+ServerId holds (String)
+ServerMessage is held to the protocol's version
+SessionCommand
+SessionCommand.description: String
+SessionCommand.name: String
+SessionCommand.path: Option<String>
+SessionCommand.source: Option<CommandSource> #[serde(default, skip_serializing_if="Option::is_none")]
+SessionControl
+SessionControl::BackgroundTasks
+SessionControl::LoginMcp
+SessionControl::LoginMcp.server: String
+SessionControl::ReconnectMcp
+SessionControl::ReconnectMcp.server: String
+SessionControl::RefreshContext
+SessionControl::RefreshMcp
+SessionControl::ReloadMcp
+SessionControl::SetPermissionMode
+SessionControl::SetPermissionMode.mode: String
+SessionControl::StopTask
+SessionControl::StopTask.id: String
+SessionFacts #[serde(default)]
+SessionFacts.cli_tools: Vec<String>
+SessionFacts.cli_version: Option<String>
+SessionFacts.hooks: BTreeMap<String,(String, Option<String>)>
+SessionFacts.mcp_authorizations: BTreeMap<String, String>
+SessionFacts.mcp_servers: Vec<McpServer>
+SessionFacts.plan: Option<String>
+SessionFacts.rate_limits: RateLimits
+SessionFacts.stop_refusals: BTreeMap<String,(u32, String)>
+SessionHandoff
+SessionHandoff::Cli (CliHandoff<H>)
+SessionHandoff::Processless
+SessionHandoff::Processless.provider: Provider
+SessionHandoff::Processless.state: Value
+ShellOutputs #[serde(default)]
+ShellOutputs.parked: Vec<Follow>
+ShellOutputs.session: Option<String>
+ShellOutputs.tasks: HashMap<String, String>
+ShownWall
+ShownWall.subject: WireSubject
+ShownWall.wall: WallCard
+Skills #[serde(default)]
+Skills.names: Vec<String>
+Snooze
+Snooze.started: SystemTime
+Snooze.until: SystemTime
+Source #[serde(rename_all="snake_case")]
+Source::Delegates
+Source::PrWatch
+Source::Subagents
+Stage
+Stage::Back
+Stage::Back.from: Option<Handed>
+Stage::Back.notice: Option<String>
+Stage::Back.prepend: bool
+Stage::Behind
+Stage::Foreign
+Stage::Foreign.native: String
+Stage::Handed
+Stage::Handed.at: At
+Stage::Handed.to: Handed
+Stage::LetGo
+Stage::LetGo.from: Handed
+Stage::Waits (Until)
+Stamp
+Stamp.ended: bool
+Stamp.head: Option<String>
+Stamp.number: u64
+Stamp.repository: String
+Stamp.started_ms: i64
+StartKind #[serde(rename_all="snake_case")]
+StartKind::External
+StartKind::GithubIssue
+StartKind::GithubPr
+StartKind::Manual
+StartKind::Schedule
+State #[serde(default)]
+State.subagent_calls: HashSet<String>
+StderrTail #[serde(default)]
+StderrTail.lines: Vec<String>
+Step
+Step::Initialize
+Step::Status
+Step::Status.attempt: u32
+StepStatus
+StepStatus::Completed
+StepStatus::InProgress
+StepStatus::Pending
+StepTracker #[serde(default)]
+StepTracker.content_emitted: String
+StepTracker.generic_completed: bool
+StepTracker.prompt_emitted: bool
+StepTracker.thinking_emitted: String
+StepTracker.tools_emitted: usize
+StepTracker.usage_emitted: bool
+SubagentRuntime
+SubagentRuntime.hosted: HashMap<String, HostedSubagent>
+SubagentRuntime.next_hosted: u64
+Subject
+Subject::Main
+Subject::Subagent (AgentKey)
+TaskId
+TaskId = String
+TaskStatus
+TaskStatus::Completed
+TaskStatus::Failed
+TaskStatus::Stopped
+TaskStatus::Unknown
+TaskStatus::Working
+Terminal
+Terminal.backgrounded: bool
+Terminal.command: String
+Terminal.process_id: String
+TestCounter
+TestCounter.done: u32
+TestCounter.partial: String
+TestCounter.total: u32
+Then
+Then::Drop
+Then::Resend
+Then::Restore
+Then::Restore.prepend: bool
+ThreadHandoff
+ThreadHandoff.carried: Value
+ThreadHandoff.resend: bool #[serde(default, skip_serializing)]
+ThreadHandoff.session: Option<SessionHandoff<H>>
+ThreadHandoff.subagents: Vec<(String, SessionHandoff<H>)>
+ThreadHandoff.thread: ThreadId
+ThreadId #[serde(transparent)]
+ThreadId holds (u64)
+ThreadLive
+ThreadLive.account: Account #[serde(default)]
+ThreadLive.agent_args: Option<LaunchArgs>
+ThreadLive.awaiting: Vec<Held> #[serde(default, skip_serializing)]
+ThreadLive.branch: Option<String>
+ThreadLive.carry: Option<String>
+ThreadLive.first_prompt_sent: bool
+ThreadLive.follow: Following
+ThreadLive.held: bool
+ThreadLive.history_errors: HashMap<AgentKey, String>
+ThreadLive.managed_subagents: Value
+ThreadLive.native_queue: Carried
+ThreadLive.next_subagent: u64
+ThreadLive.preface_pending: bool
+ThreadLive.read_back_at: Option<Instant> #[serde(with="ferrite_core::clock::carried::option")]
+ThreadLive.recalled: Option<Recalled> #[serde(default)]
+ThreadLive.resume: Option<String>
+ThreadLive.resume_lost: bool
+ThreadLive.resume_said: bool #[serde(default)]
+ThreadLive.scheduled_work: bool
+ThreadLive.settled_at: Option<Instant> #[serde(with="ferrite_core::clock::carried::option")]
+ThreadLive.stale: bool
+ThreadLive.suggestion: Option<String>
+ThreadLive.suggestion_revision: u64
+ThreadLive.titling: Titling
+ThreadLive.visible_subject: Option<Subject>
+ThreadLive.wake_waiting: bool
+ThreadLive.woken: bool
+ThreadOwner #[serde(rename_all="snake_case")]
+ThreadOwner::Factory (ProjectId)
+ThreadOwner::Task (String)
+ThreadState
+ThreadState.account: WireAccount #[serde(default, skip_serializing_if="WireAccount::is_cli")]
+ThreadState.commands: Vec<WireCommand> #[serde(default)]
+ThreadState.controls: Vec<WireControlKind> #[serde(default)]
+ThreadState.effort: Option<String> #[serde(default, skip_serializing_if="Option::is_none")]
+ThreadState.first_prompt_sent: bool
+ThreadState.for_draft: bool #[serde(default, skip_serializing_if="std::ops::Not::not")]
+ThreadState.generation: u64
+ThreadState.has_prompt_history: bool
+ThreadState.model: Option<String> #[serde(default, skip_serializing_if="Option::is_none")]
+ThreadState.models: Vec<ModelInfo> #[serde(default)]
+ThreadState.native_queue_pending: bool
+ThreadState.owner: Option<ThreadOwner> #[serde(default, skip_serializing_if="Option::is_none")]
+ThreadState.permission_mode: Option<String> #[serde(default, skip_serializing_if="Option::is_none")]
+ThreadState.permission_modes: Vec<WirePermissionMode> #[serde(default)]
+ThreadState.pin: Option<WireAccount> #[serde(default, skip_serializing_if="Option::is_none")]
+ThreadState.project: Option<ProjectId> #[serde(default, skip_serializing_if="Option::is_none")]
+ThreadState.provider: Provider
+ThreadState.queue: Vec<QueueItem> #[serde(default, skip_serializing_if="Vec::is_empty")]
+ThreadState.queued: Vec<String> #[serde(default)]
+ThreadState.recovered: Vec<WireRecovered> #[serde(default, skip_serializing_if="Vec::is_empty")]
+ThreadState.resume_lost: bool #[serde(default, skip_serializing_if="std::ops::Not::not")]
+ThreadState.sandbox: Option<String> #[serde(default, skip_serializing_if="Option::is_none")]
+ThreadState.session_project_root: Option<PathBuf> #[serde(default, skip_serializing_if="Option::is_none")]
+ThreadState.snooze: Option<Snooze> #[serde(default, skip_serializing_if="Option::is_none")]
+ThreadState.starting: bool
+ThreadState.steers: Option<bool> #[serde(default, skip_serializing_if="Option::is_none")]
+ThreadState.store_error: Option<String> #[serde(default, skip_serializing_if="Option::is_none")]
+ThreadState.suggestion: Option<String> #[serde(default, skip_serializing_if="Option::is_none")]
+ThreadState.thread: ThreadId
+ThreadState.title: Option<String> #[serde(default, skip_serializing_if="Option::is_none")]
+ThreadState.titling: bool #[serde(default, skip_serializing_if="std::ops::Not::not")]
+ThreadState.tuning: bool
+ThreadState.waiting: Option<WireWait> #[serde(default, skip_serializing_if="Option::is_none")]
+ThreadState.wants_listing: bool #[serde(default, skip_serializing_if="std::ops::Not::not")]
+ThreadState.working: bool
+ThreadState.workspace: Option<WireBinding> #[serde(default, skip_serializing_if="Option::is_none")]
+Titling
+Titling::Idle
+Titling::Owed (String)
+Titling::Writing (String)
+ToolProgress
+ToolProgress.elapsed_ms: Option<u64>
+ToolProgress.message: String
+ToolTiming
+ToolTiming::Done (Duration)
+ToolTiming::Running (#[serde(with="crate::clock::carried")]Instant)
+TranscriptCoverage
+TranscriptCoverage::Complete
+TranscriptCoverage::Live
+TranscriptCoverage::Partial
+TranscriptCoverage::ToolActivity
+TranscriptCoverage::Unavailable
+TranscriptState #[serde(default)]
+TranscriptState.child_idle_reported_at: HashMap<String, Option<DateTime<FixedOffset>>>
+TranscriptState.first_created_at: Option<DateTime<FixedOffset>>
+TranscriptState.last_created_at: Option<DateTime<FixedOffset>>
+TranscriptState.last_step_idle_ready: bool
+TranscriptState.last_step_index: Option<u64>
+TranscriptState.nested_spawns: Vec<NestedSpawn>
+TranscriptState.open_tools: VecDeque<String>
+TranscriptState.settled_offset: u64
+TranscriptState.steps: HashMap<u64, StepTracker>
+TranscriptState.total_input_tokens: u64
+TranscriptState.total_output_tokens: u64
+Trigger #[serde(rename_all="snake_case")]
+Trigger::Labelled
+Trigger::Opened
+Trigger::ReviewRequested
+TurnDiff
+TurnDiff.diff: String
+TurnDiff.omitted_bytes: usize
+TurnDiff.turn_id: String
+TurnOutcome
+TurnOutcome::Completed
+TurnOutcome::Error (String)
+TurnOutcome::Interrupted
+Until
+Until::SessionTakes
+Until::TurnEnds
+UsageDetails
+UsageDetails.cached_input_tokens: u64
+UsageDetails.input_tokens: u64
+UsageDetails.output_tokens: u64
+UsageDetails.reasoning_output_tokens: u64
+UsageDetails.scope: UsageScope
+UsageScope #[serde(rename_all="snake_case")]
+UsageScope::Message
+UsageScope::Session
+UsageScope::Turn
+Waiting
+Waiting::Delegates
+Waiting::Pr (Vec<Section>)
+Waiting::Subagents
+Wake
+Wake.outcome: Outcome
+Wake.source: Source
+Wake.summary: String
+Wake.text: String
+Wakes
+Wakes holds (BTreeMap<ThreadId, Waiting>)
+WallCard #[serde(default)]
+WallCard.context: String
+WallCard.done_after: Option<String>
+WallCard.failing_count: Option<usize>
+WallCard.lines: Vec<WallLine>
+WallCard.tests_failing: bool
+WallCard.working: String
+WallLine
+WallLine.text: String
+WallLine.wraps: bool
+Watched
+Watched::Creation
+Watched::Creation.before: Vec<PathBuf>
+Watched::Creation.completed: Option<Instant> #[serde(with="ferrite_core::clock::carried::option")]
+Watched::Creation.entered_from: Option<PathBuf>
+Watched::Creation.hint: String
+Watched::Exit
+WatchedPr
+WatchedPr.holds: bool
+WatchedPr.number: u64
+WatchedPr.url: String
+Watching
+Watching.prs: Vec<WatchedPr> #[serde(default, skip_serializing_if="Vec::is_empty")]
+Watching.wake_waiting: bool #[serde(default, skip_serializing_if="std::ops::Not::not")]
+Went
+Went::BackFrom (Handed)
+Went::Nowhere
+Went::To (Handed)
+Wire #[serde(default)]
+Wire.loading: Option<u64>
+Wire.modes: HashMap<u64, String>
+Wire.next_id: u64
+Wire.permissions: HashMap<String,(Value, Vec<Value>, String)>
+Wire.prompts: VecDeque<u64>
+Wire.queued: VecDeque<QueuedPrompt>
+Wire.refused: Option<String>
+Wire.session_id: String
+WireAccount #[serde(tag="kind", rename_all="snake_case")]
+WireAccount::Cli
+WireAccount::Held
+WireAccount::Held.id: AccountId
+WireAccount::Unknown #[serde(other)]
+WireBinding #[serde(tag="kind", rename_all="snake_case")]
+WireBinding::Main
+WireBinding::Main.checkout: PathBuf
+WireBinding::Unknown #[serde(other)]
+WireBinding::Worktree
+WireBinding::Worktree.path: PathBuf
+WireBinding::Worktree.repo: PathBuf
+WireCommand
+WireCommand.description: String
+WireCommand.name: String
+WireCommand.path: Option<String> #[serde(default, skip_serializing_if="Option::is_none")]
+WireCommand.source: Option<CommandSource> #[serde(default, skip_serializing_if="Option::is_none")]
+WireControlKind #[serde(rename_all="snake_case")]
+WireControlKind::BackgroundTasks
+WireControlKind::LoginMcp
+WireControlKind::ReconnectMcp
+WireControlKind::RefreshContext
+WireControlKind::RefreshMcp
+WireControlKind::ReloadMcp
+WireControlKind::Rewind
+WireControlKind::RewindFiles
+WireControlKind::SetPermissionMode
+WireControlKind::StopTask
+WireControlKind::Unknown #[serde(other)]
+WireDecision
+WireDecision.delivery: WireDelivery
+WireDecision.description: String
+WireDecision.id: String
+WireDecision.input: Value
+WireDecision.kind: WireDecisionKind
+WireDecision.policy: WirePolicy
+WireDecision.suggestions: Vec<WireDecisionChoice> #[serde(default)]
+WireDecision.tool_name: String
+WireDecision.tool_use_id: String
+WireDecisionChoice
+WireDecisionChoice.label: String
+WireDecisionChoice.standing: bool
+WireDecisionChoice.value: Value
+WireDecisionKind #[serde(tag="kind", rename_all="snake_case")]
+WireDecisionKind::Approval
+WireDecisionKind::External
+WireDecisionKind::External.url: String
+WireDecisionKind::Form
+WireDecisionKind::Form.fields: Vec<WireFormField>
+WireDecisionKind::Questions
+WireDecisionKind::Questions.questions: Vec<WireQuestion>
+WireDecisionKind::Unknown #[serde(other)]
+WireDecisionKind::Unsupported
+WireDecisionKind::Unsupported.reason: String
+WireDelivery #[serde(rename_all="snake_case")]
+WireDelivery::Async
+WireDelivery::Blocking
+WireDelivery::Unknown #[serde(other)]
+WireFieldKind #[serde(tag="kind", rename_all="snake_case")]
+WireFieldKind::Boolean
+WireFieldKind::Boolean.default: Option<bool> #[serde(default, skip_serializing_if="Option::is_none")]
+WireFieldKind::Enum
+WireFieldKind::Enum.default: Option<Value> #[serde(default, skip_serializing_if="Option::is_none")]
+WireFieldKind::Enum.max_items: Option<usize> #[serde(default, skip_serializing_if="Option::is_none")]
+WireFieldKind::Enum.min_items: Option<usize> #[serde(default, skip_serializing_if="Option::is_none")]
+WireFieldKind::Enum.multi_select: bool
+WireFieldKind::Enum.options: Vec<WireFormChoice>
+WireFieldKind::Integer
+WireFieldKind::Integer.default: Option<i64> #[serde(default, skip_serializing_if="Option::is_none")]
+WireFieldKind::Integer.maximum: Option<i64> #[serde(default, skip_serializing_if="Option::is_none")]
+WireFieldKind::Integer.minimum: Option<i64> #[serde(default, skip_serializing_if="Option::is_none")]
+WireFieldKind::Number
+WireFieldKind::Number.default: Option<f64> #[serde(default, skip_serializing_if="Option::is_none")]
+WireFieldKind::Number.maximum: Option<f64> #[serde(default, skip_serializing_if="Option::is_none")]
+WireFieldKind::Number.minimum: Option<f64> #[serde(default, skip_serializing_if="Option::is_none")]
+WireFieldKind::String
+WireFieldKind::String.default: Option<String> #[serde(default, skip_serializing_if="Option::is_none")]
+WireFieldKind::String.max_length: Option<usize> #[serde(default, skip_serializing_if="Option::is_none")]
+WireFieldKind::String.min_length: Option<usize> #[serde(default, skip_serializing_if="Option::is_none")]
+WireFieldKind::Unknown #[serde(other)]
+WireFormChoice
+WireFormChoice.label: String
+WireFormChoice.value: String
+WireFormField
+WireFormField.description: String
+WireFormField.id: String
+WireFormField.kind: WireFieldKind
+WireFormField.label: String
+WireFormField.required: bool
+WireHandle
+WireHandle.generation: u64
+WireHandle.request_id: String
+WireHandle.serial: u64
+WireInput is held to the protocol's version
+WireOutcome #[serde(tag="kind", rename_all="snake_case")]
+WireOutcome::Completed
+WireOutcome::Error
+WireOutcome::Error.message: String
+WireOutcome::Interrupted
+WireOutcome::Unknown #[serde(other)]
+WirePermissionMode
+WirePermissionMode.label: String
+WirePermissionMode.value: String
+WirePolicy
+WirePolicy.allow: bool
+WirePolicy.deny: bool
+WirePolicy.interaction_required: bool
+WirePolicy.prefer_deny: bool
+WireQuestion
+WireQuestion.allow_other: bool
+WireQuestion.header: String
+WireQuestion.id: Option<String> #[serde(default, skip_serializing_if="Option::is_none")]
+WireQuestion.multi_select: bool
+WireQuestion.options: Vec<WireQuestionChoice>
+WireQuestion.question: String
+WireQuestion.secret: bool
+WireQuestionChoice
+WireQuestionChoice.description: String
+WireQuestionChoice.label: String
+WireQuestionChoice.preview: Option<String> #[serde(default, skip_serializing_if="Option::is_none")]
+WireRecovered
+WireRecovered.prepend: bool
+WireRecovered.text: String
+WireStatus #[serde(rename_all="snake_case")]
+WireStatus::Blocked
+WireStatus::Closed
+WireStatus::Idle
+WireStatus::Streaming
+WireStatus::Unknown #[serde(other)]
+WireSubject #[serde(tag="kind", rename_all="snake_case")]
+WireSubject::Main
+WireSubject::Subagent
+WireSubject::Subagent.key: String
+WireSubject::Unknown #[serde(other)]
+WireWait #[serde(tag="kind", rename_all="snake_case")]
+WireWait::Place
+WireWait::Place.ahead: u32
+WireWait::Unknown #[serde(other)]
+WireWait::Waking
+WorkflowId
+WorkflowId = String
+activity::Draft
+activity::Draft.id: String
+activity::Draft.input: Value
+activity::Draft.name: String
+delegate::Status #[serde(rename_all="snake_case")]
+delegate::Status::Cancelled
+delegate::Status::Completed
+delegate::Status::Failed
+delegate::Status::Interrupted
+delegate::Status::Running
+delegate::Status::Starting
+delegate::Status::Waiting
+engine::handoff::Carried
+engine::handoff::Carried.generation: u64
+engine::handoff::Carried.live: ThreadLive
+engine::handoff::Carried.published: Published
+engine::handoff::Carried.runtime: Option<ActivityRuntime>
+engine::queue::Queue
+engine::queue::Queue.cancel: Option<Cancelling>
+engine::queue::Queue.dropping: IndexMap<String, Dropping>
+engine::queue::Queue.history: IndexSet<String>
+engine::queue::Queue.prompts: IndexMap<String, Prompt> #[serde(with="indexmap::map::serde_seq")]
+engine::queue::earlier::Carried #[serde(untagged)]
+engine::queue::earlier::Carried::Earlier (Earlier) #[serde(skip_serializing)]
+engine::queue::earlier::Carried::Now (Queue)
+factory_board::Status #[serde(rename_all="snake_case")]
+factory_board::Status::Approval
+factory_board::Status::Completed
+factory_board::Status::NeedsHuman
+factory_board::Status::Queued
+factory_board::Status::Stopped
+factory_board::Status::Working
+notifications::Phase
+notifications::Phase::Deferred
+notifications::Phase::Grace (#[serde(with="crate::clock::carried")]Instant)
+notifications::Phase::Quiet
+notifications::Phase::Working
+progress::Phase
+progress::Phase::Answering
+progress::Phase::Compacting
+progress::Phase::Retrying
+progress::Phase::Thinking
+progress::Phase::Waiting
+progress::Phase::Working
+providers::acp::Carried #[serde(default)]
+providers::acp::Carried.fixed_mode: Option<String>
+providers::acp::Carried.live_modes: Vec<String>
+providers::acp::Carried.router: Option<Router>
+providers::acp::Carried.stderr_unread: Vec<u8>
+providers::acp::Carried.watcher: Option<Value>
+providers::acp::Carried.wire: Wire
+providers::acp::activity::Router
+providers::acp::activity::Router.call_to_child: HashMap<String, String>
+providers::acp::activity::Router.children: HashMap<String, ChildState>
+providers::acp::activity::Router.deferred_watcher: bool
+providers::acp::activity::Router.pending_spawns: Vec<PendingSpawn>
+providers::acp::activity::Router.provider: Provider
+providers::acp::activity::Router.root: String
+providers::acp::activity::Router.settled_spawns: HashSet<String>
+providers::claude::Carried #[serde(default)]
+providers::claude::Carried.capabilities: ClaudeCapabilities
+providers::claude::Carried.control_replies: HashMap<String, SessionControl>
+providers::claude::Carried.cwd: Option<PathBuf>
+providers::claude::Carried.decoder: Decoder
+providers::claude::Carried.file_search: Requests
+providers::claude::Carried.handshaking: bool
+providers::claude::Carried.mcp: State
+providers::claude::Carried.menu: McpMenu
+providers::claude::Carried.next_request_id: u64
+providers::claude::Carried.queue: Queue
+providers::claude::Carried.requests: Requests
+providers::claude::Carried.shells: ShellOutputs
+providers::claude::Carried.skills: Skills
+providers::claude::Carried.stderr: StderrTail
+providers::claude::Carried.stderr_unread: Vec<u8>
+providers::claude::Carried.suggestions: Inbox
+providers::claude::activity::Decoder #[serde(default)]
+providers::claude::activity::Decoder.agents: HashMap<AgentKey, AgentInfo>
+providers::claude::activity::Decoder.aliases: HashMap<Alias, AgentKey> #[serde(with="crate::providers::handoff::pairs")]
+providers::claude::activity::Decoder.backgrounded: HashMap<String,(Subject, bool)>
+providers::claude::activity::Decoder.deliveries: HashMap<(Subject, String), Vec<String>> #[serde(with="crate::providers::handoff::pairs")]
+providers::claude::activity::Decoder.delivery_order: VecDeque<(Subject, String)>
+providers::claude::activity::Decoder.excluded_tasks: HashSet<String>
+providers::claude::activity::Decoder.foreground_shells: HashSet<String>
+providers::claude::activity::Decoder.frame_order: VecDeque<String>
+providers::claude::activity::Decoder.main_frame_order: VecDeque<String>
+providers::claude::activity::Decoder.main_stream_blocks: HashMap<(String, u64), MainStreamBlock> #[serde(with="crate::providers::handoff::pairs")]
+providers::claude::activity::Decoder.main_stream_message: Option<String>
+providers::claude::activity::Decoder.main_stream_order: VecDeque<(String, u64)>
+providers::claude::activity::Decoder.main_thought: Option<MainThought>
+providers::claude::activity::Decoder.originals: HashSet<AgentKey>
+providers::claude::activity::Decoder.pending_retractions: HashSet<(Subject, String)>
+providers::claude::activity::Decoder.rate_limits: RateLimits
+providers::claude::activity::Decoder.requests: HashMap<String,(Option<Subject>, String)>
+providers::claude::activity::Decoder.root: String
+providers::claude::activity::Decoder.runs: HashMap<String, String>
+providers::claude::activity::Decoder.seen_child_frames: HashSet<String>
+providers::claude::activity::Decoder.seen_main_frames: HashSet<String>
+providers::claude::activity::Decoder.states: HashMap<AgentKey, AgentStatus>
+providers::claude::activity::Decoder.tools: HashMap<String, Vec<Subject>>
+providers::claude::activity::Decoder.usage: Usage
+providers::claude::activity::Decoder.visual_drafts: Drafts
+providers::claude::activity::Usage #[serde(default)]
+providers::claude::activity::Usage.context_window: Option<u64>
+providers::claude::activity::Usage.message_order: VecDeque<(Subject, String)>
+providers::claude::activity::Usage.message_outputs: HashMap<Subject, HashMap<String, u64>> #[serde(with="crate::providers::handoff::pairs")]
+providers::claude::activity::Usage.occupancy: Option<u64>
+providers::claude::activity::Usage.retired_outputs: HashMap<Subject, u64> #[serde(with="crate::providers::handoff::pairs")]
+providers::claude::drafts::Draft
+providers::claude::drafts::Draft.id: String
+providers::claude::drafts::Draft.json: String
+providers::claude::drafts::Draft.name: String
+providers::claude::drafts::Draft.sent: usize
+providers::claude::file_search::Requests #[serde(default)]
+providers::claude::file_search::Requests.warming: Option<String>
+providers::claude::queue::Queue #[serde(default)]
+providers::claude::queue::Queue.cancellations: HashMap<String, String>
+providers::claude::queue::Queue.started: HashSet<String>
+providers::claude::queue::Queue.submitted: HashMap<String, String>
+providers::claude::queue::Queue.supported: bool
+providers::claude::shell_output::Follow
+providers::claude::shell_output::Follow.locator: Locator
+providers::claude::shell_output::Follow.offset: u64
+providers::claude::shell_output::Follow.partial: Vec<u8>
+providers::claude::shell_output::Follow.tool: String
+providers::claude::wire::Request
+providers::claude::wire::Request::Approval
+providers::claude::wire::Request::Approval.allow: bool
+providers::claude::wire::Request::Approval.deny: bool
+providers::claude::wire::Request::Approval.input: Value
+providers::claude::wire::Request::Approval.suggestions: Vec<DecisionChoice>
+providers::claude::wire::Request::External
+providers::claude::wire::Request::Form (Vec<FormField>)
+providers::claude::wire::Request::Questions
+providers::claude::wire::Request::Questions.input: Value
+providers::claude::wire::Request::Questions.questions: Vec<Question>
+providers::claude::wire::Request::Unsupported
+providers::claude::wire::Requests #[serde(default)]
+providers::claude::wire::Requests.pending: HashMap<String, Request>
+providers::codex::Carried #[serde(default)]
+providers::codex::Carried.activity: Router
+providers::codex::Carried.additional_directories: Vec<PathBuf>
+providers::codex::Carried.background: BackgroundTerminals
+providers::codex::Carried.capabilities: CodexCapabilities
+providers::codex::Carried.catalogs: Catalogs
+providers::codex::Carried.controls: Controls
+providers::codex::Carried.cwd: Option<PathBuf>
+providers::codex::Carried.effort: Option<String>
+providers::codex::Carried.file_search: Requests
+providers::codex::Carried.model: String
+providers::codex::Carried.model_override: Option<String>
+providers::codex::Carried.models: Vec<ModelInfo>
+providers::codex::Carried.native_questions: NativeRequests
+providers::codex::Carried.next_request_id: u64
+providers::codex::Carried.question_replies: Replies
+providers::codex::Carried.queue: Queue
+providers::codex::Carried.requests: Requests
+providers::codex::Carried.rewinds: Rewinds
+providers::codex::Carried.sandbox: Option<String>
+providers::codex::Carried.skills: Vec<SessionCommand>
+providers::codex::Carried.stderr: StderrTail
+providers::codex::Carried.stderr_unread: Vec<u8>
+providers::codex::Carried.thread_id: String
+providers::codex::Carried.turns: MainTurnTracker
+providers::codex::activity::Router #[serde(default)]
+providers::codex::activity::Router.children: HashMap<String, Child>
+providers::codex::activity::Router.completed_order: VecDeque<(String, String)>
+providers::codex::activity::Router.completed_turns: HashSet<(String, String)>
+providers::codex::activity::Router.conflicts: HashSet<String>
+providers::codex::activity::Router.content: Decoder
+providers::codex::activity::Router.discarded: bool
+providers::codex::activity::Router.item_revisions: HashMap<(String, String),(u64, bool)> #[serde(with="crate::providers::handoff::pairs")]
+providers::codex::activity::Router.next_request: u64
+providers::codex::activity::Router.pending: VecDeque<(Value, usize)>
+providers::codex::activity::Router.pending_bytes: usize
+providers::codex::activity::Router.queued_reads: VecDeque<String>
+providers::codex::activity::Router.reads: HashMap<String, Read>
+providers::codex::activity::Router.requests: HashMap<String, String>
+providers::codex::activity::Router.revision: u64
+providers::codex::activity::Router.revisions_full: bool
+providers::codex::activity::Router.root: Option<String>
+providers::codex::activity::Router.unrelated: HashSet<String>
+providers::codex::activity::Router.usage_baselines: HashMap<(String, String), u64> #[serde(with="crate::providers::handoff::pairs")]
+providers::codex::activity::Router.usage_order: VecDeque<(String, String)>
+providers::codex::activity::Router.usage_totals: HashMap<String, u64>
+providers::codex::controls::Purpose
+providers::codex::controls::Purpose::Limits
+providers::codex::controls::Purpose::Login
+providers::codex::controls::Purpose::Login.completed: bool
+providers::codex::controls::Purpose::Login.server: String
+providers::codex::controls::Purpose::Permission
+providers::codex::controls::Purpose::Reload
+providers::codex::controls::Purpose::Status
+providers::codex::controls::Purpose::Terminate
+providers::codex::controls::Purpose::Terminate.process: String
+providers::codex::file_search::Requests #[serde(default)]
+providers::codex::file_search::Requests.token: String
+providers::codex::queue::Queue #[serde(default)]
+providers::codex::queue::Queue.dirty: bool
+providers::codex::queue::Queue.early: Vec<Value>
+providers::codex::queue::Queue.ended: String
+providers::codex::queue::Queue.listing: bool
+providers::codex::queue::Queue.missed: Vec<String>
+providers::codex::queue::Queue.next: u64
+providers::codex::queue::Queue.page: Vec<QueuedPrompt>
+providers::codex::queue::Queue.paused: bool
+providers::codex::queue::Queue.refused: Vec<(String, String)>
+providers::codex::queue::Queue.requests: HashMap<String, Request>
+providers::codex::queue::Queue.supported: bool
+providers::codex::queue::Queue.thread: String
+providers::codex::queue::Request
+providers::codex::queue::Request::Add (String)
+providers::codex::queue::Request::Delete (String)
+providers::codex::queue::Request::List
+providers::codex::queue::Request::Start
+providers::codex::queue::Request::Steer
+providers::codex::queue::Request::Steer.client_id: String
+providers::codex::queue::Request::Steer.input: Value
+providers::codex::queue::Request::Steer.over: bool #[serde(default)]
+providers::codex::queue::Request::Steer.turn: String #[serde(default)]
+providers::codex::requests::Purpose
+providers::codex::requests::Purpose::Interrupt
+providers::codex::requests::Purpose::Rename
+providers::codex::requests::Purpose::Start
+providers::codex::requests::Purpose::Start.settled: bool
+providers::codex::requests::Requests #[serde(default)]
+providers::codex::requests::Requests.child_turns: HashMap<AgentKey,(String, String)>
+providers::codex::requests::Requests.current_turn: Option<String>
+providers::codex::requests::Requests.deferred_interrupt: Option<u64>
+providers::codex::requests::Requests.pending: HashMap<u64, Purpose>
+providers::codex::requests::Requests.starting: Option<u64>
+providers::codex::wire::Decoder #[serde(default)]
+providers::codex::wire::Decoder.threads: BTreeMap<String, ContentDecoder>
+transcript::Status
+transcript::Status::Blocked
+transcript::Status::Closed
+transcript::Status::Idle
+transcript::Status::Streaming
+transcript::Usage
+transcript::Usage.context_window: Option<u64>
+transcript::Usage.total_tokens: u64
+workspace::follow::Follow
+workspace::follow::Follow.evidence: Option<(PathBuf, u8)>
+workspace::follow::Follow.known: Vec<PathBuf>
+workspace::follow::Follow.origin: Option<PathBuf>
+workspace::follow::Follow.watched: Vec<(String, Watched)>

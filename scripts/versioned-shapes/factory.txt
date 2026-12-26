@@ -1,0 +1,512 @@
+version 1, shape 97fbdc8ede06
+
+Act #[serde(tag="kind", rename_all="snake_case")]
+Act::Automation
+Act::Automation.workflow: WorkflowId
+Act::Redirect
+Act::Redirect.direction: Override
+Act::Redirect.task: TaskId
+Act::Save
+Act::Save.draft: Definition
+Act::Save.version: u32
+Act::Save.workflow: WorkflowId
+Act::Start
+Act::Start.instructions: String
+Act::Start.workflow: Option<WorkflowId> #[serde(default, skip_serializing_if="Option::is_none")]
+Actor #[serde(rename_all="snake_case")]
+Actor::Agent
+Actor::Coordinator
+Actor::Ferrite
+Actor::Operator
+Actor::Tool
+Agent
+Agent.effort: Option<String> #[serde(default, skip_serializing_if="Option::is_none")]
+Agent.model: Option<String> #[serde(default, skip_serializing_if="Option::is_none")]
+Agent.provider: Provider
+Answered
+Answered.answer: String
+Answered.asker: String
+Answered.question: String
+Approval
+Approval.after: Destination #[serde(default="complete")]
+Approval.by: Approver #[serde(default)]
+Approval.instructions: String #[serde(default, skip_serializing_if="String::is_empty")]
+Approval.rework_to: Destination #[serde(default="coordinator")]
+Approval.step: Option<StepId> #[serde(default, skip_serializing_if="Option::is_none")]
+ApprovalChange
+ApprovalChange.after: Option<Destination> #[serde(default, skip_serializing_if="Option::is_none")]
+ApprovalChange.by: Option<Approver> #[serde(default, skip_serializing_if="Option::is_none")]
+ApprovalChange.instructions: Option<String> #[serde(default, skip_serializing_if="Option::is_none")]
+ApprovalChange.rework_to: Option<Destination> #[serde(default, skip_serializing_if="Option::is_none")]
+ApprovalChange.step: Option<String> #[serde(default, skip_serializing_if="Option::is_none")]
+Approver #[serde(rename_all="snake_case")]
+Approver::Agent
+Approver::Human
+Archived
+Archived.tasks: Vec<Task>
+Archived.version: u32
+Automation #[serde(default)]
+Automation.backlog: Vec<GitHubItem> #[serde(skip_serializing_if="Vec::is_empty")]
+Automation.due_ms: Option<i64> #[serde(skip_serializing_if="Option::is_none")]
+Automation.error: Option<String> #[serde(skip_serializing_if="Option::is_none")]
+Automation.etag: Option<String> #[serde(skip_serializing_if="Option::is_none")]
+Automation.primed: bool #[serde(skip_serializing_if="std::ops::Not::not")]
+Automation.seen: BTreeSet<String> #[serde(skip_serializing_if="BTreeSet::is_empty")]
+Automation.switch: Switch
+Automation.waiting: bool #[serde(skip_serializing_if="std::ops::Not::not")]
+Catalog
+Catalog.models: Vec<(Provider, Vec<ModelInfo>)>
+Catalog.skills: Vec<(Provider, Vec<String>)>
+Command
+Command::AcceptProposal
+Command::AcceptProposal.agent: Agent
+Command::AcceptProposal.catalog: Catalog
+Command::AcceptProposal.proposal: ProposalId
+Command::AddStep
+Command::AddStep.after: Option<StepId>
+Command::AddStep.agent: Agent
+Command::AddStep.workflow: WorkflowId
+Command::AnswerQuestion
+Command::AnswerQuestion.question: Option<u64>
+Command::AnswerQuestion.task: TaskId
+Command::AnswerQuestion.text: String
+Command::Approve
+Command::Approve.task: TaskId
+Command::Ask
+Command::Ask.text: String
+Command::Ask.worker: ThreadId
+Command::Automation
+Command::Automation.turn: Turn
+Command::Automation.workflow: WorkflowId
+Command::Backlog
+Command::Backlog.take: bool
+Command::Backlog.workflow: WorkflowId
+Command::Clear
+Command::Clear.project: ProjectId
+Command::CoordinatorAgent
+Command::CoordinatorAgent.agent: Agent
+Command::CoordinatorAgent.project: ProjectId
+Command::CoordinatorFailed
+Command::CoordinatorFailed.project: ProjectId
+Command::CoordinatorFailed.why: String
+Command::CoordinatorSay
+Command::CoordinatorSay.project: ProjectId
+Command::CoordinatorSay.text: String
+Command::CoordinatorStarted
+Command::CoordinatorStarted.project: ProjectId
+Command::CoordinatorStarted.thread: ThreadId
+Command::CreateWorkflow
+Command::CreateWorkflow.agent: Agent
+Command::CreateWorkflow.project: ProjectId
+Command::CreateWorkflow.template: Template
+Command::Delete
+Command::Delete.task: TaskId
+Command::DeleteStep
+Command::DeleteStep.step: StepId
+Command::DeleteStep.workflow: WorkflowId
+Command::DismissProposal
+Command::DismissProposal.proposal: ProposalId
+Command::EditApproval
+Command::EditApproval.change: ApprovalChange
+Command::EditApproval.workflow: WorkflowId
+Command::EditStart
+Command::EditStart.start: Start
+Command::EditStart.workflow: WorkflowId
+Command::EditStep
+Command::EditStep.change: StepChange
+Command::EditStep.step: StepId
+Command::EditStep.workflow: WorkflowId
+Command::GitHubHead
+Command::GitHubHead.head: Result<String, String>
+Command::GitHubHead.task: TaskId
+Command::GitHubRead
+Command::GitHubRead.result: Result<GitHubRead, String>
+Command::GitHubRead.version: u32
+Command::GitHubRead.workflow: WorkflowId
+Command::MoveStep
+Command::MoveStep.step: StepId
+Command::MoveStep.to: usize
+Command::MoveStep.workflow: WorkflowId
+Command::OperatorSaid
+Command::OperatorSaid.text: String
+Command::OperatorSaid.worker: ThreadId
+Command::Propose
+Command::Propose.act: Act
+Command::Propose.catalog: Catalog
+Command::Propose.coordinator: ThreadId
+Command::Redirect
+Command::Redirect.direction: Override
+Command::Redirect.task: TaskId
+Command::RenameWorkflow
+Command::RenameWorkflow.name: String
+Command::RenameWorkflow.workflow: WorkflowId
+Command::Report
+Command::Report.outcome: Outcome
+Command::Report.worker: ThreadId
+Command::ReportEvidence
+Command::ReportEvidence.text: String
+Command::ReportEvidence.worker: ThreadId
+Command::ReportRevision
+Command::ReportRevision.head: String
+Command::ReportRevision.pr: Option<String>
+Command::ReportRevision.worker: ThreadId
+Command::Resume
+Command::Resume.task: TaskId
+Command::Rework
+Command::Rework.feedback: String
+Command::Rework.task: TaskId
+Command::Rework.to: Option<Destination>
+Command::SaveWorkflow
+Command::SaveWorkflow.catalog: Catalog
+Command::SaveWorkflow.workflow: WorkflowId
+Command::Start
+Command::Start.agent: Agent
+Command::Start.instructions: String
+Command::Start.pr: Option<String>
+Command::Start.project: ProjectId
+Command::Start.request: Option<String>
+Command::Start.workflow: Option<WorkflowId>
+Command::Stop
+Command::Stop.task: TaskId
+Command::Submit
+Command::Submit.identity: String
+Command::Submit.instructions: String
+Command::Submit.workflow: WorkflowId
+Command::WorkerFailed
+Command::WorkerFailed.task: TaskId
+Command::WorkerFailed.thread: Option<ThreadId>
+Command::WorkerFailed.why: String
+Command::WorkerStarted
+Command::WorkerStarted.task: TaskId
+Command::WorkerStarted.thread: ThreadId
+Command::WorkerStarted.worktree: Option<PathBuf>
+Command::WorktreeTidied
+Command::WorktreeTidied.kept: Option<String>
+Command::WorktreeTidied.task: TaskId
+Coordinator
+Coordinator.agent: Option<Agent> #[serde(default, skip_serializing_if="Option::is_none")]
+Coordinator.error: Option<String> #[serde(default, skip_serializing_if="Option::is_none")]
+Coordinator.project: ProjectId
+Coordinator.starting: bool #[serde(default, skip_serializing_if="std::ops::Not::not")]
+Coordinator.thread: Option<ThreadId> #[serde(default, skip_serializing_if="Option::is_none")]
+Coordinator.waiting: Vec<String> #[serde(default, skip_serializing_if="Vec::is_empty")]
+Definition
+Definition.approval: Approval #[serde(default, skip_serializing_if="Approval::is_default")]
+Definition.name: String
+Definition.start: Start #[serde(default, skip_serializing_if="Start::is_default")]
+Definition.steps: Vec<Step>
+Delivery
+Delivery.evidence: Vec<Evidence> #[serde(default, skip_serializing_if="Vec::is_empty")]
+Delivery.kept: Option<String> #[serde(default, skip_serializing_if="Option::is_none")]
+Delivery.pr: Option<PullRequest> #[serde(default, skip_serializing_if="Option::is_none")]
+Delivery.tidied_ms: Option<i64> #[serde(default, skip_serializing_if="Option::is_none")]
+Destination
+Destination impl Deserialize: af7659f911bc
+Destination impl Serialize: f00a756efb57
+Destination::Approval
+Destination::Complete
+Destination::Coordinator
+Destination::Human
+Destination::Next
+Destination::Step (StepId)
+Destination::Wait
+Entry
+Entry.at_ms: i64
+Entry.by: Actor
+Entry.revision: Option<u32> #[serde(default, skip_serializing_if="Option::is_none")]
+Entry.text: String
+Evidence
+Evidence.at_ms: i64
+Evidence.by: String
+Evidence.kind: EvidenceKind
+Evidence.revision: Option<u32> #[serde(default, skip_serializing_if="Option::is_none")]
+Evidence.text: String
+EvidenceKind #[serde(rename_all="snake_case")]
+EvidenceKind::Conclusion
+EvidenceKind::Decision
+EvidenceKind::Tool
+Feedback
+Feedback.after: usize
+Feedback.by: Actor
+Feedback.kind: FeedbackKind
+Feedback.text: String
+Feedback.to: String
+FeedbackKind #[serde(rename_all="snake_case")]
+FeedbackKind::Redirect
+FeedbackKind::Rejected
+FeedbackKind::Rework
+GitHubItem
+GitHubItem.body: String #[serde(default, skip_serializing_if="String::is_empty")]
+GitHubItem.number: u64
+GitHubItem.title: String
+GitHubItem.url: String
+GitHubRead
+GitHubRead::Matches
+GitHubRead::Matches.etag: Option<String>
+GitHubRead::Matches.items: Vec<GitHubItem>
+GitHubRead::Unchanged
+GitHubSource #[serde(default)]
+GitHubSource.extra_instructions: String #[serde(skip_serializing_if="String::is_empty")]
+GitHubSource.label: Option<String> #[serde(skip_serializing_if="Option::is_none")]
+GitHubSource.repository: Option<String> #[serde(skip_serializing_if="Option::is_none")]
+GitHubSource.trigger: Trigger
+Keeping
+Keeping.archived_ms: Option<i64> #[serde(default, skip_serializing_if="Option::is_none")]
+Keeping.completed_ms: Option<i64> #[serde(default, skip_serializing_if="Option::is_none")]
+Keeping.parked: bool #[serde(default, skip_serializing_if="std::ops::Not::not")]
+Keeping.revived_ms: Option<i64> #[serde(default, skip_serializing_if="Option::is_none")]
+MergeOutcome #[serde(rename_all="snake_case")]
+MergeOutcome::Conflict
+MergeOutcome::Denied
+MergeOutcome::HeadChanged
+MergeOutcome::Merged
+MergeOutcome::Pending
+MergeOutcome::Unknown
+MergeRoutes
+MergeRoutes.conflict: Destination
+MergeRoutes.denied: Destination
+MergeRoutes.head_changed: Destination
+MergeRoutes.merged: Destination
+MergeRoutes.pending: Destination
+MergeRoutes.unknown: Destination
+Missed #[serde(rename_all="snake_case")]
+Missed::RunOnce
+Missed::Skip
+ModelInfo
+ModelInfo.default_effort: Option<String>
+ModelInfo.detail: String
+ModelInfo.display: String
+ModelInfo.efforts: Vec<String>
+ModelInfo.endpoint: Option<String> #[serde(default, skip_serializing_if="Option::is_none")]
+ModelInfo.resolved: Option<String>
+ModelInfo.value: String
+Outcome #[serde(rename_all="snake_case")]
+Outcome::Approved
+Outcome::Approved.summary: String
+Outcome::Finished
+Outcome::Finished.summary: String
+Outcome::Merge
+Outcome::Merge.result: MergeOutcome
+Outcome::Merge.summary: String
+Outcome::Rejected
+Outcome::Rejected.reasons: String
+Outcome::Unable
+Outcome::Unable.tried: String
+Overlap #[serde(rename_all="snake_case")]
+Overlap::Queue
+Overlap::Skip
+Override
+Override.note: String #[serde(default, skip_serializing_if="String::is_empty")]
+Override.skip: Vec<StepId> #[serde(default, skip_serializing_if="Vec::is_empty")]
+Override.then: ThenReturn #[serde(default)]
+Override.to: StepId
+Oversight
+Oversight.answers: Vec<Answered> #[serde(default, skip_serializing_if="Vec::is_empty")]
+Oversight.asked: u64 #[serde(default, skip_serializing_if="is_zero")]
+Oversight.consult: Option<String> #[serde(default, skip_serializing_if="Option::is_none")]
+Oversight.deciding: bool #[serde(default, skip_serializing_if="std::ops::Not::not")]
+Oversight.direction: Option<Override> #[serde(default, rename="override", skip_serializing_if="Option::is_none")]
+Oversight.feedback: Vec<Feedback> #[serde(default, skip_serializing_if="Vec::is_empty")]
+Oversight.permission: Option<String> #[serde(default, skip_serializing_if="Option::is_none")]
+Oversight.question: Option<Question> #[serde(default, skip_serializing_if="Option::is_none")]
+Oversight.said: Vec<Said> #[serde(default, skip_serializing_if="Vec::is_empty")]
+Oversight.superseded: Vec<ThreadId> #[serde(default, skip_serializing_if="Vec::is_empty")]
+Oversight.to_me: bool #[serde(default, skip_serializing_if="std::ops::Not::not")]
+ProjectId #[serde(transparent)]
+ProjectId holds (u64)
+Proposal
+Proposal.act: Act
+Proposal.id: ProposalId
+Proposal.project: ProjectId
+Proposal.raised_ms: i64
+Proposal.status: ProposalStatus
+Proposal.task: Option<TaskId> #[serde(default, skip_serializing_if="Option::is_none")]
+ProposalId
+ProposalId = String
+ProposalStatus #[serde(rename_all="snake_case")]
+ProposalStatus::Accepted
+ProposalStatus::Dismissed
+ProposalStatus::Pending
+Provider #[serde(rename_all="lowercase")]
+Provider::Claude
+Provider::Codex
+Provider::Gemini
+Provider::Grok
+PullRequest
+PullRequest.approved: Option<u32> #[serde(default, skip_serializing_if="Option::is_none")]
+PullRequest.merged: bool #[serde(default, skip_serializing_if="std::ops::Not::not")]
+PullRequest.number: u64
+PullRequest.repository: String
+PullRequest.revisions: Vec<Revision> #[serde(default, skip_serializing_if="Vec::is_empty")]
+Question
+Question.asker: String
+Question.id: u64
+Question.text: String
+Question.worker: ThreadId
+Recurrence #[serde(rename_all="snake_case")]
+Recurrence::Daily
+Recurrence::Interval
+Recurrence::Weekdays
+Recurrence::Weekly
+Revision
+Revision.at_ms: i64
+Revision.by: String
+Revision.head: String
+Revision.revision: u32
+Run
+Run.definition: Definition
+Run.id: WorkflowId
+Run.version: u32
+Said
+Said.after: usize
+Said.text: String
+Said.to: String
+Schedule #[serde(default)]
+Schedule.instructions: String
+Schedule.interval_hours: u32
+Schedule.missed: Missed
+Schedule.overlap: Overlap
+Schedule.recurrence: Recurrence
+Schedule.time: Option<String> #[serde(skip_serializing_if="Option::is_none")]
+Schedule.weekday: u8
+Source #[serde(tag="kind", rename_all="snake_case")]
+Source::Issue
+Source::Issue.number: u64
+Source::Issue.repository: String
+Source::Issue.url: String
+Source::PullRequest
+Source::PullRequest.number: u64
+Source::PullRequest.repository: String
+Source::PullRequest.url: String
+Source::Schedule
+Source::Schedule.workflow: String
+Source::Script
+Source::Script.identity: String
+Start #[serde(default)]
+Start.github: GitHubSource
+Start.kind: StartKind #[serde(rename="type")]
+Start.schedule: Schedule
+StartKind #[serde(rename_all="snake_case")]
+StartKind::External
+StartKind::GithubIssue
+StartKind::GithubPr
+StartKind::Manual
+StartKind::Schedule
+State
+State.coordinators: Vec<Coordinator> #[serde(default, skip_serializing_if="Vec::is_empty")]
+State.next: u64
+State.next_proposal: u64 #[serde(default="one")]
+State.next_workflow: u64 #[serde(default="one")]
+State.proposals: Vec<Proposal> #[serde(default, skip_serializing_if="Vec::is_empty")]
+State.tasks: Vec<Task>
+State.version: u32
+State.workflows: Vec<Workflow> #[serde(default)]
+Status #[serde(rename_all="snake_case")]
+Status::Approval
+Status::Completed
+Status::NeedsHuman
+Status::Queued
+Status::Stopped
+Status::Working
+Step
+Step.agent: Agent #[serde(flatten)]
+Step.fresh: bool #[serde(default)]
+Step.id: StepId
+Step.instructions: String
+Step.name: String
+Step.on_finished: Destination
+Step.on_unable: Destination
+Step.outcome_routes: Option<MergeRoutes> #[serde(default, skip_serializing_if="Option::is_none")]
+Step.skills: Vec<String> #[serde(default)]
+StepChange
+StepChange.by_merge_result: Option<bool> #[serde(default, skip_serializing_if="Option::is_none")]
+StepChange.effort: Option<String> #[serde(default, skip_serializing_if="Option::is_none")]
+StepChange.fresh: Option<bool> #[serde(default, skip_serializing_if="Option::is_none")]
+StepChange.instructions: Option<String> #[serde(default, skip_serializing_if="Option::is_none")]
+StepChange.model: Option<String> #[serde(default, skip_serializing_if="Option::is_none")]
+StepChange.name: Option<String> #[serde(default, skip_serializing_if="Option::is_none")]
+StepChange.on_conflict: Option<Destination> #[serde(default, skip_serializing_if="Option::is_none")]
+StepChange.on_denied: Option<Destination> #[serde(default, skip_serializing_if="Option::is_none")]
+StepChange.on_finished: Option<Destination> #[serde(default, skip_serializing_if="Option::is_none")]
+StepChange.on_head_changed: Option<Destination> #[serde(default, skip_serializing_if="Option::is_none")]
+StepChange.on_merged: Option<Destination> #[serde(default, skip_serializing_if="Option::is_none")]
+StepChange.on_pending: Option<Destination> #[serde(default, skip_serializing_if="Option::is_none")]
+StepChange.on_unable: Option<Destination> #[serde(default, skip_serializing_if="Option::is_none")]
+StepChange.on_unknown: Option<Destination> #[serde(default, skip_serializing_if="Option::is_none")]
+StepChange.provider: Option<Provider> #[serde(default, skip_serializing_if="Option::is_none")]
+StepChange.skills: Option<Vec<String>> #[serde(default, skip_serializing_if="Option::is_none")]
+StepId
+StepId = String
+StepResult
+StepResult.name: String
+StepResult.outcome: Outcome
+StepResult.step: StepId
+StepWorker
+StepWorker.step: StepId
+StepWorker.thread: ThreadId
+Switch #[serde(rename_all="snake_case")]
+Switch::Off
+Switch::On
+Switch::Paused
+Task
+Task.activity: Vec<Entry>
+Task.agent: Agent
+Task.branch: String
+Task.created_ms: i64
+Task.delivery: Delivery #[serde(flatten)]
+Task.id: TaskId
+Task.instructions: String
+Task.keeping: Keeping #[serde(flatten)]
+Task.oversight: Oversight #[serde(flatten)]
+Task.project: ProjectId
+Task.reason: Option<String> #[serde(default, skip_serializing_if="Option::is_none")]
+Task.request: Option<String> #[serde(default, skip_serializing_if="Option::is_none")]
+Task.result: Option<String> #[serde(default, skip_serializing_if="Option::is_none")]
+Task.results: Vec<StepResult> #[serde(default, skip_serializing_if="Vec::is_empty")]
+Task.source: Option<Source> #[serde(default, skip_serializing_if="Option::is_none")]
+Task.status: Status
+Task.step: Option<StepId> #[serde(default, skip_serializing_if="Option::is_none")]
+Task.title: String
+Task.watch: Watch #[serde(default, skip_serializing_if="Watch::is_fresh")]
+Task.worker: Option<ThreadId> #[serde(default, skip_serializing_if="Option::is_none")]
+Task.workers: Vec<StepWorker> #[serde(default, skip_serializing_if="Vec::is_empty")]
+Task.workflow: Option<Run> #[serde(default, skip_serializing_if="Option::is_none")]
+Task.worktree: Option<PathBuf> #[serde(default, skip_serializing_if="Option::is_none")]
+TaskId
+TaskId = String
+Template #[serde(rename_all="snake_case")]
+Template::Blank
+Template::IssueToReviewedPr
+ThenReturn #[serde(rename_all="snake_case")]
+ThenReturn::Me
+ThenReturn::Routes
+ThreadId #[serde(transparent)]
+ThreadId holds (u64)
+Trigger #[serde(rename_all="snake_case")]
+Trigger::Labelled
+Trigger::Opened
+Trigger::ReviewRequested
+Turn #[serde(rename_all="snake_case")]
+Turn::Off
+Turn::On
+Turn::Pause
+Turn::Resume
+Version
+Version.definition: Definition
+Version.saved_ms: i64
+Version.version: u32
+Watch
+Watch.at_rest: bool #[serde(default, skip_serializing_if="std::ops::Not::not")]
+Watch.baseline: u64 #[serde(default, skip_serializing_if="is_zero")]
+Watch.nudged_ms: Option<i64> #[serde(default, skip_serializing_if="Option::is_none")]
+Watch.prompt: Option<String> #[serde(default, skip_serializing_if="Option::is_none")]
+Watch.rebase: bool #[serde(default, skip_serializing_if="std::ops::Not::not")]
+Workflow
+Workflow.automation: Automation #[serde(default, skip_serializing_if="Automation::is_default")]
+Workflow.draft: Definition
+Workflow.id: WorkflowId
+Workflow.next_step: u64
+Workflow.project: ProjectId
+Workflow.versions: Vec<Version> #[serde(default)]
+WorkflowId
+WorkflowId = String

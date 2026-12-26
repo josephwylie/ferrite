@@ -8,6 +8,9 @@ use crate::store::{Documents, Store};
 use ferrite_core::provider::Provider;
 use ferrite_core::ModelInfo;
 
+/// What a `Snapshot` holds. A catalog of another one is not read.
+const SCHEMA: u32 = 1;
+
 #[derive(Serialize, Deserialize)]
 struct Snapshot {
     schema: u32,
@@ -66,7 +69,7 @@ impl ModelCache {
         }
         *known = models;
         let snapshot = Snapshot {
-            schema: 1,
+            schema: SCHEMA,
             models: known.clone(),
         };
         self.documents.derive(self.dir.join(name), &snapshot);
@@ -97,7 +100,7 @@ fn read(documents: &Documents, path: &Path) -> Vec<ModelInfo> {
         .ok()
         .flatten()
         .and_then(|bytes| serde_json::from_slice::<Snapshot>(&bytes).ok())
-        .filter(|snapshot| snapshot.schema == 1)
+        .filter(|snapshot| snapshot.schema == SCHEMA)
         .and_then(|snapshot| usable(&snapshot.models))
         .unwrap_or_default()
 }

@@ -1,0 +1,249 @@
+version 4, shape d22f416aa345
+
+Account #[serde(from="Kind", into="Kind")]
+Account::Cli
+Account::Held (AccountId)
+AccountId #[serde(transparent)]
+AccountId holds (String)
+Annotation
+Annotation.capture: Capture
+Annotation.comment: String
+Annotation.drawings: Vec<Drawing>
+Annotation.id: String
+Annotation.original: Option<PathBuf> #[serde(default)]
+Annotation.original_sha256: Option<String> #[serde(default)]
+Annotation.pixel_height: Option<u32> #[serde(default)]
+Annotation.pixel_width: Option<u32> #[serde(default)]
+BlockId #[serde(from="StoredBlockId", into="StoredBlockId")]
+BlockId.line: u64
+BlockId.nth: u32
+Capture
+Capture.document: Document
+Capture.native_generation: u64
+Capture.selection: Selection
+Capture.url: String
+Capture.viewport: Viewport
+Document
+Document.generation: u64
+Document.tab: TabId
+DraftContent
+DraftContent.annotations: Vec<Annotation>
+DraftContent.chips: Vec<String>
+DraftContent.files: Vec<PathBuf>
+DraftContent.local: Vec<PathBuf> #[serde(default, skip_serializing_if="Vec::is_empty")]
+DraftContent.marked: Vec<MarkedImage> #[serde(default, skip_serializing_if="Vec::is_empty")]
+DraftContent.replies: Vec<Reply>
+DraftContent.review: Vec<ReviewNote>
+DraftContent.text: String
+DraftContent.uploaded: Vec<(PathBuf, PathBuf)> #[serde(default, skip_serializing_if="Vec::is_empty")]
+DraftTarget
+DraftTarget::Branch
+DraftTarget::Branch.name: String
+DraftTarget::Existing
+DraftTarget::Existing.branch: String
+DraftTarget::Existing.path: PathBuf
+DraftTarget::Main
+DraftTarget::New
+DraftTarget::NewBranch
+Drawing #[serde(tag="kind", rename_all="snake_case")]
+Drawing::Arrow
+Drawing::Arrow.from: Point
+Drawing::Arrow.ink: Ink
+Drawing::Arrow.to: Point
+Drawing::Ellipse
+Drawing::Ellipse.bounds: Rect
+Drawing::Ellipse.ink: Ink
+Drawing::Line
+Drawing::Line.from: Point
+Drawing::Line.ink: Ink
+Drawing::Line.to: Point
+Drawing::Pen
+Drawing::Pen.ink: Ink
+Drawing::Pen.points: Vec<Point>
+Drawing::Rectangle
+Drawing::Rectangle.bounds: Rect
+Drawing::Rectangle.ink: Ink
+Drawing::Step
+Drawing::Step.at: Point
+Drawing::Step.ink: Ink
+Drawing::Step.number: u32
+Drawing::Text
+Drawing::Text.at: Point
+Drawing::Text.ink: Ink
+Drawing::Text.text: String
+Drawing::Unknown #[serde(other)]
+ElementContext
+ElementContext.bounds_css: Rect
+ElementContext.name: Option<String>
+ElementContext.role: Option<String>
+ElementContext.selector_hint: Option<String>
+ElementContext.tag: String
+ElementContext.text: Option<String>
+ElementTarget
+ElementTarget.element: PickedElement
+ElementTarget.id: String
+ElementTarget.rect: Rect
+FreshDraft
+FreshDraft.binding: SavedBinding
+FreshDraft.content: DraftContent
+Ink
+Ink.color: String
+Ink.width: f64
+Kind #[serde(tag="kind", rename_all="snake_case")]
+Kind::Cli
+Kind::Held
+Kind::Held.id: AccountId
+LiveFeedback #[serde(rename_all="camelCase")]
+LiveFeedback.bounds: Rect
+LiveFeedback.comment: String
+LiveFeedback.created_at: String
+LiveFeedback.elements: Vec<ElementTarget>
+LiveFeedback.id: String
+LiveFeedback.page_title: Option<String>
+LiveFeedback.page_url: String
+LiveFeedback.regions: Vec<RegionTarget>
+LiveFeedback.screenshot: LiveScreenshot
+LiveFeedback.strokes: Vec<StrokeTarget>
+LiveFeedback.style_changes: Vec<StyleChange>
+LiveScreenshot #[serde(tag="kind", rename_all="snake_case")]
+LiveScreenshot::Captured
+LiveScreenshot::Captured.crop: Rect
+LiveScreenshot::Unavailable
+LiveScreenshot::Unavailable.reason: String
+MachineKey #[serde(transparent)]
+MachineKey holds (Option<String>)
+MarkedImage
+MarkedImage.drawings: Vec<Drawing>
+MarkedImage.file: PathBuf
+MarkedImage.local: bool
+MarkedImage.original: PathBuf
+MarkedImage.under: PathBuf
+NoteReply
+NoteReply.other: Option<String>
+NoteReply.text: String
+NoteRev
+NoteRev::Commit
+NoteRev::Commit.newest: String
+NoteRev::Commit.oldest: String
+NoteRev::Worktree
+NoteSide
+NoteSide::New
+NoteSide::Old
+PickedElement #[serde(rename_all="camelCase")]
+PickedElement.component_name: Option<String>
+PickedElement.html_preview: String
+PickedElement.page_title: Option<String>
+PickedElement.page_url: String
+PickedElement.picked_at: String
+PickedElement.selector: Option<String>
+PickedElement.source: Option<SourceFrame>
+PickedElement.stack: Vec<SourceFrame>
+PickedElement.styles: String
+PickedElement.tag_name: String
+Point
+Point.x: f64
+Point.y: f64
+ProjectId #[serde(transparent)]
+ProjectId holds (u64)
+Provider #[serde(rename_all="lowercase")]
+Provider::Claude
+Provider::Codex
+Provider::Gemini
+Provider::Grok
+ProviderChoice
+ProviderChoice.model: Option<String>
+ProviderChoice.provider: Provider
+Rect
+Rect.height: f64
+Rect.width: f64
+Rect.x: f64
+Rect.y: f64
+RegionTarget
+RegionTarget.id: String
+RegionTarget.rect: Rect
+Reply
+Reply.quote: String
+Reply.selector: Option<Selector> #[serde(default, skip_serializing_if="Option::is_none")]
+Reply.source: Option<Source> #[serde(default, skip_serializing_if="Option::is_none")]
+Reply.text: String
+ReviewNote
+ReviewNote.diff_anchored: bool
+ReviewNote.end: u32
+ReviewNote.file: String
+ReviewNote.gone: bool #[serde(default, skip_serializing_if="std::ops::Not::not")]
+ReviewNote.lines: String
+ReviewNote.replies: Vec<NoteReply>
+ReviewNote.rev: NoteRev
+ReviewNote.side: NoteSide
+ReviewNote.start: u32
+ReviewNote.text: String
+SavedBinding
+SavedBinding.effort: Option<String>
+SavedBinding.machine: MachineKey #[serde(default)]
+SavedBinding.permission_mode: Option<String> #[serde(default, skip_serializing_if="Option::is_none")]
+SavedBinding.pin: Option<Account> #[serde(default, skip_serializing_if="Option::is_none")]
+SavedBinding.project: ProjectId
+SavedBinding.provider: ProviderChoice
+SavedBinding.target: DraftTarget
+SavedThread
+SavedThread.machine: MachineKey
+SavedThread.thread: ThreadId
+Selection #[serde(tag="kind", rename_all="snake_case")]
+Selection::Element
+Selection::Element.context: ElementContext
+Selection::Live
+Selection::Live.feedback: LiveFeedback
+Selection::Region
+Selection::Region.height: f64
+Selection::Region.width: f64
+Selection::Region.x: f64
+Selection::Region.y: f64
+Selection::Unknown #[serde(other)]
+Selector
+Selector.end: usize
+Selector.part: usize
+Selector.prefix: String
+Selector.start: usize
+Selector.suffix: String
+Source
+Source.block: BlockId
+Source.thread: ThreadId
+SourceFrame #[serde(rename_all="camelCase")]
+SourceFrame.column_number: Option<u32>
+SourceFrame.file_name: Option<String>
+SourceFrame.function_name: Option<String>
+SourceFrame.line_number: Option<u32>
+StepStatus
+StepStatus::Completed
+StepStatus::InProgress
+StepStatus::Pending
+Stored
+Stored.fresh: Vec<FreshDraft>
+Stored.threads: Vec<StoredThread>
+Stored.version: u32
+StoredBlockId #[serde(untagged)]
+StoredBlockId::Begun (u64, u32)
+StoredBlockId::Counted (u32)
+StoredThread
+StoredThread.content: DraftContent
+StoredThread.thread: SavedThread
+StrokeTarget
+StrokeTarget.bounds: Rect
+StrokeTarget.color: String
+StrokeTarget.id: String
+StrokeTarget.points: Vec<Point>
+StrokeTarget.width: f64
+StyleChange #[serde(rename_all="camelCase")]
+StyleChange.previous_value: String
+StyleChange.property: String
+StyleChange.selector: Option<String>
+StyleChange.target_id: String
+StyleChange.value: String
+TabId #[serde(transparent)]
+TabId holds (u64)
+ThreadId #[serde(transparent)]
+ThreadId holds (u64)
+Viewport
+Viewport.device_scale: f64
+Viewport.height_css: f64
+Viewport.width_css: f64

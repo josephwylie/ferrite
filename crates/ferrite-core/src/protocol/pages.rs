@@ -28,7 +28,8 @@ pub struct HistoryShape {
 impl HistoryShape {
     /// The only one this build speaks. Raise `pages` with any change to what
     /// an `Opening`, a `Question`, an `Answer` or a `WireHeard` is, or to what
-    /// a `Place` in one counts from.
+    /// a `Place` in one counts from. `scripts/check_versioned_shapes.py` fails
+    /// until it is.
     pub const OURS: Self = Self { pages: 3, log: SCHEMA_VERSION };
 
     /// Why a client that says `capabilities` and speaks `theirs` is not let
