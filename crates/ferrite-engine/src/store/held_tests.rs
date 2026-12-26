@@ -63,10 +63,12 @@ fn a_held_prompt_is_in_the_log_until_something_becomes_of_it() {
 }
 
 /// A prompt's agent waits for its sync, which starts as soon as the line is
-/// written: none is left for the worker's next look, half a second on.
+/// written: none is left for the worker's next look of its own, half a second
+/// on. Here it takes none, so one that is left is never synced.
 #[test]
 fn a_held_prompt_is_synced_as_soon_as_it_is_written() {
     let store = Store::open(scratch("held-at-once")).unwrap();
+    store.faults().no_sweep.store(true, Ordering::Relaxed);
     let (_id, mut writer) = store.create(Provider::Claude, None, main()).unwrap();
     // Whoever asks after the log meanwhile makes its writer hold it longer.
     let (log, over) = (writer.log.clone(), std::sync::Arc::new(AtomicBool::new(false)));
@@ -76,16 +78,17 @@ fn a_held_prompt_is_synced_as_soon_as_it_is_written() {
             log.wake();
         }
     });
-    let late = (0..200)
-        .filter(|prompt| {
-            let asked = std::time::Instant::now();
-            hold(&mut writer, &format!("prompt-{prompt}"), &[]);
-            asked.elapsed() >= std::time::Duration::from_millis(400)
-        })
-        .count();
+    let left = (0..200).find(|prompt| {
+        let held = writer.hold_prompt(&format!("prompt-{prompt}"), "its text", Vec::new(), None).unwrap();
+        let lost = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while held.poll().is_none() && std::time::Instant::now() < lost {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        !matches!(held.poll(), Some(Ok(())))
+    });
     over.store(true, Ordering::Relaxed);
     asks.join().unwrap();
-    assert!(late <= 2, "{late} of 200 waited, which a busy drive does not explain");
+    assert_eq!(left, None, "this prompt was left for a look the worker takes unasked");
 }
 
 /// A long Thread opens at its newest page; a rewind and a reset take what was

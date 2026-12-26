@@ -321,6 +321,8 @@ pub struct Faults {
     pub sync_delay: std::sync::Mutex<std::time::Duration>,
     /// Fail every sync the worker runs.
     pub fail_sync: std::sync::atomic::AtomicBool,
+    /// The worker looks only when it is asked to.
+    pub no_sweep: std::sync::atomic::AtomicBool,
     /// Fail syncing a marker once it is made.
     pub fail_marker: std::sync::atomic::AtomicBool,
     /// Panic whoever writes a log.

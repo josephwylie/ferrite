@@ -55,6 +55,15 @@ impl Queue {
     }
 }
 
+/// `SWEEP`, unless a test has the worker look only when asked.
+fn sweeps_every(_shared: &Weak<Shared>) -> Duration {
+    #[cfg(any(test, feature = "test-support"))]
+    if _shared.upgrade().is_some_and(|shared| shared.faults.no_sweep.load(std::sync::atomic::Ordering::Relaxed)) {
+        return Duration::MAX;
+    }
+    SWEEP
+}
+
 impl Worker {
     /// Wait for the worker's next pass, or `timeout`. Holds no log.
     pub(super) fn wait_pass(&self, timeout: Duration) {
@@ -145,7 +154,7 @@ impl Worker {
                 if !queue.dirty {
                     queue = self
                         .wake
-                        .wait_timeout(queue, SWEEP)
+                        .wait_timeout(queue, sweeps_every(&shared))
                         .unwrap_or_else(PoisonError::into_inner)
                         .0;
                 }
