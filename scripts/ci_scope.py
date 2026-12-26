@@ -56,13 +56,17 @@ class Package:
 
 
 # Where a member's tests run, by its folder: Ferrite's crates on every
-# platform, the vendored framework crates on macOS only, in their own run
-# with test features. The perf harness is in no test run: its one test is a
+# platform, the vendored framework crates on Linux and macOS, in their own
+# run with test features. The perf harness is in no test run: its one test is a
 # perf run, and building it beside the crates would turn its features (test
 # support, the headless window) on in their test builds. The checks
 # type-check it. A member in no class fails, so a new kind of crate is
 # placed on purpose.
 CLASSES = {"crates/": "packages", "vendor/": "vendored", "scripts/bench/": "bench"}
+
+# The vendored crates that build for one platform alone, and which: any other
+# platform's build of one is empty.
+PLATFORM_CRATES = {"gpui-pre-apple": "macOS", "gpui-pre-macos": "macOS", "gpui-pre-windows": "Windows"}
 
 # A file a Rust source embeds or takes as a module, by its literal path or a
 # `concat!`'s first piece. Each is relative to the source's folder.
@@ -285,12 +289,13 @@ def rule(path: str) -> str | None:
     return None
 
 
-def mac_specific(path: str, vendored: bool, macos_code: bool) -> str | None:
-    """Why a PR that changes a member's `path` needs the macOS job, or None.
-    The Windows jobs run every other test and check a PR selects, and a push
-    to main runs macOS for all of it."""
+def mac_specific(path: str, owners: set[str], selects: str | None, macos_code: bool) -> str | None:
+    """Why a PR that changes `path`, of the members `owners`, needs the macOS
+    job, or None. The Windows and Linux jobs run every other test and check a
+    PR selects, and a push to main runs macOS for all of it."""
     for needed, why in (
-        (vendored, "only macOS runs the vendored tests"),
+        (selects in (SHARED, UNCLASSIFIED) and not path.startswith("vendor/"), "the macOS job may read it"),
+        (any(PLATFORM_CRATES.get(name) == "macOS" for name in owners), "only macOS builds this crate"),
         (path.endswith((".sh", ".plist", ".icns", ".metal", ".m", ".swift")), "no Windows test reads this kind of file"),
         (macos_code, "code Windows does not build"),
     ):
@@ -330,7 +335,8 @@ def with_dependants(packages: dict[str, Package], names: set[str]) -> set[str]:
 def select(packages: dict[str, Package], paths: list[str], full: bool = False, browser: bool = False,
            macos: bool = False, vendored_builds: bool = True, macos_code: frozenset[str] = frozenset()) -> dict:
     """What ci.yml checks for a change to `paths`: on Windows always, on Linux
-    the tests of each crate that draws nothing, and on macOS for a `full` run,
+    the tests of each crate that draws nothing (`linux`) and of the vendored
+    crates that are no one platform's (`linux_vendored`), and on macOS for a `full` run,
     for all that is selected (`macos`, a push to main) or for a Mac-specific
     change. `vendored_builds` is whether a
     changed Cargo.lock or root Cargo.toml changes what the vendored crates
@@ -343,7 +349,7 @@ def select(packages: dict[str, Package], paths: list[str], full: bool = False, b
     needs_macos = bool(inputs)
     for path in paths:
         owners = {name for name, package in packages.items() if package.reads(path)}
-        selects = rule(path) or (None if owners else UNCLASSIFIED)
+        named = selects = rule(path) or (None if owners else UNCLASSIFIED)
         if selects in (None, NOTHING) and any(packages[name].run == "vendored" for name in owners):
             selects = VENDORED
         if selects == DEPENDENCIES and vendored_builds:
@@ -353,7 +359,7 @@ def select(packages: dict[str, Package], paths: list[str], full: bool = False, b
         if selects not in (None, NOTHING):
             inputs.add(selects)
             reasons.add(f"{selects}: {path}")
-        if (owners or selects in EVERYTHING) and (why := mac_specific(path, selects in EVERYTHING, path in macos_code)):
+        if (owners or selects in EVERYTHING) and (why := mac_specific(path, owners, named, path in macos_code)):
             needs_macos = True
             reasons.add(f"macOS: {why}: {path}")
     # An input no rule knows may be one only the packaged run reads.
@@ -375,6 +381,7 @@ def select(packages: dict[str, Package], paths: list[str], full: bool = False, b
         "macos": needs_macos or (macos and both),
         **runs,
         "linux": [name for name in runs["packages"] if name not in drawing],
+        "linux_vendored": [name for name in runs["vendored"] if name not in PLATFORM_CRATES],
         "decisions": {name: name in selected for name in sorted(packages)},
         "reasons": sorted(reasons) or ["nothing this workflow checks changed"],
     }
@@ -456,7 +463,7 @@ def changed_macos_code(root: Path, base: str, head: str, paths: list[str]) -> fr
     found = set()
     readers = [cache(partial(shown, root, revision)) for revision in (base, head)]
     for path in paths:
-        if path.startswith("vendor/") or not path.endswith((".rs", "/Cargo.toml")):
+        if not path.endswith((".rs", "/Cargo.toml")):
             continue
         before, after = (left_out(path, read) for read in readers)
         if not before | after:
@@ -522,7 +529,7 @@ def main() -> None:
         with args.github_output.open("a") as output:
             for name in ("browser", "checks", "macos"):
                 output.write(f"{name}={str(result[name]).lower()}\n")
-            for name in ("packages", "linux", "vendored"):
+            for name in ("packages", "linux", "vendored", "linux_vendored"):
                 output.write(f"{name}={' '.join(result[name])}\n")
 
 
