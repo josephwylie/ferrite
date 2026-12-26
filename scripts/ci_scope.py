@@ -300,7 +300,7 @@ def mac_specific(path: str, owners: set[str], selects: str | None, macos_code: b
          "no Windows test reads this kind of file"),
         # Whichever crate or line it is: which ones the Mac build alone has is not computed.
         (path.endswith(("Cargo.lock", "/Cargo.toml", "/build.rs")), "it can change the Mac build alone"),
-        (macos_code, "code no other job builds"),
+        (macos_code, "no other job builds it or what reads it"),
     ):
         if needed:
             return why
@@ -351,7 +351,8 @@ def select(packages: dict[str, Package], paths: list[str], full: bool = False, b
     on macOS for a `full` run, for all that is selected (`macos`, a push to
     main) or for a Mac-specific change. `vendored_builds` is whether a changed
     Cargo.lock or root Cargo.toml changes what the vendored crates build from.
-    `macos_code` are the paths whose change is in code that no other job builds."""
+    `macos_code` are the paths whose change is in code that no other job
+    builds, or in a file that only such code reads."""
     check_boundaries(packages)
     selected = set()
     inputs = {SHARED} if full or not paths else set()
@@ -467,22 +468,50 @@ def shown(root: Path, revision: str, path: str) -> str | None:
 HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", re.MULTILINE)
 
 
+def readers(root: Path, revision: str, path: str, folders: list[str]) -> dict[str, set[int]]:
+    """The lines of Rust that name the file `path`, by source under `folders`.
+    One a comment names does not count. A source may leave the ending out."""
+    name, stem = re.escape(Path(path).name), re.escape(Path(path).stem)
+    named = re.compile(rf'(?<![\w.-]){name}(?![\w-])|["/]{stem}"')
+    found = {}
+    result = subprocess.run(["git", "grep", "-nzF", "-e", Path(path).stem, revision, "--", *(f"{folder}/*.rs" for folder in folders)],
+                            cwd=root, stdout=subprocess.PIPE)
+    if result.returncode > 1:  # 1 is no match
+        result.check_returncode()
+    for hit in result.stdout.decode(errors="replace").splitlines():
+        source, line, text = hit.split("\0", 2)
+        if named.search(text) and not text.lstrip().startswith("//"):
+            found.setdefault(source.removeprefix(f"{revision}:"), set()).add(int(line))
+    return found
+
+
 def changed_macos_code(root: Path, base: str, head: str, paths: list[str], packages: dict[str, Package]) -> frozenset[str]:
     """The `paths` whose diff adds or removes a line that no other job of a PR
-    builds: Windows leaves it out, and so does Linux or it tests no such crate."""
-    base = fork(root, base, head)
+    builds, since Windows leaves it out, and so does Linux or it tests no such
+    crate. A file that is not Rust is one where each line that names it is."""
+    revisions = {revision: cache(partial(shown, root, revision)) for revision in (fork(root, base, head), head)}
     on_linux = linux_tested(packages)
+
+    def owners(path: str) -> set[str]:
+        return {name for name, package in packages.items() if package.reads(path)}
+
+    @cache
+    def alone(path: str, revision: str) -> set[int]:
+        return left_out(path, revisions[revision], linux=bool(owners(path)) and owners(path) <= on_linux)
+
     found = set()
-    readers = [cache(partial(shown, root, revision)) for revision in (base, head)]
     for path in paths:
         if not path.endswith(".rs"):
+            folders = [packages[name].directory for name in owners(path)]
+            for revision in revisions if folders else ():
+                named = readers(root, revision, path, folders)
+                if named and all(lines <= alone(source, revision) for source, lines in named.items()):
+                    found.add(path)
             continue
-        owners = {name for name, package in packages.items() if package.reads(path)}
-        linux = bool(owners) and owners <= on_linux
-        before, after = (left_out(path, read, linux) for read in readers)
+        before, after = (alone(path, revision) for revision in revisions)
         if not before | after:
             continue
-        diff = subprocess.run(["git", "diff", "--unified=0", "--no-renames", "--no-color", base, head, "--", path],
+        diff = subprocess.run(["git", "diff", "--unified=0", "--no-renames", "--no-color", *revisions, "--", path],
                               cwd=root, check=True, stdout=subprocess.PIPE).stdout.decode(errors="replace")
         for hunk in HUNK.finditer(diff):
             for start, count, lines in ((hunk[1], hunk[2], before), (hunk[3], hunk[4], after)):
