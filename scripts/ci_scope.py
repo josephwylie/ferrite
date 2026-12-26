@@ -147,6 +147,11 @@ WINDOW_CHAIN = ("ferrite-client", "ferrite-ui", "ferrite-terminal", "ferrite-pan
                 "ferrite-cockpit")
 
 
+def draws(dependency: str) -> bool:
+    """Whether a crate is the GPUI stack's, which builds on a window system's libraries."""
+    return dependency == "gpui" or dependency.startswith("gpui-")
+
+
 def check_boundaries(packages: dict[str, Package]) -> None:
     for source in ("ferrite-core", "ferrite-engine", "ferrite-frame"):
         if source not in packages:
@@ -155,7 +160,7 @@ def check_boundaries(packages: dict[str, Package]) -> None:
     # libraries are (ADR 0026).
     for source in ("ferrite-core", "ferrite-engine", "ferrite-client", "ferrite-server"):
         if source in packages:
-            forbid(packages, source, lambda name: name == "gpui" or name.startswith("gpui-"), "dependencies")
+            forbid(packages, source, draws, "dependencies")
     # The Server holds no window model (ADR 0049); its tests drive one.
     if "ferrite-server" in packages:
         forbid(packages, "ferrite-server", lambda name: name == "ferrite-client", "runtime")
@@ -313,11 +318,21 @@ def browser_input(path: str) -> bool:
             or (path.startswith(("crates/", "scripts/")) and "browser" in path))
 
 
+def with_dependants(packages: dict[str, Package], names: set[str]) -> set[str]:
+    """`names` and every member that depends on one, itself or through others."""
+    while True:
+        expanded = names | {name for name, package in packages.items() if package.dependencies & names}
+        if expanded == names:
+            return names
+        names = expanded
+
+
 def select(packages: dict[str, Package], paths: list[str], full: bool = False, browser: bool = False,
            macos: bool = False, vendored_builds: bool = True, macos_code: frozenset[str] = frozenset()) -> dict:
-    """What ci.yml checks for a change to `paths`: on Windows always, and on
-    macOS too for a `full` run, for all that is selected (`macos`, a push to
-    main) or for a Mac-specific change. `vendored_builds` is whether a
+    """What ci.yml checks for a change to `paths`: on Windows always, on Linux
+    the tests of each crate that draws nothing, and on macOS for a `full` run,
+    for all that is selected (`macos`, a push to main) or for a Mac-specific
+    change. `vendored_builds` is whether a
     changed Cargo.lock or root Cargo.toml changes what the vendored crates
     build from. `macos_code` are the paths whose change is in code a Windows
     build leaves out."""
@@ -348,21 +363,18 @@ def select(packages: dict[str, Package], paths: list[str], full: bool = False, b
     elif DEPENDENCIES in inputs:
         selected = {name for name, package in packages.items() if package.run != "vendored"}
     else:
-        while True:
-            dependants = {name for name, package in packages.items() if package.dependencies & selected}
-            expanded = selected | dependants
-            if expanded == selected:
-                break
-            selected = expanded
+        selected = with_dependants(packages, selected)
     runs = {run: [] for run in CLASSES.values()}
     for name in sorted(selected):
         runs[packages[name].run].append(name)
+    drawing = with_dependants(packages, {name for package in packages.values() for name in package.dependencies if draws(name)})
     both = bool(selected) or CHECKS in inputs
     return {
         "browser": browser,
         "checks": both or WINDOWS in inputs,
         "macos": needs_macos or (macos and both),
         **runs,
+        "linux": [name for name in runs["packages"] if name not in drawing],
         "decisions": {name: name in selected for name in sorted(packages)},
         "reasons": sorted(reasons) or ["nothing this workflow checks changed"],
     }
@@ -510,7 +522,7 @@ def main() -> None:
         with args.github_output.open("a") as output:
             for name in ("browser", "checks", "macos"):
                 output.write(f"{name}={str(result[name]).lower()}\n")
-            for name in ("packages", "vendored"):
+            for name in ("packages", "linux", "vendored"):
                 output.write(f"{name}={' '.join(result[name])}\n")
 
 
