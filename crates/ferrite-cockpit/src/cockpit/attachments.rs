@@ -346,6 +346,14 @@ impl Drop for CancelUpload {
 }
 
 impl CockpitView {
+    /// ⌘U: the `+` menu's `Add files or photos`, on the focused Pane.
+    pub(super) fn attach_to_thread(&mut self, _: Keyed, _: &AttachFiles, _: &mut Window, cx: &mut Context<Self>) {
+        let index = self.focused(cx);
+        if self.panes.get(index).is_some_and(|pane| pane.read(cx).is_main()) {
+            self.attach_files(index, false, cx);
+        }
+    }
+
     /// The `+` menu's file or folder picker, its picks staged on this
     /// Pane's Composer as a drop or a paste stages them.
     pub(super) fn attach_files(&mut self, index: usize, folders: bool, cx: &mut Context<Self>) {
@@ -365,12 +373,9 @@ impl CockpitView {
         .detach();
     }
 
-    /// ⌘V anywhere in the window lands in the focused Pane's Composer.
-    /// The Composer's own Paste runs first while it holds the keyboard;
-    /// this is the fallback for when a click in the transcript — a drag
-    /// to select, a tool row — took the keyboard away: pasted text or files
-    /// go where the operator is about to type, and the keyboard follows.
-    pub(super) fn paste_into_composer(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
+    /// ⌘V with the keyboard in no text field: the line open in the sidebar
+    /// or the palette has it, else the focused Pane's Composer.
+    pub(super) fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(line) = self.nav_view.read(cx).snooze_line().cloned() {
             if let Some(item) = cx.read_from_clipboard() {
                 line.update(cx, |line, cx| line.paste_item(item, cx));
@@ -385,6 +390,17 @@ impl CockpitView {
             }
             return;
         }
+        match self.keyed(cx) {
+            Some(keyed) => self.paste_into_composer(keyed, window, cx),
+            None => cx.propagate(),
+        }
+    }
+
+    /// The Composer's own Paste runs first while it holds the keyboard;
+    /// this is the fallback for when a click in the transcript — a drag
+    /// to select, a tool row — took the keyboard away: pasted text or files
+    /// go where the operator is about to type, and the keyboard follows.
+    fn paste_into_composer(&mut self, _: Keyed, window: &mut Window, cx: &mut Context<Self>) {
         if self.panes.get(self.focused(cx)).is_none_or(|pane| !pane.read(cx).is_main()) {
             return;
         }

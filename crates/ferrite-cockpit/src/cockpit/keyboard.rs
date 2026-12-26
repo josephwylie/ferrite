@@ -1,9 +1,30 @@
-//! The focus pump's one rule for text fields (`render`): it never takes the
-//! keyboard from a field the operator is typing in. A new field needs no
-//! word in the pump; being a Composer is enough.
+//! Whose keys they are: the Pane they act on, and what stands over it.
+//!
+//! `layers` is the one list of what can cover the Thread. A new cover is a
+//! line there, and every key that acts on the Thread stands down under it.
+//! Such a key takes a `Keyed`, which only this module makes.
+//!
+//! The focus pump's one rule for text fields (`render`) is here too: it
+//! never takes the keyboard from a field the operator is typing in. A new
+//! field needs no word in the pump; being a Composer is enough.
 
 use super::popups::Back;
 use super::*;
+
+/// The Thread has the keys: nothing covers it. A key that acts on the Thread
+/// takes one, so it cannot be listened for without asking.
+pub(super) struct Keyed(());
+
+/// The root's handler for a key that acts on the Thread. With the Thread
+/// covered the key goes on, to what covers it.
+pub(super) fn on_thread<A>(
+    act: impl Fn(&mut CockpitView, Keyed, &A, &mut Window, &mut Context<CockpitView>),
+) -> impl Fn(&mut CockpitView, &A, &mut Window, &mut Context<CockpitView>) {
+    move |view, action, window, cx| match view.keyed(cx) {
+        Some(keyed) => act(view, keyed, action, window, cx),
+        None => cx.propagate(),
+    }
+}
 
 /// What the rule remembers from the frame before. Private to this module,
 /// so the pump's one call a frame is the only thing that moves it.
@@ -97,6 +118,25 @@ impl CockpitView {
         let float = palette.or(self.floats.shortcuts.as_ref().map(Entity::entity_id));
         let covers = [destination, sheet, float].into_iter().flatten().map(Layer::Cover);
         std::iter::once(Layer::Board(pane)).chain(covers).collect()
+    }
+
+    /// Something stands over the focused Thread, so the keys that act on it
+    /// or walk it do nothing to it. A Factory drawing that Thread as its
+    /// Worker or Coordinator does not cover it.
+    pub(super) fn thread_covered(&self, cx: &gpui::App) -> bool {
+        let Some(Layer::Cover(top)) = self.layers(cx).pop() else {
+            return false;
+        };
+        let drawn = self
+            .factory()
+            .filter(|factory| factory.entity_id() == top)
+            .and_then(|_| self.factory_worker_drawn(cx));
+        drawn.is_none_or(|drawn| self.focused_thread(cx) != Some(drawn))
+    }
+
+    /// The keys, for one that acts on the Thread: none while it is covered.
+    pub(super) fn keyed(&self, cx: &gpui::App) -> Option<Keyed> {
+        (!self.thread_covered(cx)).then_some(Keyed(()))
     }
 
     /// What comes over the Thread ends a line being edited in the sidebar,
