@@ -224,6 +224,7 @@ def shipped(package: Package, requested: frozenset[str]) -> list[tuple[str, froz
 
 # What a path selects in ci.yml, beyond the members that read it.
 SHARED = "shared input"  # every package and check, the vendored ones too
+DEPENDENCIES = "dependency input"  # as a shared input, but the vendored crates only when `vendored_builds_change`
 UNCLASSIFIED = "unclassified input"  # as a shared input
 VENDORED = "read by a vendored crate"  # as vendored code: its dependants are not workspace edges
 CHECKS = "macOS checks input"  # the app build, visual-reference, CEF and raw-press checks
@@ -238,7 +239,8 @@ RULES = (
     # selector deciding what a change runs. Vendored members reach Ferrite
     # through crates.io packages such as gpui-kit, so their dependants are
     # not workspace edges.
-    ("Cargo.toml", SHARED), ("Cargo.lock", SHARED), ("rust-toolchain", SHARED), ("rust-toolchain.toml", SHARED),
+    ("Cargo.toml", DEPENDENCIES), ("Cargo.lock", DEPENDENCIES),
+    ("rust-toolchain", SHARED), ("rust-toolchain.toml", SHARED),
     (".cargo/", SHARED), (".config/", SHARED), ("vendor/", SHARED), (".github/workflows/ci.yml", SHARED),
     ("scripts/ci_scope.py", SHARED),
     # A script a check here runs, or one it reads or calls, selects that
@@ -293,9 +295,11 @@ def browser_input(path: str) -> bool:
 
 
 def select(packages: dict[str, Package], paths: list[str], full: bool = False, browser: bool = False,
-           windows: bool = False) -> dict:
+           windows: bool = False, vendored_builds: bool = True) -> dict:
     """What ci.yml checks for a change to `paths`. `full` selects everything
-    and Windows; `windows` runs the Windows checks for what is selected."""
+    and Windows; `windows` runs the Windows checks for what is selected.
+    `vendored_builds` is whether a changed Cargo.lock or root Cargo.toml
+    changes what the vendored crates build from."""
     check_boundaries(packages)
     selected = set()
     inputs = {SHARED} if full or not paths else set()
@@ -305,6 +309,8 @@ def select(packages: dict[str, Package], paths: list[str], full: bool = False, b
         selects = rule(path) or (None if owners else UNCLASSIFIED)
         if selects in (None, NOTHING) and any(packages[name].run == "vendored" for name in owners):
             selects = VENDORED
+        if selects == DEPENDENCIES and vendored_builds:
+            selects = SHARED
         selected.update(owners)
         reasons.update(f"changed member: {name}" for name in owners)
         if selects not in (None, NOTHING):
@@ -314,6 +320,8 @@ def select(packages: dict[str, Package], paths: list[str], full: bool = False, b
     browser = browser or not paths or UNCLASSIFIED in inputs or any(map(browser_input, paths))
     if inputs & {SHARED, UNCLASSIFIED, VENDORED}:
         selected = set(packages)
+    elif DEPENDENCIES in inputs:
+        selected = {name for name, package in packages.items() if package.run != "vendored"}
     else:
         while True:
             dependants = {name for name, package in packages.items() if package.dependencies & selected}
@@ -366,6 +374,52 @@ def changed_paths(root: Path, base: str, head: str) -> list[str]:
     return [path for path in paths if path]
 
 
+def locked(lock: str, members: list[str]) -> set:
+    """The Cargo.lock entries that `members` build from, each with the entries
+    its dependencies resolve to."""
+    entries = {}
+    for entry in tomllib.loads(lock).get("package", []):
+        entries.setdefault(entry["name"], []).append(entry)
+
+    def identity(entry: dict) -> tuple:
+        return tuple(entry.get(key) for key in ("name", "version", "source", "checksum"))
+
+    def resolve(dependency: str) -> dict:
+        # "name", then its version and "(source)" where the name alone is not one entry.
+        name, version, source, *_ = [*dependency.split(" "), "", ""]
+        return next(entry for entry in entries[name]
+                    if version in ("", entry["version"]) and source in ("", f"({entry.get('source')})"))
+
+    pending = [entry for name in members for entry in entries.get(name, []) if "source" not in entry]
+    found = {}
+    while pending:
+        entry = pending.pop()
+        if identity(entry) not in found:
+            dependencies = [resolve(dependency) for dependency in entry.get("dependencies", [])]
+            found[identity(entry)] = frozenset(map(identity, dependencies))
+            pending.extend(dependencies)
+    return set(found.items())
+
+
+def vendored_builds_change(root: Path, base: str, head: str, packages: dict[str, Package]) -> bool:
+    """Whether Cargo.lock or the root Cargo.toml changed in what the vendored
+    crates build from: an entry they reach, or any setting of the manifest.
+    A file missing on either side counts as a change."""
+    fork = subprocess.run(["git", "merge-base", base, head], cwd=root, check=True, capture_output=True, text=True).stdout.strip()
+
+    def read(revision: str, path: str) -> str | None:
+        shown = subprocess.run(["git", "show", f"{revision}:{path}"], cwd=root, capture_output=True)
+        return shown.stdout.decode() if shown.returncode == 0 else None
+
+    locks = [read(revision, "Cargo.lock") for revision in (fork, head)]
+    manifests = [read(revision, "Cargo.toml") for revision in (fork, head)]
+    if None in locks + manifests:
+        return True
+    vendored = [name for name, package in packages.items() if package.run == "vendored"]
+    return (tomllib.loads(manifests[0]) != tomllib.loads(manifests[1])
+            or locked(locks[0], vendored) != locked(locks[1], vendored))
+
+
 def changes_cef_gate(root: Path, base: str, head: str) -> bool:
     """Whether the diff adds or removes a line naming the `cef` or `browser-smoke` feature."""
     result = subprocess.run(
@@ -395,7 +449,9 @@ def main() -> None:
     base = comparison(root, args.head, args.base, args.checked)
     paths = changed_paths(root, base, args.head) if base else []
     browser = args.browser or (bool(base) and changes_cef_gate(root, base, args.head))
-    result = select(workspace(root), paths, full=args.full or not base, browser=browser, windows=args.windows)
+    packages = workspace(root)
+    result = select(packages, paths, full=args.full or not base, browser=browser, windows=args.windows,
+                    vendored_builds=not base or vendored_builds_change(root, base, args.head, packages))
     print(json.dumps(result, indent=2))
     if args.github_output:
         with args.github_output.open("a") as output:
