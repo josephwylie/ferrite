@@ -315,7 +315,9 @@ class SelectionTests(unittest.TestCase):
         self.assertTrue(result["decisions"]["helper"])
 
 
-class ManifestTests(unittest.TestCase):
+class WorkspaceCase(unittest.TestCase):
+    """A small workspace in its own repository, and what the selector says of it."""
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -330,11 +332,35 @@ renamed = { package = "gpui-kit", version = "1" }
         self.write_package("ferrite-frame")
         self.write_package("ferrite-cockpit")
 
-    def write_package(self, name, dependencies=""):
-        directory = self.root / "crates" / name
+    def write_package(self, name, dependencies="", folder="crates"):
+        directory = self.root / folder / name
         directory.mkdir(parents=True, exist_ok=True)
         (directory / "Cargo.toml").write_text(f'[package]\nname = "{name}"\nversion = "0.1.0"\n{dependencies}')
 
+    def scope(self, *args):
+        output = self.root / "outputs"
+        output.unlink(missing_ok=True)
+        with patch.object(sys, "argv", ["ci_scope.py", "--root", str(self.root), *args, "--github-output", str(output)]), \
+                contextlib.redirect_stdout(io.StringIO()):
+            main()
+        return dict(line.split("=", 1) for line in output.read_text().splitlines())
+
+    EVERYTHING = "ferrite-cockpit ferrite-core ferrite-engine ferrite-frame"
+
+    def git(self, *args):
+        return subprocess.run(["git", *args], cwd=self.root, check=True, capture_output=True, text=True).stdout.strip()
+
+    def commit(self, message):
+        if not (self.root / ".git").exists():
+            self.git("init", "-q")
+            self.git("config", "user.email", "ci-scope@example.invalid")
+            self.git("config", "user.name", "CI scope test")
+        self.git("add", ".")
+        self.git("-c", "commit.gpgsign=false", "commit", "-qm", message)
+        return self.git("rev-parse", "HEAD")
+
+
+class ManifestTests(WorkspaceCase):
     def test_real_workspace_obeys_boundaries(self):
         check_boundaries(workspace(ROOT))
 
@@ -482,16 +508,6 @@ renamed = { package = "helper", path = "crates/helper" }
                 self.assertIn("ferrite-core", select(packages, [path])["packages"])
         self.assertFalse(select(packages, ["skills/other/SKILL.md"])["code"])
 
-    def scope(self, *args):
-        output = self.root / "outputs"
-        output.unlink(missing_ok=True)
-        with patch.object(sys, "argv", ["ci_scope.py", "--root", str(self.root), *args, "--github-output", str(output)]), \
-                contextlib.redirect_stdout(io.StringIO()):
-            main()
-        return dict(line.split("=", 1) for line in output.read_text().splitlines())
-
-    EVERYTHING = "ferrite-cockpit ferrite-core ferrite-engine ferrite-frame"
-
     def test_a_push_checks_everything_since_the_newest_commit_whose_run_succeeded(self):
         frame = self.root / "crates/ferrite-frame/src/lib.rs"
         frame.parent.mkdir()
@@ -533,18 +549,6 @@ renamed = { package = "helper", path = "crates/helper" }
                 main()
         self.assertFalse(output.exists())
 
-    def git(self, *args):
-        return subprocess.run(["git", *args], cwd=self.root, check=True, capture_output=True, text=True).stdout.strip()
-
-    def commit(self, message):
-        if not (self.root / ".git").exists():
-            self.git("init", "-q")
-            self.git("config", "user.email", "ci-scope@example.invalid")
-            self.git("config", "user.name", "CI scope test")
-        self.git("add", ".")
-        self.git("-c", "commit.gpgsign=false", "commit", "-qm", message)
-        return self.git("rev-parse", "HEAD")
-
     def test_renamed_source_to_docs_keeps_deleted_source_in_diff(self):
         source = self.root / "crates/ferrite-core/source.rs"
         source.write_text("fixture")
@@ -572,6 +576,145 @@ renamed = { package = "helper", path = "crates/helper" }
                 contextlib.redirect_stdout(io.StringIO()):
             main()
         self.assertIn("browser=true\n", output.read_text())
+
+
+LOCK = """version = 4
+
+[[package]]
+name = "gpui-pre"
+version = "0.3.3"
+dependencies = ["image", "notify 8.0.0"]
+
+[[package]]
+name = "ferrite-core"
+version = "0.1.0"
+dependencies = ["notify 9.0.0", "serde"]
+
+[[package]]
+name = "image"
+version = "0.25.1"
+source = "registry"
+checksum = "aa"
+dependencies = ["png"]
+
+[[package]]
+name = "png"
+version = "0.18.0"
+source = "registry"
+checksum = "bb"
+
+[[package]]
+name = "notify"
+version = "8.0.0"
+source = "registry"
+checksum = "cc"
+
+[[package]]
+name = "notify"
+version = "9.0.0"
+source = "registry"
+checksum = "dd"
+
+[[package]]
+name = "serde"
+version = "1.0.0"
+source = "registry"
+checksum = "ee"
+"""
+
+
+class DependencyChangeTests(WorkspaceCase):
+    """What a changed Cargo.lock or root Cargo.toml selects, by what each build takes from it."""
+
+    def setUp(self):
+        super().setUp()
+        self.manifest = self.root / "Cargo.toml"
+        self.manifest.write_text('''[workspace]
+members = ["crates/*", "vendor/*"]
+[profile.dev.package.gpui-pre]
+opt-level = 2
+''')
+        self.write_package("gpui-pre", '[dependencies]\nimage = "0.25"\nnotify = "8"\n', "vendor")
+        self.write_package("ferrite-core", '[dependencies]\nnotify = "9"\nserde = "1"\n')
+        self.lock = self.root / "Cargo.lock"
+        self.lock.write_text(LOCK)
+
+    def after(self, path, old, new):
+        """What a change of `old` to `new` in `path` selects."""
+        base = self.commit("base")
+        self.assertIn(old, path.read_text())
+        path.write_text(path.read_text().replace(old, new))
+        self.commit("change")
+        return self.scope("--base", base)
+
+    def test_a_lock_change_no_vendored_crate_uses_leaves_the_vendored_tests_out(self):
+        outputs = self.after(self.lock, 'version = "1.0.0"\nsource = "registry"\nchecksum = "ee"',
+                             'version = "1.0.1"\nsource = "registry"\nchecksum = "ff"')
+        self.assertEqual(outputs["vendored"], "")
+        self.assertEqual(outputs["packages"], self.EVERYTHING)
+        self.assertEqual(outputs["checks"], "true")
+
+    def test_a_dependency_added_to_a_ferrite_crate_leaves_the_vendored_tests_out(self):
+        self.assertEqual(self.after(self.lock, '["notify 9.0.0", "serde"]', '["image", "notify 9.0.0", "serde"]')["vendored"], "")
+
+    def test_a_lock_change_below_a_vendored_crate_selects_the_vendored_tests(self):
+        for what, old, new in [
+            ("a new version of what a dependency needs", 'version = "0.18.0"', 'version = "0.18.1"'),
+            ("new contents", 'checksum = "bb"', 'checksum = "b2"'),
+            ("another source", 'version = "0.18.0"\nsource = "registry"', 'version = "0.18.0"\nsource = "git"'),
+            ("a new dependency", '["image", "notify 8.0.0"]', '["image", "notify 8.0.0", "serde"]'),
+            ("another version already in the tree", '["image", "notify 8.0.0"]', '["image", "notify 9.0.0"]'),
+        ]:
+            with self.subTest(what):
+                self.lock.write_text(LOCK)
+                self.assertEqual(self.after(self.lock, old, new)["vendored"], "gpui-pre")
+
+    def test_an_entry_only_spelled_otherwise_leaves_the_vendored_tests_out(self):
+        # Cargo drops the version from a name once one version is left.
+        nine = '[[package]]\nname = "notify"\nversion = "9.0.0"\nsource = "registry"\nchecksum = "dd"\n'
+        self.lock.write_text(LOCK)
+        base = self.commit("base")
+        self.lock.write_text(LOCK.replace(nine, "").replace('"notify 9.0.0", ', "").replace("notify 8.0.0", "notify"))
+        self.commit("one version left")
+        self.assertEqual(self.scope("--base", base)["vendored"], "")
+
+    def test_a_root_manifest_comment_leaves_the_vendored_tests_out(self):
+        outputs = self.after(self.manifest, "[workspace]", "# Why.\n[workspace]")
+        self.assertEqual(outputs["vendored"], "")
+        self.assertEqual(outputs["packages"], self.EVERYTHING)
+
+    def test_a_root_manifest_setting_selects_the_vendored_tests(self):
+        self.assertEqual(self.after(self.manifest, "opt-level = 2", "opt-level = 1")["vendored"], "gpui-pre")
+
+    def test_a_lock_with_nothing_to_compare_selects_the_vendored_tests(self):
+        self.lock.unlink()
+        base = self.commit("no lock")
+        self.lock.write_text(LOCK)
+        self.commit("add the lock")
+        self.assertEqual(self.scope("--base", base)["vendored"], "gpui-pre")
+
+    def test_another_input_beside_the_lock_still_selects_the_vendored_tests(self):
+        source = self.root / "vendor/gpui-pre/src/lib.rs"
+        source.parent.mkdir()
+        source.write_text("fn paint() {}\n")
+        workflow = self.root / ".github/workflows/ci.yml"
+        workflow.parent.mkdir(parents=True)
+        workflow.write_text("name: CI\n")
+        for path in [source, workflow]:
+            with self.subTest(path=path.name):
+                self.lock.write_text(LOCK)
+                base = self.commit("base")
+                self.lock.write_text(LOCK.replace('checksum = "ee"', 'checksum = "ff"'))
+                path.write_text(path.read_text() + "\n")
+                self.commit("change both")
+                self.assertEqual(self.scope("--base", base)["vendored"], "gpui-pre")
+
+    def test_full_ci_selects_the_vendored_tests_whatever_changed(self):
+        base = self.commit("base")
+        self.lock.write_text(LOCK.replace('checksum = "ee"', 'checksum = "ff"'))
+        self.commit("change")
+        self.assertEqual(self.scope("--base", base, "--full")["vendored"], "gpui-pre")
+        self.assertEqual(self.scope()["vendored"], "gpui-pre")
 
 
 if __name__ == "__main__":
