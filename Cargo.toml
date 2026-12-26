@@ -117,6 +117,13 @@ debug = false
 opt-level = 2
 debug = false
 
+# The one dependency left unoptimised. Optimising its fuzzy matcher takes four
+# to five minutes on one core, and every first test build waits for it;
+# unoptimised it builds in 15 s, and the tests that search run no slower.
+[profile.dev.package.fff-search]
+opt-level = 0
+debug = false
+
 # Line tables only in dev and test builds: backtraces keep file and line,
 # and each build keeps roughly half the debug info on disk.
 [profile.dev]
