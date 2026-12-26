@@ -442,7 +442,7 @@ def grown(old: list[str], new: list[str]) -> bool:
     had is there, and what is new is a field that may be absent."""
     had = set(map(subject, old))
     added = {subject(line) for line in set(new) - set(old)}
-    variants = {name for name in added if "." not in name and name.split("::")[0] in had}
+    variants = {name for name in added if "." not in name and name.rpartition("::")[0] in had}
     return set(old) <= set(new) and not variants and not lacked(old, new)
 
 
