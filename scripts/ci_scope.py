@@ -385,10 +385,12 @@ def locked(lock: str, members: list[str]) -> set:
         return tuple(entry.get(key) for key in ("name", "version", "source", "checksum"))
 
     def resolve(dependency: str) -> dict:
-        # "name", then its version and "(source)" where the name alone is not one entry.
+        # "name", then its version and "(source)" where the name alone is not one
+        # entry. A git source is named without its commit.
         name, version, source, *_ = [*dependency.split(" "), "", ""]
         return next(entry for entry in entries[name]
-                    if version in ("", entry["version"]) and source in ("", f"({entry.get('source')})"))
+                    if version in ("", entry["version"])
+                    and source in ("", f"({entry.get('source', '').split('#')[0]})"))
 
     pending = [entry for name in members for entry in entries.get(name, []) if "source" not in entry]
     found = {}
