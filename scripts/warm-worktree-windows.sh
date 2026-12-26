@@ -12,9 +12,8 @@
 # along with `target/debug` when the main checkout has one, since
 # scripts/bench builds release and a cold one is several GB a worktree.
 #
-# A worktree is only as warm as the main checkout: run scripts/warm-main.sh
-# there first (on macOS scripts/install-app.sh does), and build there what a
-# release worktree needs.
+# A worktree is only as warm as the main checkout: scripts/refresh-main.py
+# builds there when `main` moves. Build there what a release worktree needs.
 #
 # Nothing reclaims a worktree's build on Windows yet
 # (scripts/reclaim-worktree-builds.py needs fcntl and lsof): remove a
@@ -75,14 +74,16 @@ fi
 # Copied beside its place and moved in, so a copy cut short is never taken
 # for a build directory. A build running in the main checkout holds files
 # open and removes others mid-copy: robocopy tries such a file once more and
-# leaves it out (exit code 8), and cargo builds it again here. Only a code
-# of 16 or more is a copy that failed. Its summary gives the bytes it
+# leaves it out (exit code 8). A unit built there since the copy began may be
+# half old and half new here, so it is dropped, and cargo builds it again.
+# Only a code of 16 or more is a copy that failed. Its summary gives the bytes it
 # copied: a main checkout that has built next to nothing (cargo makes
 # `debug/` for a build script alone) copies fine and warms nothing, so the
 # size is said, and a small one is called cold.
 mkdir -p "$TO"
 total=0
 said=""
+began="$(date +%s)"
 for profile in "${profiles[@]}"; do
   rm -rf "$TO/$profile.warming"
   summary="$(MSYS_NO_PATHCONV=1 robocopy "$(cygpath -w "$FROM/$profile")" "$(cygpath -w "$TO/$profile.warming")" \
@@ -96,11 +97,22 @@ done
 # After the copy: a build that ran in the main checkout meanwhile is newer than
 # a file stamped before it, and cargo would take it as built from that file.
 cd "$HERE"
-python3 - "$MAIN" <<'STAMP'
-import filecmp, os, subprocess, sys
-from pathlib import PurePath
+python3 - "$MAIN" "$FROM" "$TO" "$began" <<'STAMP'
+import filecmp, os, shutil, subprocess, sys
+from pathlib import Path, PurePath
 
-main = sys.argv[1]
+main, source, copy, began = sys.argv[1:]
+
+# Cargo writes in a unit's fingerprint as it starts to build it and as it ends.
+def built_since(unit):
+    try:
+        return any(stamp.stat().st_mtime >= int(began) for stamp in unit.glob("fingerprint/*"))
+    except FileNotFoundError:
+        return True
+
+for unit in Path(source).glob("*/build/*/*"):
+    if built_since(unit):
+        shutil.rmtree(os.path.join(copy, unit.relative_to(source)), ignore_errors=True)
 
 def listed(*git):
     out = subprocess.run(["git", *git], capture_output=True).stdout
