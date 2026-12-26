@@ -210,7 +210,7 @@ impl CockpitView {
     /// every Thread, the Projects, their Factories and pull requests, then
     /// every command (`All`). The import picker opens empty and fills when
     /// its listing answers (`open_import_palette`).
-    fn palette_inputs(
+    pub(super) fn palette_inputs(
         &self,
         scope: PaletteScope,
         window: &Window,
