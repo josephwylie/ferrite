@@ -112,9 +112,11 @@ def built_since(unit):
     except FileNotFoundError:
         return True
 
-for unit in Path(source).glob("*/build/*/*"):
-    if built_since(unit):
-        shutil.rmtree(os.path.join(copy, unit.relative_to(source)), ignore_errors=True)
+# A build for this machine is at <profile>/build, one for another at <target>/<profile>/build.
+for units in ("*/build/*/*", "*/*/build/*/*"):
+    for unit in Path(source).glob(units):
+        if built_since(unit):
+            shutil.rmtree(os.path.join(copy, unit.relative_to(source)), ignore_errors=True)
 
 def listed(*git):
     out = subprocess.run(["git", *git], capture_output=True).stdout
