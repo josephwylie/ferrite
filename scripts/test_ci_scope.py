@@ -240,10 +240,13 @@ class SelectionTests(unittest.TestCase):
         # that no Windows test reads.
         for path in ["vendor/gpui-pre-macos/src/window.rs", "vendor/gpui-base/src/lib.rs", "README.md", "Cargo.lock",
                      ".cargo/config.toml", ".github/workflows/ci.yml", "scripts/ci_scope.py", "scripts/macos_only.py",
-                     "new-build-input", "crates/ferrite-core/src/machine/bootstrap.sh", "crates/ferrite-ui/src/art/art.metal"]:
+                     "new-build-input", "crates/ferrite-core/src/machine/bootstrap.sh", "crates/ferrite-ui/src/art/art.metal",
+                     "crates/ferrite/Ferrite.entitlements", "crates/ferrite-pane/src/view.mm",
+                     "crates/ferrite-core/src/open.applescript", "crates/ferrite/build.rs", "scripts/bench/harness/build.rs"]:
             with self.subTest(path=path):
                 self.assertTrue(select(self.packages, [path])["macos"])
-        self.assertFalse(select(self.packages, ["Cargo.lock"], vendored_builds=False)["macos"])
+        self.assertTrue(select(self.packages, ["Cargo.lock"], vendored_builds=False)["macos"])
+        self.assertFalse(select(self.packages, ["Cargo.toml"], vendored_builds=False)["macos"])
 
     def test_packaged_browser_runs_for_what_only_it_sees_whole(self):
         paths = ["crates/ferrite-cockpit/src/cockpit/browser/controls.rs", "crates/ferrite-cockpit/src/cockpit/browser_smoke.rs",
@@ -629,6 +632,21 @@ class MacosCodeTests(WorkspaceCase):
                 self.assertTrue(self.edits(plain, gate + plain))
                 self.assertTrue(self.edits(gate + plain, plain))
 
+    def test_a_dependency_or_feature_change_in_a_member_needs_macos(self):
+        # A plain table counts too: a crate or a feature may be the Mac build's alone.
+        for table, before, after in [
+            ("dependencies", 'keyring = { version = "3", features = ["apple-native"] }', 'keyring = { version = "3" }'),
+            ("dev-dependencies", 'nix = "0.31.2"', 'nix = "0.31.3"'),
+            ("build-dependencies", 'cc = "1.0"', 'cc = "1.1"'),
+            ("features", "default = []", 'default = ["keychain"]\nkeychain = []'),
+            ("target.aarch64-apple-darwin.dependencies", "", 'block2 = "0.6"'),
+            ("target.\"cfg(target_os = 'macos')\".dependencies", 'block2 = "0.6"', 'block2 = "0.7"'),
+            ("target.'cfg(unix)'.dependencies", 'libc = "0.2"', ""),
+        ]:
+            with self.subTest(table=table):
+                manifest = f'[package]\nname = "ferrite-core"\nversion = "0.1.0"\n[{table}]\n'
+                self.assertTrue(self.edits(manifest + before, manifest + after, "crates/ferrite-core/Cargo.toml"))
+
     def test_macos_code_in_a_new_or_a_removed_file_needs_macos(self):
         source = self.root / "crates/ferrite-core/src/power.rs"
         self.write(self.LIB, "")
@@ -726,7 +744,8 @@ opt-level = 2
         self.assertEqual(outputs["vendored"], "")
         self.assertEqual(outputs["packages"], self.EVERYTHING)
         self.assertEqual(outputs["checks"], "true")
-        self.assertEqual(outputs["macos"], "false")
+        # The Mac build may be the only one that has the crate.
+        self.assertEqual(outputs["macos"], "true")
 
     def test_a_dependency_added_to_a_ferrite_crate_leaves_the_vendored_tests_out(self):
         self.assertEqual(self.after(self.lock, '["notify 9.0.0", "serde"]', '["image", "notify 9.0.0", "serde"]')["vendored"], "")

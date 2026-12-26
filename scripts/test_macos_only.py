@@ -25,6 +25,9 @@ class LeftOutTests(unittest.TestCase):
             # The rest of a block that asks which platform it runs on.
             "#[test]\nfn holds() {\n    if cfg!(windows) {\n        return;\n    }\n    OLD();\n}\n",
             "#[cfg_attr(windows, ignore)]\n#[test]\nfn holds() {\n    OLD();\n}\n",
+            # A choice between platforms: its `else` names none.
+            "cfg_if! {\n    if #[cfg(windows)] {\n        a();\n    } else {\n        OLD();\n    }\n}\n",
+            "cfg_select! {\n    windows => { a() }\n    _ => {\n        OLD()\n    }\n}\n",
             # The gate itself, whichever platform it names: code moves in or out of the macOS build.
             "#[cfg(unix)] // OLD\nfn hold() {}\n",
         ]:
@@ -42,6 +45,7 @@ class LeftOutTests(unittest.TestCase):
             "#[cfg(any(windows, target_os = \"macos\"))]\nfn hold() {\n    OLD();\n}\n",
             "#[cfg(target_os = \"linux\")]\nfn hold() {\n    OLD();\n}\n",
             "#[cfg(test)]\nmod tests {\n    fn b() { OLD(); }\n}\n",
+            "cfg_if! {\n    if #[cfg(test)] {\n        a();\n    } else {\n        OLD();\n    }\n}\n",
             # Neither a comment nor a string is a gate, and their braces close nothing.
             "// #[cfg(unix)]\nfn hold() {\n    OLD();\n}\n",
             "#[cfg(unix)]\nfn hold() { say(\"{\"); }\nfn next() {\n    OLD();\n}\n",
