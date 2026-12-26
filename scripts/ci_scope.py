@@ -224,7 +224,7 @@ def shipped(package: Package, requested: frozenset[str]) -> list[tuple[str, froz
 
 # What a path selects in ci.yml, beyond the members that read it.
 SHARED = "shared input"  # every package and check, the vendored ones too
-DEPENDENCIES = "dependency input"  # as a shared input, but the vendored crates only when `vendored_builds_change`
+DEPENDENCIES = "dependency input"  # as a shared input, but the vendored crates only when `builds_change` for them
 UNCLASSIFIED = "unclassified input"  # as a shared input
 VENDORED = "read by a vendored crate"  # as vendored code: its dependants are not workspace edges
 CHECKS = "macOS checks input"  # the app build, visual-reference, CEF and raw-press checks
@@ -280,9 +280,11 @@ def rule(path: str) -> str | None:
 # the Browser, the app crate, the GPUI stack, dependencies, the packaging
 # scripts, and any line naming the `cef` or `browser-smoke` feature. ci.yml
 # compiles both features on every PR, so a caller's change that breaks gated
-# code fails there. Main runs the packaged browser after merges (a newer merge
-# replaces a run still waiting) and every night.
-BROWSER_FILES = {"Cargo.toml", "Cargo.lock", "rust-toolchain", "rust-toolchain.toml", ".github/workflows/browser-window.yml",
+# code fails there. Main runs the packaged browser after merges that change
+# any code it packages (a newer merge replaces a run still waiting) and every
+# night. A manifest or the lock counts when the app builds from the change.
+APP = "ferrite"
+BROWSER_FILES = {"rust-toolchain", "rust-toolchain.toml", ".github/workflows/browser-window.yml",
                  "scripts/ci_scope.py", "scripts/install-app.sh", "scripts/stage-windows.ps1", "scripts/copy-chromium-windows.ps1"}
 BROWSER_INPUTS = ("vendor/", ".cargo/", "scripts/patches/", "crates/ferrite/", "crates/ferrite-pane/src/visual/",
                   "crates/ferrite-pane/src/annotation_editor")
@@ -290,16 +292,36 @@ CEF_GATE = re.compile(r'feature\s*=\s*"(cef|browser-smoke)"')
 
 
 def browser_input(path: str) -> bool:
-    return (path in BROWSER_FILES or path.startswith(BROWSER_INPUTS) or path.endswith("/Cargo.toml")
+    return (path in BROWSER_FILES or path.startswith(BROWSER_INPUTS)
             or (path.startswith(("crates/", "scripts/")) and "browser" in path))
 
 
+def is_manifest(path: str) -> bool:
+    return path in ("Cargo.toml", "Cargo.lock") or path.endswith("/Cargo.toml")
+
+
+def reach(packages: dict[str, Package], sources: list[str], edges: str) -> set[str]:
+    """The members `sources` build from, themselves too, over `edges`:
+    `dependencies` with their tests' own, `runtime` without."""
+    found = set()
+    pending = list(sources)
+    while pending:
+        name = pending.pop()
+        if name in packages and name not in found:
+            found.add(name)
+            pending.extend(getattr(packages[name], edges))
+    return found
+
+
 def select(packages: dict[str, Package], paths: list[str], full: bool = False, browser: bool = False,
-           windows: bool = False, vendored_builds: bool = True) -> dict:
+           windows: bool = False, vendored_builds: bool = True, app_builds: bool = True,
+           packaged: bool = False) -> dict:
     """What ci.yml checks for a change to `paths`. `full` selects everything
     and Windows; `windows` runs the Windows checks for what is selected.
-    `vendored_builds` is whether a changed Cargo.lock or root Cargo.toml
-    changes what the vendored crates build from."""
+    `vendored_builds` and `app_builds` are whether a changed Cargo.toml or
+    Cargo.lock changes what the vendored crates and the packaged app build
+    from. `packaged` selects the packaged browser for any code in the app, as
+    on main, not only for what a PR runs it for."""
     check_boundaries(packages)
     selected = set()
     inputs = {SHARED} if full or not paths else set()
@@ -317,7 +339,11 @@ def select(packages: dict[str, Package], paths: list[str], full: bool = False, b
             inputs.add(selects)
             reasons.add(f"{selects}: {path}")
     # An input no rule knows may be one only the packaged run reads.
-    browser = browser or not paths or UNCLASSIFIED in inputs or any(map(browser_input, paths))
+    browser = (browser or not paths or UNCLASSIFIED in inputs or any(map(browser_input, paths))
+               or (app_builds and any(map(is_manifest, paths))))
+    if packaged and not browser:
+        app = [packages[name] for name in reach(packages, [APP], "runtime")]
+        browser = any(package.reads(path) for package in app for path in paths if not is_manifest(path))
     if inputs & {SHARED, UNCLASSIFIED, VENDORED}:
         selected = set(packages)
     elif DEPENDENCIES in inputs:
@@ -374,9 +400,11 @@ def changed_paths(root: Path, base: str, head: str) -> list[str]:
     return [path for path in paths if path]
 
 
-def locked(lock: str, members: list[str]) -> set:
-    """The Cargo.lock entries that `members` build from, each with the entries
-    its dependencies resolve to."""
+def locked(lock: str, sources: list[str], runtime: dict[str, frozenset[str]]) -> set:
+    """The Cargo.lock entries that `sources` build from, each with the entries
+    its dependencies resolve to. The lock does not say which of a member's
+    dependencies only its tests take, so for a member in `runtime` it follows
+    those named there alone."""
     entries = {}
     for entry in tomllib.loads(lock).get("package", []):
         entries.setdefault(entry["name"], []).append(entry)
@@ -390,34 +418,61 @@ def locked(lock: str, members: list[str]) -> set:
         return next(entry for entry in entries[name]
                     if version in ("", entry["version"]) and source in ("", f"({entry.get('source')})"))
 
-    pending = [entry for name in members for entry in entries.get(name, []) if "source" not in entry]
+    pending = [entry for name in sources for entry in entries.get(name, []) if "source" not in entry]
     found = {}
     while pending:
         entry = pending.pop()
         if identity(entry) not in found:
             dependencies = [resolve(dependency) for dependency in entry.get("dependencies", [])]
+            if "source" not in entry and entry["name"] in runtime:
+                dependencies = [each for each in dependencies if each["name"] in runtime[entry["name"]]]
             found[identity(entry)] = frozenset(map(identity, dependencies))
             pending.extend(dependencies)
     return set(found.items())
 
 
-def vendored_builds_change(root: Path, base: str, head: str, packages: dict[str, Package]) -> bool:
-    """Whether Cargo.lock or the root Cargo.toml changed in what the vendored
-    crates build from: an entry they reach, or any setting of the manifest.
-    A file missing on either side counts as a change."""
+# What a manifest says of a member's tests and examples alone.
+TEST_TABLES = {"dev-dependencies", "example", "test", "bench"}
+
+
+def built(manifest: str, edges: str) -> dict:
+    """What `manifest` says of a build over `edges`."""
+    data = tomllib.loads(manifest)
+    if edges == "dependencies":
+        return data
+    for table in [data, *data.get("target", {}).values()]:
+        for name in TEST_TABLES & table.keys():
+            del table[name]
+    return data
+
+
+def builds_change(root: Path, base: str, head: str, paths: list[str], packages: dict[str, Package], sources: list[str],
+                  edges: str) -> bool:
+    """Whether a Cargo.toml or the Cargo.lock in `paths` changed in what
+    `sources` build from over `edges`: a lock entry they reach, a setting of
+    the root manifest, or a member's own. A file missing on either side counts
+    as a change."""
     fork = subprocess.run(["git", "merge-base", base, head], cwd=root, check=True, capture_output=True, text=True).stdout.strip()
 
     def read(revision: str, path: str) -> str | None:
         shown = subprocess.run(["git", "show", f"{revision}:{path}"], cwd=root, capture_output=True)
         return shown.stdout.decode() if shown.returncode == 0 else None
 
-    locks = [read(revision, "Cargo.lock") for revision in (fork, head)]
-    manifests = [read(revision, "Cargo.toml") for revision in (fork, head)]
-    if None in locks + manifests:
-        return True
-    vendored = [name for name, package in packages.items() if package.run == "vendored"]
-    return (tomllib.loads(manifests[0]) != tomllib.loads(manifests[1])
-            or locked(locks[0], vendored) != locked(locks[1], vendored))
+    runtime = {name: package.runtime for name, package in packages.items()} if edges == "runtime" else {}
+    manifests = {"Cargo.toml", *(f"{packages[name].directory}/Cargo.toml" for name in reach(packages, sources, edges))}
+    for path in paths:
+        if path != "Cargo.lock" and path not in manifests:
+            continue
+        before, after = read(fork, path), read(head, path)
+        if before is None or after is None:
+            return True
+        if path == "Cargo.lock":
+            changed = locked(before, sources, runtime) != locked(after, sources, runtime)
+        else:
+            changed = built(before, edges) != built(after, edges)
+        if changed:
+            return True
+    return False
 
 
 def changes_cef_gate(root: Path, base: str, head: str) -> bool:
@@ -441,6 +496,8 @@ def main() -> None:
     parser.add_argument("--full", action="store_true", help="Select every package and Windows CI")
     parser.add_argument("--windows", action="store_true", help="Run the Windows checks for what is selected")
     parser.add_argument("--browser", action="store_true", help="Select the packaged browser checks")
+    parser.add_argument("--packaged", action="store_true",
+                        help="Select the packaged browser checks for any code the app is built from")
     parser.add_argument("--github-output", type=Path)
     args = parser.parse_args()
     if any(revision.startswith("-") for revision in [args.base or "", args.head, *args.checked]):
@@ -450,8 +507,11 @@ def main() -> None:
     paths = changed_paths(root, base, args.head) if base else []
     browser = args.browser or (bool(base) and changes_cef_gate(root, base, args.head))
     packages = workspace(root)
+    vendored = [name for name, package in packages.items() if package.run == "vendored"]
     result = select(packages, paths, full=args.full or not base, browser=browser, windows=args.windows,
-                    vendored_builds=not base or vendored_builds_change(root, base, args.head, packages))
+                    vendored_builds=not base or builds_change(root, base, args.head, paths, packages, vendored, "dependencies"),
+                    app_builds=not base or builds_change(root, base, args.head, paths, packages, [APP], "runtime"),
+                    packaged=args.packaged)
     print(json.dumps(result, indent=2))
     if args.github_output:
         with args.github_output.open("a") as output:

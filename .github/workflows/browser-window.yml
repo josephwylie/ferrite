@@ -11,9 +11,9 @@ env:
   RUSTC_WRAPPER: sccache
   SCCACHE_GHA_ENABLED: 'true'
 
-# Main runs it after merges and every night. A PR runs it when it changes
-# what only this run sees whole (scripts/ci_scope.py) or carries the
-# `browser-ci` label.
+# Main runs it after merges that change any code it packages, and every
+# night. A PR runs it when it changes what only this run sees whole
+# (scripts/ci_scope.py) or carries the `browser-ci` label.
 on:
   push:
     branches: [main]
@@ -37,6 +37,10 @@ jobs:
   scope:
     if: ${{ github.event.action != 'labeled' || github.event.label.name == 'browser-ci' }}
     runs-on: ubuntu-latest
+    # It reads which of main's runs succeeded.
+    permissions:
+      actions: read
+      contents: read
     outputs:
       browser: ${{ steps.scope.outputs.browser }}
     steps:
@@ -54,10 +58,22 @@ jobs:
           EVENT: ${{ github.event_name }}
           BASE: ${{ github.event.pull_request.base.sha }}
           BROWSER_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'browser-ci') }}
+          FORCED: ${{ github.event.forced }}
+          GH_TOKEN: ${{ github.token }}
+        # A push to main compares with the newest commit whose run here
+        # succeeded, as in ci.yml, so the change of a run that was cancelled
+        # or failed is run again. With no such commit, after a forced push,
+        # and for any other event, no comparison is given and it runs.
         run: |
           args=()
-          if [ "$EVENT" = pull_request ]; then args+=(--base "$BASE"); fi
-          if [ "$BROWSER_LABEL" = true ]; then args+=(--browser); fi
+          case "$EVENT" in
+            pull_request) args=(--base "$BASE"); if [ "$BROWSER_LABEL" = true ]; then args+=(--browser); fi ;;
+            push)
+              mapfile -t checked < <(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/browser-window.yml/runs?branch=main&status=success&per_page=50" \
+                --jq '.workflow_runs[] | select(.event == "push" or .event == "schedule") | .head_sha' | grep -xE '[0-9a-f]{40}')
+              if [ "${#checked[@]}" = 0 ]; then echo '::warning::No successful run on main found; running the packaged browser.'; fi
+              if [ "$FORCED" != true ]; then args=(--checked "${checked[@]}" --packaged); fi ;;
+          esac
           python scripts/ci_scope.py "${args[@]}" --github-output "$GITHUB_OUTPUT"
 
   packaged-cef:
@@ -254,7 +270,7 @@ jobs:
           test "$SCOPE" = success
           if [ "$BROWSER" = false ]; then
             test "$PACKAGED" = skipped
-            echo 'No Browser input changed. The packaged run is left to main; add browser-ci to force it.'
+            echo 'Nothing this run is selected for changed. A PR leaves other packaged code to main; add browser-ci to force it.'
           else
             test "$PACKAGED" = success
           fi
