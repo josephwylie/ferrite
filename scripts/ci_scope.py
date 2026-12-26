@@ -300,7 +300,7 @@ def mac_specific(path: str, owners: set[str], selects: str | None, macos_code: b
          "no Windows test reads this kind of file"),
         # Whichever crate or line it is: which ones the Mac build alone has is not computed.
         (path.endswith(("Cargo.lock", "/Cargo.toml", "/build.rs")), "it can change the Mac build alone"),
-        (macos_code, "code Windows does not build"),
+        (macos_code, "code no other job builds"),
     ):
         if needed:
             return why
@@ -335,16 +335,23 @@ def with_dependants(packages: dict[str, Package], names: set[str]) -> set[str]:
         names = expanded
 
 
+def linux_tested(packages: dict[str, Package]) -> set[str]:
+    """The members whose tests Linux runs: Ferrite's crates that draw nothing,
+    and the vendored crates that are no one platform's."""
+    drawing = with_dependants(packages, {name for package in packages.values() for name in package.dependencies if draws(name)})
+    return {name for name, package in packages.items()
+            if package.run == "packages" and name not in drawing
+            or package.run == "vendored" and name not in PLATFORM_CRATES}
+
+
 def select(packages: dict[str, Package], paths: list[str], full: bool = False, browser: bool = False,
            macos: bool = False, vendored_builds: bool = True, macos_code: frozenset[str] = frozenset()) -> dict:
     """What ci.yml checks for a change to `paths`: on Windows always, on Linux
-    the tests of each crate that draws nothing (`linux`) and of the vendored
-    crates that are no one platform's (`linux_vendored`), and on macOS for a `full` run,
-    for all that is selected (`macos`, a push to main) or for a Mac-specific
-    change. `vendored_builds` is whether a
-    changed Cargo.lock or root Cargo.toml changes what the vendored crates
-    build from. `macos_code` are the paths whose change is in code a Windows
-    build leaves out."""
+    the tests of the `linux_tested` members (`linux` and `linux_vendored`), and
+    on macOS for a `full` run, for all that is selected (`macos`, a push to
+    main) or for a Mac-specific change. `vendored_builds` is whether a changed
+    Cargo.lock or root Cargo.toml changes what the vendored crates build from.
+    `macos_code` are the paths whose change is in code that no other job builds."""
     check_boundaries(packages)
     selected = set()
     inputs = {SHARED} if full or not paths else set()
@@ -376,15 +383,15 @@ def select(packages: dict[str, Package], paths: list[str], full: bool = False, b
     runs = {run: [] for run in CLASSES.values()}
     for name in sorted(selected):
         runs[packages[name].run].append(name)
-    drawing = with_dependants(packages, {name for package in packages.values() for name in package.dependencies if draws(name)})
+    on_linux = linux_tested(packages)
     both = bool(selected) or CHECKS in inputs
     return {
         "browser": browser,
         "checks": both or WINDOWS in inputs,
         "macos": needs_macos or (macos and both),
         **runs,
-        "linux": [name for name in runs["packages"] if name not in drawing],
-        "linux_vendored": [name for name in runs["vendored"] if name not in PLATFORM_CRATES],
+        "linux": [name for name in runs["packages"] if name in on_linux],
+        "linux_vendored": [name for name in runs["vendored"] if name in on_linux],
         "decisions": {name: name in selected for name in sorted(packages)},
         "reasons": sorted(reasons) or ["nothing this workflow checks changed"],
     }
@@ -460,15 +467,19 @@ def shown(root: Path, revision: str, path: str) -> str | None:
 HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", re.MULTILINE)
 
 
-def changed_macos_code(root: Path, base: str, head: str, paths: list[str]) -> frozenset[str]:
-    """The `paths` whose diff adds or removes a line a Windows build leaves out."""
+def changed_macos_code(root: Path, base: str, head: str, paths: list[str], packages: dict[str, Package]) -> frozenset[str]:
+    """The `paths` whose diff adds or removes a line that no other job of a PR
+    builds: Windows leaves it out, and so does Linux or it tests no such crate."""
     base = fork(root, base, head)
+    on_linux = linux_tested(packages)
     found = set()
     readers = [cache(partial(shown, root, revision)) for revision in (base, head)]
     for path in paths:
         if not path.endswith(".rs"):
             continue
-        before, after = (left_out(path, read) for read in readers)
+        owners = {name for name, package in packages.items() if package.reads(path)}
+        linux = bool(owners) and owners <= on_linux
+        before, after = (left_out(path, read, linux) for read in readers)
         if not before | after:
             continue
         diff = subprocess.run(["git", "diff", "--unified=0", "--no-renames", "--no-color", base, head, "--", path],
@@ -526,7 +537,7 @@ def main() -> None:
     packages = workspace(root)
     result = select(packages, paths, full=args.full or not base, browser=browser, macos=args.macos,
                     vendored_builds=not base or vendored_builds_change(root, base, args.head, packages),
-                    macos_code=changed_macos_code(root, base, args.head, paths) if base else frozenset())
+                    macos_code=changed_macos_code(root, base, args.head, paths, packages) if base else frozenset())
     print(json.dumps(result, indent=2))
     if args.github_output:
         with args.github_output.open("a") as output:
