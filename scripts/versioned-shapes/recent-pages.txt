@@ -1,0 +1,8 @@
+version 1, shape fc84e063ed53
+
+Stored
+Stored.pages: Vec<Visit>
+Stored.version: u32
+Visit
+Visit.title: String
+Visit.url: String

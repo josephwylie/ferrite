@@ -1,0 +1,52 @@
+version 1, shape 9bc0b6cb5515
+
+Counts #[serde(default)]
+Counts.cache_write_input_tokens: u64
+Counts.cached_input_tokens: u64
+Counts.input_tokens: u64
+Counts.output_tokens: u64
+End
+End.guard: u64
+End.read_to: u64
+Entry
+Entry.file: u64
+Entry.more: Option<End> #[serde(default, skip_serializing_if="Option::is_none")]
+Entry.place: Place
+Entry.provider: Provider
+Entry.requests: Vec<Request>
+Entry.schema: u32
+Place
+Place.codex: Option<Session> #[serde(default, skip_serializing_if="Option::is_none")]
+Place.end: End #[serde(flatten)]
+Place.modified_ms: u64
+Place.size: u64
+Provider #[serde(rename_all="lowercase")]
+Provider::Claude
+Provider::Codex
+Provider::Gemini
+Provider::Grok
+Request
+Request.at: i64
+Request.key: u64
+Request.model: String
+Request.speed: Speed #[serde(default)]
+Request.tokens: Tokens #[serde(flatten)]
+Session #[serde(default)]
+Session.copying: Option<i64>
+Session.id: Option<String>
+Session.model: String
+Session.named: bool
+Session.speed: Speed
+Session.total: Option<Counts>
+Session.total_at: i64
+Speed #[serde(rename_all="snake_case")]
+Speed::Fast
+Speed::Standard
+Speed::Ultrafast
+Speed::Unknown #[serde(other)]
+Tokens #[serde(default)]
+Tokens.cached: u64 #[serde(skip_serializing_if="is_default")]
+Tokens.input: u64 #[serde(skip_serializing_if="is_default")]
+Tokens.output: u64 #[serde(skip_serializing_if="is_default")]
+Tokens.written: u64 #[serde(skip_serializing_if="is_default")]
+Tokens.written_long: u64 #[serde(skip_serializing_if="is_default")]

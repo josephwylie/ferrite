@@ -1,0 +1,25 @@
+version 3, shape 439e1c4c3d1a
+
+BlockId #[serde(from="StoredBlockId", into="StoredBlockId")]
+BlockId.line: u64
+BlockId.nth: u32
+Kept
+Kept.machine: MachineKey
+Kept.sources: Sources
+Kept.thread: ThreadId
+MachineKey #[serde(transparent)]
+MachineKey holds (Option<String>)
+Sources
+Sources = BTreeMap<String, BlockId>
+StepStatus
+StepStatus::Completed
+StepStatus::InProgress
+StepStatus::Pending
+Stored
+Stored.threads: Vec<Kept>
+Stored.version: u32
+StoredBlockId #[serde(untagged)]
+StoredBlockId::Begun (u64, u32)
+StoredBlockId::Counted (u32)
+ThreadId #[serde(transparent)]
+ThreadId holds (u64)

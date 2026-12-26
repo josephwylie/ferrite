@@ -1,0 +1,20 @@
+version 2, shape 40a125910257
+
+PersistedProject
+PersistedProject.additional_roots: Vec<PathBuf> #[serde(default)]
+PersistedProject.id: ProjectId
+PersistedProject.minted: u64
+PersistedProject.root: PathBuf
+PersistedProject.title: String
+PersistedRegistry
+PersistedRegistry.next_project: u64
+PersistedRegistry.projects: Vec<PersistedProject>
+PersistedRegistry.schema: u32
+PersistedRegistry.worktrees: Vec<PersistedWorktree>
+PersistedWorktree
+PersistedWorktree.branch: String
+PersistedWorktree.path: PathBuf
+PersistedWorktree.project: ProjectId
+PersistedWorktree.repo: Option<PathBuf> #[serde(default)]
+ProjectId #[serde(transparent)]
+ProjectId holds (u64)
