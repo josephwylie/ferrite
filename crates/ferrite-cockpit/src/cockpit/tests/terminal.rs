@@ -384,7 +384,20 @@ fn typed_reaches(
         }
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
+    let screen = shell.read_with(cx, |shell, _| shell.selection());
+    eprintln!("{needle:?} never came. On the screen:\n{}", screen.unwrap_or_default());
     false
+}
+
+/// Type `word` and give it up with ⌃C. The shell has drawn the word by then,
+/// so it is reading: between two lines Windows takes ⌃C from whatever ran
+/// last, and leaves the word to begin the next line.
+fn given_up(shell: &Entity<ferrite_terminal::TerminalView>, word: &str, cx: &mut gpui::VisualTestContext) {
+    let (drawn, last) = word.split_at(word.len() - 1);
+    cx.simulate_input(drawn);
+    assert!(typed_reaches(shell, drawn, cx), "the shell reads {word:?}");
+    // The wait selected it, which a key undoes: ⌃C may be copy too.
+    cx.simulate_keystrokes(&format!("{last} ctrl-c"));
 }
 
 /// Whether `needle` is on the shell's screen now, without waiting for it.
@@ -408,7 +421,7 @@ fn keys_typed_after_the_door_opens_reach_the_shell(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("e c h o space k e y 4 x backspace 2 enter");
     assert!(typed_reaches(&shell, "\nkey42", cx), "the typed line ran");
     // ⌃C leaves a half-typed line unrun.
-    cx.simulate_keystrokes("n o p e ctrl-c");
+    given_up(&shell, "nope", cx);
     cx.simulate_keystrokes("e c h o space d o n e 7 enter");
     assert!(typed_reaches(&shell, "\ndone7", cx), "the shell took more after ⌃C");
     // ⌘V pastes into the shell, not the Composer; ← then a letter edits the line.
@@ -442,7 +455,7 @@ fn ctrl_c_reaches_the_shell_where_it_is_also_copy(cx: &mut TestAppContext) {
     let grid = cx.debug_bounds("terminal").unwrap();
     cx.simulate_click(grid.center(), gpui::Modifiers::none());
     assert_eq!(shell.read_with(cx, |shell, _| shell.selection()), None);
-    cx.simulate_keystrokes("n o p e ctrl-c");
+    given_up(&shell, "nope", cx);
     cx.simulate_keystrokes("e c h o space d o n e 7 enter");
     assert!(typed_reaches(&shell, "\ndone7", cx), "the half-typed line was left");
     // Words selected in the conversation are not what a shell given the
@@ -454,7 +467,7 @@ fn ctrl_c_reaches_the_shell_where_it_is_also_copy(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("cmd-j");
     tick(cx);
     assert_eq!(cx.update(|window, cx| gpui::base::TextSelection::selected_text(window, cx)), "");
-    cx.simulate_keystrokes("n o p e ctrl-c");
+    given_up(&shell, "never", cx);
     cx.simulate_keystrokes("e c h o space d o n e 8 enter");
     assert!(typed_reaches(&shell, "\ndone8", cx), "and so was this one");
 }
