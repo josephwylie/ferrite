@@ -94,6 +94,16 @@ fn turn_ended() -> SessionEvent {
     }
 }
 
+/// `thread`'s turn ends, and `window` hears that no turn runs or waits: a
+/// prompt sent now is a turn of its own. Sooner, it goes into the agent's
+/// queue. `busy` does not say so: it stays false after a prompt until its
+/// agent speaks.
+fn end_turn(window: &mut Window, thread: ThreadId, provider: &doorbell::Sender<SessionEvent>) {
+    assert!(window.mirrors.view(thread).is_some_and(|view| view.needs_queue()), "a turn runs");
+    provider.send(turn_ended()).unwrap();
+    window.until(|window| window.mirrors.view(thread).is_some_and(|view| !view.needs_queue()));
+}
+
 /// The lines of `thread`'s log, in the Store in `dir`, that say `text` is
 /// history: one that only holds a prompt does not.
 pub(super) fn logged(dir: &Path, thread: ThreadId, text: &str) -> usize {
@@ -288,7 +298,7 @@ fn a_restart_that_cannot_relaunch_carries_on_here() {
     assert!(listed["result"]["threads"].is_array(), "{listed}");
     provider.send(text("STILL HERE")).unwrap();
     window.until(heard(thread, "STILL HERE"));
-    provider.send(turn_ended()).unwrap();
+    end_turn(&mut window, thread, &provider);
     window.command(4, Op::Send { thread, text: "again".into(), prompt_id: None });
     assert_eq!(told_prompts(&harness, 2)[1], "again");
     assert!(handoffs(&harness.dir).is_empty(), "no hand-off is left behind");
@@ -371,8 +381,7 @@ fn a_server_before_pages_hands_its_running_turn_to_this_one() {
     let started = ferrite_core::QueueEvent::Started { historical: false, client_id, text: None };
     provider.send(SessionEvent::Queue(started)).unwrap();
     window.until(heard(thread, "QUEUED-PROMPT"));
-    provider.send(turn_ended()).unwrap();
-    window.until(|window| window.mirrors.view(thread).is_some_and(|view| !view.busy()));
+    end_turn(&mut window, thread, &provider);
     window.command(3, Op::Send { thread, text: "again".into(), prompt_id: None });
     assert_eq!(told_prompts(&harness, 1), ["again"], "the same agent goes on");
     window.command(4, Op::Stop { when: When::Now });
