@@ -64,6 +64,8 @@ libc = "0.2"
 ferrite-core = { path = "../ferrite-core", features = ["test-support"] }
 ferrite-engine = { path = "../ferrite-engine", features = ["test-support"] }
 ferrite-client = { path = "../ferrite-client", features = ["test-support"] }
+# Its own, or the remote access's network tests are built only beside the Cockpit.
+ferrite-server = { path = ".", features = ["test-support"] }
 chrono = "0.4.45"
 # The remote access's tests reach it as a window does.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
