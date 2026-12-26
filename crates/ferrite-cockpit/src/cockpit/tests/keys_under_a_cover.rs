@@ -222,17 +222,22 @@ impl<'a> World<'a> {
         self.view.read_with(self.cx, |view, cx| view.cockpit.read(cx).roster().focused())
     }
 
-    fn covered(&mut self) -> Option<Kind> {
+    /// What is up over the board, whether or not the view takes it to cover
+    /// the Thread.
+    fn up(&mut self) -> Kind {
         self.view.read_with(self.cx, |view, cx| {
-            view.thread_covered(cx).then(|| {
-                (
-                    view.destination.as_ref().map(|over| discriminant(&over.shows)),
-                    view.sheets.read(cx).up().map(discriminant),
-                    view.floats.palette.is_some(),
-                    view.floats.shortcuts.is_some(),
-                )
-            })
+            (
+                view.destination.as_ref().map(|over| discriminant(&over.shows)),
+                view.sheets.read(cx).up().map(discriminant),
+                view.floats.palette.is_some(),
+                view.floats.shortcuts.is_some(),
+            )
         })
+    }
+
+    fn covered(&mut self) -> Option<Kind> {
+        let up = self.up();
+        self.view.read_with(self.cx, |view, cx| view.thread_covered(cx)).then_some(up)
     }
 
     /// The keyboard on a control that takes no text, where the cover has one.
@@ -294,7 +299,10 @@ fn covers(cx: &mut TestAppContext) -> Vec<Cover> {
         match world.covered() {
             Some(kind) if found.iter().all(|(known, _)| *known != kind) => found.push((kind, cover)),
             Some(_) => {}
-            None => assert!(!matches!(cover, Cover::Pressed(..)), "{cover} covers the Thread"),
+            None => {
+                assert!(!matches!(cover, Cover::Pressed(..)), "{cover} covers the Thread");
+                assert_eq!(world.up(), (None, None, false, false), "what {cover} puts up covers the Thread");
+            }
         }
     }
     found.into_iter().map(|(_, cover)| cover).collect()
