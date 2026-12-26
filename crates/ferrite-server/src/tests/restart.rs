@@ -94,6 +94,16 @@ fn turn_ended() -> SessionEvent {
     }
 }
 
+/// `thread`'s turn ends, and `window` hears that no turn runs or waits: a
+/// prompt sent now is a turn of its own. Sooner, it goes into the agent's
+/// queue. `busy` does not say so: it stays false after a prompt until its
+/// agent speaks.
+fn end_turn(window: &mut Window, thread: ThreadId, provider: &doorbell::Sender<SessionEvent>) {
+    assert!(window.mirrors.view(thread).is_some_and(|view| view.needs_queue()), "a turn runs");
+    provider.send(turn_ended()).unwrap();
+    window.until(|window| window.mirrors.view(thread).is_some_and(|view| !view.needs_queue()));
+}
+
 /// The lines of `thread`'s log, in the Store in `dir`, that say `text` is
 /// history: one that only holds a prompt does not.
 pub(super) fn logged(dir: &Path, thread: ThreadId, text: &str) -> usize {
@@ -288,7 +298,7 @@ fn a_restart_that_cannot_relaunch_carries_on_here() {
     assert!(listed["result"]["threads"].is_array(), "{listed}");
     provider.send(text("STILL HERE")).unwrap();
     window.until(heard(thread, "STILL HERE"));
-    provider.send(turn_ended()).unwrap();
+    end_turn(&mut window, thread, &provider);
     window.command(4, Op::Send { thread, text: "again".into(), prompt_id: None });
     assert_eq!(told_prompts(&harness, 2)[1], "again");
     assert!(handoffs(&harness.dir).is_empty(), "no hand-off is left behind");
@@ -371,8 +381,7 @@ fn a_server_before_pages_hands_its_running_turn_to_this_one() {
     let started = ferrite_core::QueueEvent::Started { historical: false, client_id, text: None };
     provider.send(SessionEvent::Queue(started)).unwrap();
     window.until(heard(thread, "QUEUED-PROMPT"));
-    provider.send(turn_ended()).unwrap();
-    window.until(|window| window.mirrors.view(thread).is_some_and(|view| !view.busy()));
+    end_turn(&mut window, thread, &provider);
     window.command(3, Op::Send { thread, text: "again".into(), prompt_id: None });
     assert_eq!(told_prompts(&harness, 1), ["again"], "the same agent goes on");
     window.command(4, Op::Stop { when: When::Now });
@@ -381,6 +390,40 @@ fn a_server_before_pages_hands_its_running_turn_to_this_one() {
         assert_eq!(logged(&dir, thread, text), 1, "{text} logged once");
     }
     assert_eq!(logged(&dir, thread, "\"type\":\"turn_ended\""), 2, "each turn ended once");
+}
+
+/// The operator sends a prompt as a handed-over turn ends, and the Server
+/// takes it before the end: it goes into the agent's queue, once, and is
+/// drawn as the operator's when the agent starts it.
+#[test]
+fn a_prompt_sent_as_a_handed_over_turn_ends_reaches_the_agent_and_is_drawn() {
+    let dir = scratch("handover-ending");
+    let harness = serve_in(dir.clone(), None);
+    let mut window = attach(&harness.address);
+    let (thread, provider) = open(&mut window, &harness);
+    window.watch(thread);
+    window.command(2, Op::Send { thread, text: "go".into(), prompt_id: None });
+    told_prompts(&harness, 1);
+    provider.send(text("BEFORE-RESTART")).unwrap();
+    window.until(heard(thread, "BEFORE-RESTART"));
+    window.command(3, Op::Restart { when: When::Now });
+    let Relaunched { taken, .. } = harness.relaunched.recv_timeout(PATIENCE).unwrap();
+    until_let_go(&mut window);
+    let successor = serve_successor(harness, taken, &dir.join("next"));
+    let mut back = attach(&successor.address);
+    back.go_on(window);
+
+    back.command(4, Op::Send { thread, text: "again".into(), prompt_id: None });
+    subagents::until("the prompt in the agent's queue", || !successor.queued.lock().unwrap().is_empty());
+    let client_id = successor.queued.lock().unwrap()[0].clone();
+    provider.send(turn_ended()).unwrap();
+    reads_queued(&provider, client_id);
+    back.until(heard(thread, "again"));
+    assert_eq!(successor.told.lock().unwrap().heard, ["go", "again"], "the agent was handed it once");
+
+    back.command(5, Op::Stop { when: When::Now });
+    assert_eq!(successor.server.join().unwrap(), 0);
+    assert_eq!(logged(&dir, thread, "again"), 1, "logged once");
 }
 
 /// A Thread that still cannot be frozen when the quiesce runs out is left
