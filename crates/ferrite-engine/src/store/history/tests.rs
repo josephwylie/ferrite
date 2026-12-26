@@ -215,6 +215,26 @@ fn an_older_schemas_log_is_read_by_pages() {
     }
 }
 
+/// What a place counts from is said by no type, so nothing else ties it to the
+/// versions of what names one: a window and a Server of two builds, or drafts
+/// saved by the last one, would find another row there.
+#[test]
+fn a_place_counts_as_the_versions_that_name_it_say() {
+    let dir = scratch("history-places");
+    let log = [r#"{"schema":21,"provider":"claude"}"#, r#"{"type":"prompt","text":"one"}"#, r#"{"type":"prompt","text":"two"}"#, ""];
+    plant(&dir, 5, &log.join("\n"));
+    let opening = read(&Store::open(&dir).unwrap(), ThreadId::new(5), CUTS).opening(None).unwrap();
+    let opening = serde_json::to_value(opening).unwrap();
+    let lines = opening["newest"]["stretch"]["lines"].as_array().unwrap();
+    let places: Vec<_> = lines.iter().map(|line| line["place"].as_u64().unwrap()).collect();
+    assert_eq!(
+        places,
+        [1, 32],
+        "a place counts from elsewhere: raise `pages` in HistoryShape::OURS, and VERSION in drafts.rs and in \
+         cited_sources.rs, and say here where these lines stand now"
+    );
+}
+
 #[test]
 fn a_later_schemas_log_is_refused() {
     let dir = scratch("history-later");
