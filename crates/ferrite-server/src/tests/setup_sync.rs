@@ -225,8 +225,8 @@ fn a_hub_quiet_past_the_holds_limit_lets_the_machines_home_go() {
 
 /// A write longer than the hold's limit, its chunks each sooner: every
 /// chunk is an ask, so the hold never lapses mid-write and the file lands.
-/// No time is told off here, for a busy computer may take the whole limit
-/// over one chunk: the Lane gives the hub all of it again after each.
+/// A busy computer may take the whole limit over one chunk, so the Lane waits
+/// here for as long as that takes, if it gives the hub all of the limit again.
 #[test]
 fn a_long_write_keeps_its_hold_while_its_chunks_keep_coming() {
     let root = scratch("hold-long-write");
@@ -243,13 +243,16 @@ fn a_long_write_keeps_its_hold_while_its_chunks_keep_coming() {
     let text = b"Each chunk comes sooner than the hold lapses.\n";
     lane.ask(2, Request::Begin { write: 1, root: Root::SETUP, path: ".claude/CLAUDE.md".into(), size: text.len() as u64, mode: None });
     assert_eq!(answer(&answers, 2), Ok(Reply::Done));
+    let began = Instant::now();
     let mut id = 2;
     for (index, chunk) in text.chunks(4).enumerate() {
+        std::thread::sleep(QUIET / 4);
         id += 1;
         let data = base64::engine::general_purpose::STANDARD.encode(chunk);
         lane.ask(id, Request::Chunk { write: 1, offset: (index * 4) as u64, data });
         assert!(matches!(answer(&answers, id), Ok(Reply::Written { .. })), "chunk {index}");
     }
+    assert!(began.elapsed() > 2 * QUIET, "the write outlasted the hold's limit");
     id += 1;
     lane.ask(id, Request::Finish { write: 1, sha256: format!("{:x}", sha2::Sha256::digest(text)) });
     assert_eq!(answer(&answers, id), Ok(Reply::Done));
