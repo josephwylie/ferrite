@@ -678,6 +678,12 @@ opt-level = 2
         self.commit("one version left")
         self.assertEqual(self.scope("--base", base)["vendored"], "")
 
+    def test_a_git_source_is_found_by_its_name_without_the_commit(self):
+        # Cargo leaves the commit out where a dependency names its source.
+        git = '\n[[package]]\nname = "png"\nversion = "0.18.0"\nsource = "git+https://example.invalid/png#aa11"\n'
+        self.lock.write_text(LOCK.replace('["png"]', '["png 0.18.0 (git+https://example.invalid/png)"]') + git)
+        self.assertEqual(self.after(self.lock, "#aa11", "#bb22")["vendored"], "gpui-pre")
+
     def test_a_root_manifest_comment_leaves_the_vendored_tests_out(self):
         outputs = self.after(self.manifest, "[workspace]", "# Why.\n[workspace]")
         self.assertEqual(outputs["vendored"], "")
