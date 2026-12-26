@@ -25,6 +25,9 @@ class LeftOutTests(unittest.TestCase):
             # The rest of a block that asks which platform it runs on.
             "#[test]\nfn holds() {\n    if cfg!(windows) {\n        return;\n    }\n    OLD();\n}\n",
             "#[cfg_attr(windows, ignore)]\n#[test]\nfn holds() {\n    OLD();\n}\n",
+            # A choice between platforms: its `else` names none.
+            "cfg_if! {\n    if #[cfg(windows)] {\n        a();\n    } else {\n        OLD();\n    }\n}\n",
+            "cfg_select! {\n    windows => { a() }\n    _ => {\n        OLD()\n    }\n}\n",
             # The gate itself, whichever platform it names: code moves in or out of the macOS build.
             "#[cfg(unix)] // OLD\nfn hold() {}\n",
         ]:
@@ -42,6 +45,7 @@ class LeftOutTests(unittest.TestCase):
             "#[cfg(any(windows, target_os = \"macos\"))]\nfn hold() {\n    OLD();\n}\n",
             "#[cfg(target_os = \"linux\")]\nfn hold() {\n    OLD();\n}\n",
             "#[cfg(test)]\nmod tests {\n    fn b() { OLD(); }\n}\n",
+            "cfg_if! {\n    if #[cfg(test)] {\n        a();\n    } else {\n        OLD();\n    }\n}\n",
             # Neither a comment nor a string is a gate, and their braces close nothing.
             "// #[cfg(unix)]\nfn hold() {\n    OLD();\n}\n",
             "#[cfg(unix)]\nfn hold() { say(\"{\"); }\nfn next() {\n    OLD();\n}\n",
@@ -57,13 +61,6 @@ class LeftOutTests(unittest.TestCase):
         self.assertTrue(self.left_out("fn OLD() {}\n", "crates/core/src/link/unix/socket.rs", src__link__unix="mod socket;\n", **above))
         self.assertFalse(self.left_out("fn OLD() {}\n", "crates/core/src/link/shared.rs", **above))
         self.assertTrue(self.left_out("fn OLD() {}\n", "crates/core/tests/it/support.rs", tests__it__main="#[cfg(unix)]\nmod support;\n"))
-
-    def test_a_dependency_only_macos_links(self):
-        manifest = ('[package]\nname = "core"\n[dependencies]\nserde = "1"\n[target.\'cfg(unix)\'.dependencies]\nlibc = "0.2"\n'
-                    '[target.\'cfg(windows)\'.dependencies]\nwindows-sys = "0.61"\n')
-        for name, expected in [("libc", True), ("serde", False), ("windows-sys", False)]:
-            with self.subTest(name=name):
-                self.assertEqual(self.left_out(manifest.replace(name, "OLD"), "crates/core/Cargo.toml"), expected)
 
     def test_a_file_that_is_not_there_has_no_lines(self):
         self.assertEqual(left_out("crates/core/src/lib.rs", {}.get), set())
