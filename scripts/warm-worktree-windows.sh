@@ -10,7 +10,9 @@
 # ReFS Dev Drive. File times are stamped in one Python process, since a `cmp`
 # and a `touch` for each file take minutes here. And `target/release` comes
 # along with `target/debug` when the main checkout has one, since
-# scripts/bench builds release and a cold one is several GB a worktree.
+# scripts/bench builds release and a cold one is several GB a worktree. So
+# does what scripts/typecheck.sh keeps for macOS and Linux, which it checks
+# only here.
 #
 # A worktree is only as warm as the main checkout: run scripts/warm-main.sh
 # there first (on macOS scripts/install-app.sh does), and build there what a
@@ -61,7 +63,7 @@ FROM="$(build_dir "$MAIN")"
 TO="$(build_dir "$HERE")"
 [ "$FROM" != "$TO" ] || exit 0
 profiles=()
-for profile in debug release; do
+for profile in debug release aarch64-apple-darwin x86_64-unknown-linux-gnu; do
   if [ -d "$FROM/$profile" ] && [ ! -e "$TO/$profile" ]; then
     profiles+=("$profile")
   fi

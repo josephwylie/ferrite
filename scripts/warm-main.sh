@@ -25,6 +25,6 @@ cargo test --locked --no-run -p ferrite-cockpit --lib
 cargo test --locked --no-run -p ferrite-core
 cargo test --locked --no-run -p ferrite-engine
 cargo test --locked --no-run -p ferrite-server
-cargo check --locked -p ferrite
+scripts/typecheck.sh
 cargo check --locked -p ferrite-cockpit --tests
 cargo check --locked --tests
