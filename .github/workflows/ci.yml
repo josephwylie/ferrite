@@ -2,9 +2,10 @@ name: CI
 
 # Each run checks what its change can affect (scripts/ci_scope.py): a PR
 # against its base, a push to main against the newest commit whose run here
-# succeeded. Windows runs for all of it. macOS runs for all of it on main,
-# and on a PR only for a Mac-specific change (`mac_specific` there says
-# which), since GitHub is short of macOS runners. The nightly run and a PR
+# succeeded. Windows runs for all of it, and Linux runs the tests of each
+# crate that draws nothing, which hold most of what Windows leaves out. macOS
+# runs for all of it on main, and on a PR only for a Mac-specific change
+# (`mac_specific` there says which), since GitHub is short of macOS runners. The nightly run and a PR
 # labelled `full-ci` check everything. A change no check here reads skips
 # the platform checks after architecture and selector validation.
 # Caches are saved from main only, which every PR reads.
@@ -47,6 +48,7 @@ jobs:
       checks: ${{ steps.scope.outputs.checks }}
       macos: ${{ steps.scope.outputs.macos }}
       packages: ${{ steps.scope.outputs.packages }}
+      linux: ${{ steps.scope.outputs.linux }}
       vendored: ${{ steps.scope.outputs.vendored }}
     steps:
       - uses: actions/checkout@v4
@@ -160,7 +162,7 @@ jobs:
         if: ${{ !cancelled() && needs.scope.outputs.packages != '' }}
         env:
           PACKAGES: ${{ needs.scope.outputs.packages }}
-        run: |
+        run: &unix-tests |
           args=()
           for package in $PACKAGES; do args+=(-p "$package"); done
           quarantined=$(python3 scripts/quarantine.py)
@@ -173,7 +175,7 @@ jobs:
         continue-on-error: true
         env:
           PACKAGES: ${{ needs.scope.outputs.packages }}
-        run: |
+        run: &unix-quarantined-tests |
           quarantined=$(python3 scripts/quarantine.py)
           if [ "$quarantined" = 'none()' ]; then echo 'No test is quarantined.'; exit 0; fi
           args=()
@@ -184,7 +186,7 @@ jobs:
       # was written outside it: a test program without that file.
       - name: Tests leave nothing in the temporary folder
         if: ${{ !cancelled() && steps.tests.outcome == 'success' }}
-        run: |
+        run: &unix-left-behind |
           left=$(ls -d "$TMPDIR"/ferrite-* /tmp/ferrite-* 2>/dev/null | grep -vx /tmp/ferrite-tests || true)
           if [ -n "$left" ]; then echo "$left"; exit 1; fi
       # The failed, flaky and slowest tests, in the run's summary. Each run
@@ -255,6 +257,53 @@ jobs:
           test "$SCOPE" = success
           test "$MACOS" = true
           test "$RESULT" = success
+
+  # Of the 446 tests Windows leaves out, 376 run here: they are Unix code in
+  # crates that draw nothing, most of it a provider's CLI scripted in a shell.
+  # Linux runners start in seconds, so each such crate runs all its tests here,
+  # and no list of the Unix ones has to be kept.
+  linux-tests:
+    name: Linux tests
+    needs: scope
+    if: ${{ needs.scope.outputs.linux != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      PACKAGES: ${{ needs.scope.outputs.linux }}
+      # ferrite-focus-notify has tests on macOS alone.
+      NEXTEST_NO_TESTS: pass
+    steps:
+      - uses: actions/checkout@v4
+      # What links the Secret Service, where a Linux machine keeps its tokens.
+      - name: Install D-Bus's headers
+        run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: mozilla-actions/sccache-action@v0.0.11
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: true
+      - name: Install nextest
+        uses: taiki-e/install-action@nextest
+      - name: Test affected packages that draw nothing
+        id: tests
+        run: *unix-tests
+      - name: Test the quarantined tests, which never fail the job
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: *unix-quarantined-tests
+      - name: Tests leave nothing in the temporary folder
+        if: ${{ !cancelled() && steps.tests.outcome == 'success' }}
+        run: *unix-left-behind
+      - name: Summarize the test reports
+        if: ${{ !cancelled() }}
+        run: python3 scripts/junit_summary.py target/nextest/*/junit.xml >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload the test reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: junit-linux-${{ github.run_attempt }}
+          path: target/nextest/*/junit.xml
 
   # The Windows work is three jobs that run at once: the tests in two halves,
   # and the checks. Windows runners start in seconds, so every PR waits for
@@ -446,21 +495,24 @@ jobs:
           PYTHON: python
         run: *raw-presses
 
-  # The required check for the Windows jobs, as macOS (Metal) is for the
-  # macOS one: it fails when the scope job or a job it needs failed, and it
-  # is skipped only when the scope job succeeded and selected nothing in so
-  # many words.
+  # The required check for the Windows jobs and the Linux one, as macOS (Metal)
+  # is for the macOS one: branch protection names these two, and a PR that
+  # selects a Linux test always selects this one. It fails when the scope job
+  # or a job it needs failed, and it is skipped only when the scope job
+  # succeeded and selected nothing in so many words.
   windows:
     name: Windows (DirectX 11)
-    needs: [scope, windows-tests-1, windows-tests-2, windows-checks]
+    needs: [scope, linux-tests, windows-tests-1, windows-tests-2, windows-checks]
     if: ${{ !cancelled() && !(needs.scope.result == 'success' && needs.scope.outputs.checks == 'false') }}
     runs-on: ubuntu-latest
     steps:
-      - name: Require the selected Windows jobs
+      - name: Require the selected Windows and Linux jobs
         env:
           SCOPE: ${{ needs.scope.result }}
           CHECKS: ${{ needs.scope.outputs.checks }}
           PACKAGES: ${{ needs.scope.outputs.packages }}
+          LINUX: ${{ needs.scope.outputs.linux }}
+          LINUX_RESULT: ${{ needs.linux-tests.result }}
           TESTS_1_RESULT: ${{ needs.windows-tests-1.result }}
           TESTS_2_RESULT: ${{ needs.windows-tests-2.result }}
           CHECKS_RESULT: ${{ needs.windows-checks.result }}
@@ -475,6 +527,12 @@ jobs:
               test "$result" = skipped
             fi
           done
+          if [ -n "$LINUX" ]; then
+            test "$LINUX_RESULT" = success
+          else
+            test "$LINUX_RESULT" = skipped
+            echo 'Linux tests: no package that draws nothing selected, intentionally skipped.'
+          fi
           if [ -z "$PACKAGES" ]; then echo 'Windows tests: no package selected, intentionally skipped.'; fi
 
   verification:

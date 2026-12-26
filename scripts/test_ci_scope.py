@@ -235,6 +235,32 @@ class SelectionTests(unittest.TestCase):
                 result = select(self.packages, paths, **given)
                 self.assertEqual([part for part in ("checks", "macos", "packages", "vendored") if result[part]], runs)
 
+    def test_linux_tests_every_selected_crate_that_draws_nothing(self):
+        # The runner has no window system's libraries. A Session's tests
+        # script a CLI through a Unix shell, which Windows leaves out.
+        drawing_nothing = ["ferrite-client", "ferrite-core", "ferrite-engine", "ferrite-focus-notify", "ferrite-reviewr",
+                           "ferrite-server"]
+        for path, crates in [
+            ("crates/ferrite-engine/src/providers/oneshot.rs", ["ferrite-client", "ferrite-engine", "ferrite-server"]),
+            ("crates/ferrite-client/src/lib.rs", ["ferrite-client", "ferrite-server"]),
+            ("crates/ferrite-server/src/calls.rs", ["ferrite-server"]),
+            ("crates/ferrite-ui/src/lib.rs", []),
+            ("crates/ferrite/src/lib.rs", []),
+            ("scripts/typecheck.sh", []),
+            ("docs/audit.md", []),
+            ("Cargo.lock", drawing_nothing),
+            (".github/workflows/ci.yml", drawing_nothing),
+        ]:
+            with self.subTest(path=path):
+                self.assertEqual(select(self.packages, [path])["linux"], crates)
+        self.assertEqual(select(self.packages, [], full=True)["linux"], drawing_nothing)
+
+    def test_a_crate_that_comes_to_draw_leaves_the_linux_tests(self):
+        # Through another crate too, and for its tests alone.
+        packages = dict(self.packages, helper=Package("crates/helper", frozenset({"gpui-kit"})),
+                        user=Package("crates/user", frozenset({"helper"})))
+        self.assertEqual(select(packages, ["crates/helper/src/lib.rs"])["linux"], [])
+
     def test_what_only_macos_tests_selects_macos_on_a_pr(self):
         # The vendored tests, with everything that selects them, and files
         # that no Windows test reads.
@@ -499,6 +525,7 @@ renamed = { package = "helper", path = "crates/helper" }
         result = json.loads(stdout.getvalue())
         self.assertEqual(result["packages"], ["ferrite-cockpit", "ferrite-core", "ferrite-engine", "ferrite-frame"])
         self.assertEqual(output.read_text(), "browser=true\nchecks=true\nmacos=true\npackages=ferrite-cockpit "
+                         "ferrite-core ferrite-engine ferrite-frame\nlinux=ferrite-cockpit "
                          "ferrite-core ferrite-engine ferrite-frame\nvendored=\n")
 
     def test_a_member_in_no_class_fails(self):

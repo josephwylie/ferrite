@@ -1299,6 +1299,8 @@ fn an_untracked_files_count_follows_its_edits() {
     // Settled, then rewritten at its size with the old mtime put back, as `cp -p` does.
     std::fs::File::options().write(true).open(&at).unwrap().set_modified(old).unwrap();
     assert_eq!(count(), Some(4));
+    // Linux stamps a ctime once a clock tick, 10 ms at most.
+    std::thread::sleep(std::time::Duration::from_millis(20));
     r.write("notes.txt", "abcdefg\n");
     std::fs::File::options().write(true).open(&at).unwrap().set_modified(old).unwrap();
     // Git keys on ctime too, which unix keeps and no write can set back.

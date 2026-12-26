@@ -266,9 +266,12 @@ fn a_full_flush_covers_what_barriers_only_ordered() {
     store.settle_all();
     let (barriers, full) = store.syncs();
     writer.write_fully().unwrap();
-    assert_eq!(store.syncs(), (barriers, full + 1));
+    // The store's own thread may find it due at the same time and sync it too.
+    store.settle_all();
+    let flushed = store.syncs();
+    assert!(flushed.0 == barriers && flushed.1 > full, "{flushed:?} after {:?}", (barriers, full));
     writer.write_fully().unwrap();
-    assert_eq!(store.syncs(), (barriers, full + 1), "nothing new to sync");
+    assert_eq!(store.syncs(), flushed, "nothing new to sync");
 }
 
 /// A current-schema log as some crash left it: its header and whole
