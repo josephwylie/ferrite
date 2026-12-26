@@ -328,7 +328,7 @@ fn a_restart_the_disk_holds_up_carries_on_here() {
 /// it (`main` at 4bf08d4aa): the first test above run there to its restart,
 /// its file and its Store copied as its successor was given it. The Store's
 /// path reads `@STORE@`.
-const HANDED_OVER: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/tests/fixtures/handoff-v1");
+const HANDED_OVER: &str = "src/tests/fixtures/handoff-v1";
 
 /// An update to this build from that one hands over the turn that runs: the
 /// window opens the Thread there, the question asked there is answered here,

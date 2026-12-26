@@ -74,28 +74,6 @@ if [ ${#profiles[@]} -eq 0 ]; then
   exit 0
 fi
 
-cd "$HERE"
-python3 - "$MAIN" <<'STAMP'
-import filecmp, os, subprocess, sys
-
-main = sys.argv[1]
-
-def listed(*git):
-    out = subprocess.run(["git", *git], capture_output=True).stdout
-    return [path for path in out.decode().split("\0") if path]
-
-for file in listed("ls-files", "-z"):
-    theirs = os.path.join(main, file)
-    if os.path.isfile(theirs) and os.path.isfile(file) and filecmp.cmp(theirs, file, shallow=False):
-        stat = os.stat(theirs)
-        os.utime(file, ns=(stat.st_atime_ns, stat.st_mtime_ns))
-    elif os.path.isfile(file):
-        os.utime(file)
-untracked = listed("ls-files", "-z", "--others", "--exclude-standard")
-for file in untracked + listed("grep", "-lz", "CARGO_MANIFEST_DIR", "--", "crates"):
-    os.utime(file)
-STAMP
-
 # Copied beside its place and moved in, so a copy cut short is never taken
 # for a build directory. A build running in the main checkout holds files
 # open and removes others mid-copy: robocopy tries such a file once more and
@@ -117,6 +95,39 @@ for profile in "${profiles[@]}"; do
   total=$((total + ${bytes:-0}))
   said="$said${said:+, }$profile $(awk -v b="${bytes:-0}" 'BEGIN { printf "%.1f GB", b / 2^30 }')"
 done
+# After the copy: a build that ran in the main checkout meanwhile is newer than
+# a file stamped before it, and cargo would take it as built from that file.
+cd "$HERE"
+python3 - "$MAIN" <<'STAMP'
+import filecmp, os, subprocess, sys
+from pathlib import PurePath
+
+main = sys.argv[1]
+
+def listed(*git):
+    out = subprocess.run(["git", *git], capture_output=True).stdout
+    return [path for path in out.decode().split("\0") if path]
+
+tracked = listed("ls-files", "-z")
+for file in tracked:
+    theirs = os.path.join(main, file)
+    if os.path.isfile(theirs) and os.path.isfile(file) and filecmp.cmp(theirs, file, shallow=False):
+        stat = os.stat(theirs)
+        os.utime(file, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    elif os.path.isfile(file):
+        os.utime(file)
+for folder in {str(folder) for file in tracked for folder in PurePath(file).parents}:
+    theirs = os.path.join(main, folder)
+    if os.path.isdir(theirs) and sorted(os.listdir(theirs)) == sorted(os.listdir(folder)):
+        stat = os.stat(theirs)
+        os.utime(folder, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    else:
+        os.utime(folder)
+untracked = listed("ls-files", "-z", "--others", "--exclude-standard")
+for file in untracked + listed("grep", "-lzE", r'env!\("CARGO_(MANIFEST_DIR|BIN_EXE_)', "--", "*.rs"):
+    os.utime(file)
+STAMP
+
 echo "warm-worktree: $said copied from $MAIN" >&2
 if [ "$total" -lt $((1 << 30)) ]; then
   echo "warm-worktree: that is next to nothing, so the first build here starts cold; run scripts/warm-main.sh in $MAIN" >&2
