@@ -4,13 +4,14 @@ from macos_only import left_out
 
 
 class LeftOutTests(unittest.TestCase):
-    """Whether a Windows build leaves out the one line that says `OLD`."""
+    """Whether a PR's Windows build leaves out the one line that says `OLD`,
+    or, with `linux`, both its Windows and its Linux build do."""
 
-    def left_out(self, source, path="crates/core/src/lib.rs", **others):
+    def left_out(self, source, path="crates/core/src/lib.rs", linux=False, **others):
         files = {path: source, **{f"crates/core/{name.replace('__', '/')}.rs": text for name, text in others.items()}}
         lines = [number for number, line in enumerate(source.splitlines(), 1) if "OLD" in line]
         self.assertEqual(len(lines), 1)
-        return lines[0] in left_out(path, files.get)
+        return lines[0] in left_out(path, files.get, linux)
 
     def test_code_a_windows_build_leaves_out(self):
         for source in [
@@ -30,9 +31,57 @@ class LeftOutTests(unittest.TestCase):
             "cfg_select! {\n    windows => { a() }\n    _ => {\n        OLD()\n    }\n}\n",
             # The gate itself, whichever platform it names: code moves in or out of the macOS build.
             "#[cfg(unix)] // OLD\nfn hold() {}\n",
+            # Two features are not one: this one can hold.
+            "#[cfg(all(unix, feature = \"a\", not(feature = \"b\")))]\nfn hold() {\n    OLD();\n}\n",
         ]:
             with self.subTest(source=source):
                 self.assertTrue(self.left_out(source))
+
+    def test_code_a_linux_build_has_as_macos_does(self):
+        for source in [
+            "#[cfg(unix)]\nfn hold() {\n    OLD();\n}\n",
+            "#[cfg(not(windows))]\nfn hold() {\n    OLD();\n}\n",
+            "#[cfg(any(target_os = \"macos\", target_os = \"linux\"))]\nfn hold() {\n    OLD();\n}\n",
+            "#[cfg(all(unix, any(test, feature = \"a\")))]\nmod tests {\n    fn b() { OLD(); }\n}\n",
+            "#![cfg(unix)]\nfn OLD() {}\n",
+            "#[test]\nfn holds() {\n    if cfg!(windows) {\n        return;\n    }\n    OLD();\n}\n",
+            "#[cfg_attr(windows, ignore)]\n#[test]\nfn holds() {\n    OLD();\n}\n",
+            "#[cfg(unix)] // OLD\nfn hold() {}\n",
+            "#[cfg(windows)] // OLD\nfn hold() {}\n",
+        ]:
+            with self.subTest(source=source):
+                self.assertTrue(self.left_out(source))
+                self.assertFalse(self.left_out(source, linux=True))
+
+    def test_code_neither_a_windows_nor_a_linux_build_has(self):
+        for predicate in [
+            'target_os = "macos"',
+            'target_vendor = "apple"',
+            'target_arch = "aarch64"',
+            'not(any(windows, target_os = "linux"))',
+            'all(unix, not(target_os = "linux"))',
+            'all(unix, not(target_env = "gnu"))',
+            'any(target_os = "macos", test)',
+            'all(target_os = "macos", feature = "a", not(feature = "b"))',
+            # Not understood, or a target fact no platform's list holds.
+            'all(unix, target_feature = "neon")',
+            'all(target_os = "macos", target_has_atomic = "128")',
+            'all(unix, target_abi = "")',
+            'all(unix, version("1.90"))',
+        ]:
+            with self.subTest(predicate=predicate):
+                self.assertTrue(self.left_out(f"#[cfg({predicate})]\nfn hold() {{\n    OLD();\n}}\n", linux=True))
+        for source in [
+            # Each platform is left out by another gate.
+            "#[cfg(not(windows))]\nmod link {\n    fn a() {}\n    #[cfg(not(target_os = \"linux\"))]\n    fn b() { OLD(); }\n}\n",
+            "fn hold() {\n    if cfg!(windows) {\n        a()\n    } else if cfg!(target_os = \"linux\") {\n        b()\n    } else {\n        OLD()\n    }\n}\n",
+            "#[cfg(unix)]\nfn hold() {\n    let a = if cfg!(target_os = \"macos\") { 1 } else { 2 };\n    OLD(a);\n}\n",
+            # The gate itself, which moves code between macOS and Linux.
+            "#[cfg(target_os = \"linux\")] // OLD\nfn hold() {}\n",
+            "cfg_select! {\n    windows => { a() }\n    target_os = \"linux\" => { b() }\n    _ => {\n        OLD()\n    }\n}\n",
+        ]:
+            with self.subTest(source=source):
+                self.assertTrue(self.left_out(source, linux=True))
 
     def test_code_a_windows_build_has(self):
         for source in [
@@ -61,6 +110,13 @@ class LeftOutTests(unittest.TestCase):
         self.assertTrue(self.left_out("fn OLD() {}\n", "crates/core/src/link/unix/socket.rs", src__link__unix="mod socket;\n", **above))
         self.assertFalse(self.left_out("fn OLD() {}\n", "crates/core/src/link/shared.rs", **above))
         self.assertTrue(self.left_out("fn OLD() {}\n", "crates/core/tests/it/support.rs", tests__it__main="#[cfg(unix)]\nmod support;\n"))
+
+    def test_a_file_under_modules_that_leave_out_each_platform(self):
+        unix = {"src__lib": "#[cfg(unix)]\nmod unix;\n"}
+        path = "crates/core/src/unix/sleep.rs"
+        self.assertFalse(self.left_out("fn OLD() {}\n", path, linux=True, src__unix="mod sleep;\n", **unix))
+        self.assertTrue(self.left_out("fn OLD() {}\n", path, linux=True, src__unix="#[cfg(not(target_os = \"linux\"))]\nmod sleep;\n", **unix))
+        self.assertTrue(self.left_out("#[cfg(not(target_os = \"linux\"))]\nfn OLD() {}\n", path, linux=True, src__unix="mod sleep;\n", **unix))
 
     def test_a_file_that_is_not_there_has_no_lines(self):
         self.assertEqual(left_out("crates/core/src/lib.rs", {}.get), set())

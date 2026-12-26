@@ -636,9 +636,15 @@ renamed = { package = "helper", path = "crates/helper" }
 
 
 class MacosCodeTests(WorkspaceCase):
-    """Whether a PR's edit needs macOS: only where a Windows build leaves the edited code out."""
+    """Whether a PR's edit needs macOS: only where no other job of the PR builds the edited code."""
 
     LIB = "crates/ferrite-core/src/lib.rs"
+    # A crate that draws, whose tests Linux does not run.
+    DRAWS = "crates/ferrite-frame/src/lib.rs"
+
+    def setUp(self):
+        super().setUp()
+        self.write_package("ferrite-frame", '[dependencies]\ngpui-kit = "1"\n')
 
     def write(self, path, text):
         file = self.root / path
@@ -653,17 +659,32 @@ class MacosCodeTests(WorkspaceCase):
         self.commit("edit")
         outputs = self.scope("--base", base)
         self.assertEqual(outputs["checks"], "true")
-        self.assertIn("ferrite-core", outputs["packages"])
+        self.assertNotEqual(outputs["packages"], "")
         return outputs["macos"] == "true"
 
-    def test_an_edit_needs_macos_only_in_code_windows_leaves_out(self):
-        gated = "#[cfg(unix)]\nfn hold() {\n    a();\n}\n"
+    def test_an_edit_needs_macos_only_in_code_no_other_job_builds(self):
+        gated = "#[cfg(target_os = \"macos\")]\nfn hold() {\n    a();\n}\n"
         self.assertTrue(self.edits(gated, gated.replace("a()", "b()")))
         self.assertTrue(self.edits(gated, gated.replace("    a();\n", "")))
         self.assertFalse(self.edits(gated, gated + "fn next() {}\n"))
         self.assertFalse(self.edits("fn next() {}\n" + gated, gated))
 
-    def test_a_vendored_edit_needs_macos_only_in_code_windows_leaves_out(self):
+    def test_unix_code_needs_macos_only_in_a_crate_linux_does_not_test(self):
+        gated = "#[cfg(unix)]\nfn hold() {\n    a();\n}\n"
+        edited = gated.replace("a()", "b()")
+        self.assertFalse(self.edits(gated, edited))
+        self.assertTrue(self.edits(gated, edited, self.DRAWS))
+        # A file a crate that draws takes from one that does not.
+        self.write(self.DRAWS, '#[path = "../../ferrite-core/src/shared.rs"]\nmod shared;\n')
+        self.assertTrue(self.edits(gated, edited, "crates/ferrite-core/src/shared.rs"))
+
+    def test_linux_code_needs_no_macos_and_a_gate_that_moves_code_from_it_does(self):
+        linux, unix = "#[cfg(target_os = \"linux\")]\nfn hold() {}\n", "#[cfg(unix)]\nfn hold() {}\n"
+        self.assertFalse(self.edits(linux, linux.replace("{}", "{ a() }")))
+        self.assertTrue(self.edits(linux, unix))
+        self.assertTrue(self.edits(unix, linux))
+
+    def test_a_vendored_edit_needs_macos_only_in_code_no_other_job_builds(self):
         gated = "#[cfg(target_os = \"macos\")]\nfn hold() {\n    a();\n}\n"
         self.write_package("base", folder="vendor")
         manifest = self.root / "Cargo.toml"
@@ -671,14 +692,18 @@ class MacosCodeTests(WorkspaceCase):
         path = "vendor/base/src/lib.rs"
         self.assertTrue(self.edits(gated, gated.replace("a()", "b()"), path))
         self.assertFalse(self.edits(gated, gated + "fn next() {}\n", path))
+        unix = gated.replace('target_os = "macos"', "unix")
+        self.assertFalse(self.edits(unix, unix.replace("a()", "b()"), path))
 
-    def test_a_gate_added_or_removed_needs_macos(self):
-        # `#[cfg(windows)]` over an item takes it from macOS's build.
+    def test_a_gate_added_or_removed_needs_macos_in_a_crate_linux_does_not_test(self):
+        # `#[cfg(windows)]` over an item takes it from macOS's build, and from Linux's.
         plain = "const KEEP: usize = 1;\nfn hold() {}\n"
         for gate in ["#[cfg(windows)]\n", "#[cfg(unix)]\n"]:
             with self.subTest(gate=gate):
-                self.assertTrue(self.edits(plain, gate + plain))
-                self.assertTrue(self.edits(gate + plain, plain))
+                self.assertTrue(self.edits(plain, gate + plain, self.DRAWS))
+                self.assertTrue(self.edits(gate + plain, plain, self.DRAWS))
+                self.assertFalse(self.edits(plain, gate + plain))
+                self.assertFalse(self.edits(gate + plain, plain))
 
     def test_a_dependency_or_feature_change_in_a_member_needs_macos(self):
         # A plain table counts too: a crate or a feature may be the Mac build's alone.
@@ -707,14 +732,14 @@ class MacosCodeTests(WorkspaceCase):
         self.assertEqual(self.scope("--base", added)["macos"], "true")
 
     def test_the_reason_names_the_file(self):
-        self.write(self.LIB, "#[cfg(unix)]\nfn hold() {}\n")
+        self.write(self.LIB, "#[cfg(target_os = \"macos\")]\nfn hold() {}\n")
         base = self.commit("base")
-        self.write(self.LIB, "#[cfg(unix)]\nfn hold() { save(); }\n")
+        self.write(self.LIB, "#[cfg(target_os = \"macos\")]\nfn hold() { save(); }\n")
         self.commit("edit")
         out = io.StringIO()
         with patch.object(sys, "argv", ["ci_scope.py", "--root", str(self.root), "--base", base]), contextlib.redirect_stdout(out):
             main()
-        self.assertIn(f"macOS: code Windows does not build: {self.LIB}", json.loads(out.getvalue())["reasons"])
+        self.assertIn(f"macOS: code no other job builds: {self.LIB}", json.loads(out.getvalue())["reasons"])
 
 
 LOCK = """version = 4
