@@ -7,11 +7,14 @@ or without --base to check the boundaries and select the whole workspace.
 
 import argparse
 from dataclasses import dataclass, field
+from functools import cache, partial
 import json
 from pathlib import Path
 import re
 import subprocess
 import tomllib
+
+from macos_only import left_out
 
 
 @dataclass(frozen=True)
@@ -56,7 +59,7 @@ class Package:
 # platform, the vendored framework crates on macOS only, in their own run
 # with test features. The perf harness is in no test run: its one test is a
 # perf run, and building it beside the crates would turn its features (test
-# support, the headless window) on in their test builds. The macOS checks
+# support, the headless window) on in their test builds. The checks
 # type-check it. A member in no class fails, so a new kind of crate is
 # placed on purpose.
 CLASSES = {"crates/": "packages", "vendor/": "vendored", "scripts/bench/": "bench"}
@@ -222,14 +225,16 @@ def shipped(package: Package, requested: frozenset[str]) -> list[tuple[str, froz
     return links
 
 
-# What a path selects in ci.yml, beyond the members that read it.
+# What a path selects in ci.yml, beyond the members that read it. The checks
+# are the builds and guards that are not tests.
 SHARED = "shared input"  # every package and check, the vendored ones too
 DEPENDENCIES = "dependency input"  # as a shared input, but the vendored crates only when `vendored_builds_change`
 UNCLASSIFIED = "unclassified input"  # as a shared input
 VENDORED = "read by a vendored crate"  # as vendored code: its dependants are not workspace edges
-CHECKS = "macOS checks input"  # the app build, visual-reference, CEF and raw-press checks
-WINDOWS = "Windows checks input"  # the Windows checks, which run on main and on a full-ci PR
+CHECKS = "checks input"  # the app build, visual-reference, CEF and raw-press checks, which both platforms run
+WINDOWS = "Windows checks input"  # the guards that read text and the staging contract, which the Windows job alone runs
 NOTHING = "no check here"
+EVERYTHING = {SHARED, UNCLASSIFIED, VENDORED}
 
 # The first rule naming a path decides what it selects: a file, a folder
 # (ending in "/"), or a file type at the root ("*.md"). A path no rule
@@ -242,7 +247,7 @@ RULES = (
     ("Cargo.toml", DEPENDENCIES), ("Cargo.lock", DEPENDENCIES),
     ("rust-toolchain", SHARED), ("rust-toolchain.toml", SHARED),
     (".cargo/", SHARED), (".config/", SHARED), ("vendor/", SHARED), (".github/workflows/ci.yml", SHARED),
-    ("scripts/ci_scope.py", SHARED),
+    ("scripts/ci_scope.py", SHARED), ("scripts/macos_only.py", SHARED),
     # A script a check here runs, or one it reads or calls, selects that
     # check. Every script ci.yml names needs its own rule, since the folder
     # rule below selects nothing. Every test run reads the quarantine's
@@ -250,8 +255,8 @@ RULES = (
     ("scripts/quarantine.py", SHARED), ("scripts/junit_summary.py", SHARED),
     ("scripts/typecheck.sh", CHECKS),
     ("scripts/check_raw_presses.py", CHECKS), ("scripts/raw-presses.json", CHECKS),
-    ("scripts/check_tangle.py", CHECKS), ("scripts/tangle.json", CHECKS), ("scripts/check_crate_graph.py", CHECKS),
-    ("scripts/check_look_census.py", CHECKS), ("scripts/look-census.json", CHECKS),
+    ("scripts/check_tangle.py", WINDOWS), ("scripts/tangle.json", WINDOWS), ("scripts/check_crate_graph.py", WINDOWS),
+    ("scripts/check_look_census.py", WINDOWS), ("scripts/look-census.json", WINDOWS),
     ("scripts/tests/windows-stage.ps1", WINDOWS), ("scripts/stage-windows.ps1", WINDOWS),
     ("scripts/copy-chromium-windows.ps1", WINDOWS),
     # The scope job runs its own tests for every change. Other workflows
@@ -275,6 +280,23 @@ def rule(path: str) -> str | None:
     return None
 
 
+def mac_specific(path: str, vendored: bool, macos_code: bool) -> str | None:
+    """Why a PR that changes `path` needs the macOS job, or None.
+    The Windows jobs run every other test and check a PR selects, and a push
+    to main runs macOS for all of it."""
+    for needed, why in (
+        (vendored, "only macOS runs the vendored tests"),
+        (path.endswith((".sh", ".plist", ".icns", ".metal", ".m", ".mm", ".swift", ".entitlements", ".applescript")),
+         "no Windows test reads this kind of file"),
+        # Whichever crate or line it is: which ones the Mac build alone has is not computed.
+        (path.endswith(("Cargo.lock", "/Cargo.toml", "/build.rs")), "it can change the Mac build alone"),
+        (macos_code, "code Windows does not build"),
+    ):
+        if needed:
+            return why
+    return None
+
+
 # The packaged browser run (browser-window.yml) holds scarce macOS runners for
 # most of an hour, so a PR runs it only for the inputs it alone sees whole:
 # the Browser, the app crate, the GPUI stack, dependencies, the packaging
@@ -295,15 +317,18 @@ def browser_input(path: str) -> bool:
 
 
 def select(packages: dict[str, Package], paths: list[str], full: bool = False, browser: bool = False,
-           windows: bool = False, vendored_builds: bool = True) -> dict:
-    """What ci.yml checks for a change to `paths`. `full` selects everything
-    and Windows; `windows` runs the Windows checks for what is selected.
-    `vendored_builds` is whether a changed Cargo.lock or root Cargo.toml
-    changes what the vendored crates build from."""
+           macos: bool = False, vendored_builds: bool = True, macos_code: frozenset[str] = frozenset()) -> dict:
+    """What ci.yml checks for a change to `paths`: on Windows always, and on
+    macOS too for a `full` run, for all that is selected (`macos`, a push to
+    main) or for a Mac-specific change. `vendored_builds` is whether a
+    changed Cargo.lock or root Cargo.toml changes what the vendored crates
+    build from. `macos_code` are the paths whose change is in code a Windows
+    build leaves out."""
     check_boundaries(packages)
     selected = set()
     inputs = {SHARED} if full or not paths else set()
     reasons = {"full run or unavailable change list"} if inputs else set()
+    needs_macos = bool(inputs)
     for path in paths:
         owners = {name for name, package in packages.items() if package.reads(path)}
         selects = rule(path) or (None if owners else UNCLASSIFIED)
@@ -316,9 +341,12 @@ def select(packages: dict[str, Package], paths: list[str], full: bool = False, b
         if selects not in (None, NOTHING):
             inputs.add(selects)
             reasons.add(f"{selects}: {path}")
+        if (owners or selects in EVERYTHING | {DEPENDENCIES}) and (why := mac_specific(path, selects in EVERYTHING, path in macos_code)):
+            needs_macos = True
+            reasons.add(f"macOS: {why}: {path}")
     # An input no rule knows may be one only the packaged run reads.
     browser = browser or not paths or UNCLASSIFIED in inputs or any(map(browser_input, paths))
-    if inputs & {SHARED, UNCLASSIFIED, VENDORED}:
+    if inputs & EVERYTHING:
         selected = set(packages)
     elif DEPENDENCIES in inputs:
         selected = {name for name, package in packages.items() if package.run != "vendored"}
@@ -329,16 +357,14 @@ def select(packages: dict[str, Package], paths: list[str], full: bool = False, b
             if expanded == selected:
                 break
             selected = expanded
-    runs ={run: [] for run in CLASSES.values()}
+    runs = {run: [] for run in CLASSES.values()}
     for name in sorted(selected):
         runs[packages[name].run].append(name)
-    checks = bool(runs["packages"] or runs["bench"]) or CHECKS in inputs
-    windows = (full or windows) and (bool(runs["packages"]) or WINDOWS in inputs)
+    both = bool(selected) or CHECKS in inputs
     return {
-        "code": bool(selected) or checks or windows,
         "browser": browser,
-        "checks": checks,
-        "windows": windows,
+        "checks": both or WINDOWS in inputs,
+        "macos": needs_macos or (macos and both),
         **runs,
         "decisions": {name: name in selected for name in sorted(packages)},
         "reasons": sorted(reasons) or ["nothing this workflow checks changed"],
@@ -403,18 +429,45 @@ def locked(lock: str, members: list[str]) -> set:
     return set(found.items())
 
 
+def fork(root: Path, base: str, head: str) -> str:
+    return subprocess.run(["git", "merge-base", base, head], cwd=root, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def shown(root: Path, revision: str, path: str) -> str | None:
+    result = subprocess.run(["git", "show", f"{revision}:{path}"], cwd=root, capture_output=True)
+    return result.stdout.decode(errors="replace") if result.returncode == 0 else None
+
+
+HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", re.MULTILINE)
+
+
+def changed_macos_code(root: Path, base: str, head: str, paths: list[str]) -> frozenset[str]:
+    """The `paths` whose diff adds or removes a line a Windows build leaves out."""
+    base = fork(root, base, head)
+    found = set()
+    readers = [cache(partial(shown, root, revision)) for revision in (base, head)]
+    for path in paths:
+        if path.startswith("vendor/") or not path.endswith(".rs"):
+            continue
+        before, after = (left_out(path, read) for read in readers)
+        if not before | after:
+            continue
+        diff = subprocess.run(["git", "diff", "--unified=0", "--no-renames", "--no-color", base, head, "--", path],
+                              cwd=root, check=True, stdout=subprocess.PIPE).stdout.decode(errors="replace")
+        for hunk in HUNK.finditer(diff):
+            for start, count, lines in ((hunk[1], hunk[2], before), (hunk[3], hunk[4], after)):
+                if not lines.isdisjoint(range(int(start), int(start) + int(count or 1))):
+                    found.add(path)
+    return frozenset(found)
+
+
 def vendored_builds_change(root: Path, base: str, head: str, packages: dict[str, Package]) -> bool:
     """Whether Cargo.lock or the root Cargo.toml changed in what the vendored
     crates build from: an entry they reach, or any setting of the manifest.
     A file missing on either side counts as a change."""
-    fork = subprocess.run(["git", "merge-base", base, head], cwd=root, check=True, capture_output=True, text=True).stdout.strip()
-
-    def read(revision: str, path: str) -> str | None:
-        shown = subprocess.run(["git", "show", f"{revision}:{path}"], cwd=root, capture_output=True)
-        return shown.stdout.decode() if shown.returncode == 0 else None
-
-    locks = [read(revision, "Cargo.lock") for revision in (fork, head)]
-    manifests = [read(revision, "Cargo.toml") for revision in (fork, head)]
+    revisions = (fork(root, base, head), head)
+    locks = [shown(root, revision, "Cargo.lock") for revision in revisions]
+    manifests = [shown(root, revision, "Cargo.toml") for revision in revisions]
     if None in locks + manifests:
         return True
     vendored = [name for name, package in packages.items() if package.run == "vendored"]
@@ -440,8 +493,8 @@ def main() -> None:
     since.add_argument("--checked", nargs="*", default=[], metavar="COMMIT",
                        help="Commits whose run on main succeeded, newest first: compare against the first HEAD descends from")
     parser.add_argument("--head", default="HEAD")
-    parser.add_argument("--full", action="store_true", help="Select every package and Windows CI")
-    parser.add_argument("--windows", action="store_true", help="Run the Windows checks for what is selected")
+    parser.add_argument("--full", action="store_true", help="Select every package and check, on both platforms")
+    parser.add_argument("--macos", action="store_true", help="Run macOS for all that is selected, not only for a Mac-specific change")
     parser.add_argument("--browser", action="store_true", help="Select the packaged browser checks")
     parser.add_argument("--github-output", type=Path)
     args = parser.parse_args()
@@ -452,12 +505,13 @@ def main() -> None:
     paths = changed_paths(root, base, args.head) if base else []
     browser = args.browser or (bool(base) and changes_cef_gate(root, base, args.head))
     packages = workspace(root)
-    result = select(packages, paths, full=args.full or not base, browser=browser, windows=args.windows,
-                    vendored_builds=not base or vendored_builds_change(root, base, args.head, packages))
+    result = select(packages, paths, full=args.full or not base, browser=browser, macos=args.macos,
+                    vendored_builds=not base or vendored_builds_change(root, base, args.head, packages),
+                    macos_code=changed_macos_code(root, base, args.head, paths) if base else frozenset())
     print(json.dumps(result, indent=2))
     if args.github_output:
         with args.github_output.open("a") as output:
-            for name in ("code", "browser", "checks", "windows"):
+            for name in ("browser", "checks", "macos"):
                 output.write(f"{name}={str(result[name]).lower()}\n")
             for name in ("packages", "vendored"):
                 output.write(f"{name}={' '.join(result[name])}\n")

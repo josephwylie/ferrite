@@ -35,9 +35,10 @@ in a document did not stop them, so the build enforces the rule.
   drop, scroll and pressure, which are not presses. A mouse down that
   starts a drag, like the titlebar's, counts. It goes away when a shared
   control owns the drag too.
-- **The ratchet.** No call site moves in this change. CI's `macOS
-  (Metal)` job runs clippy on the feature crates with every other lint
-  allowed and pipes its JSON to `scripts/check_raw_presses.py`. The
+- **The ratchet.** No call site moves in this change. CI runs
+  clippy on the feature crates with every other lint allowed, on Windows
+  for every change and on macOS for a Mac-specific one and on main, and
+  pipes its JSON to `scripts/check_raw_presses.py`. The
   script counts the flagged presses per file and compares them with
   `scripts/raw-presses.json`. It fails when a file has more than its
   baseline, or when a file missing from the baseline has any, and it
@@ -51,9 +52,8 @@ in a document did not stop them, so the build enforces the rule.
 
 ## What it does not catch
 
-- Code that does not compile on macOS with default features: `cfg(windows)`
-  code and code behind `cef`, `headless`, `visual-reference` or
-  `browser-smoke`. Clippy runs on macOS with default features.
+- Code behind `cef`, `headless`, `visual-reference` or `browser-smoke`.
+  Clippy runs with default features.
 - A control built by hand inside `ferrite-ui` itself.
 - A press reached through a method not on the list: a capture-phase or
   `_out` handler used as a press, or a kit component's own `on_click`
