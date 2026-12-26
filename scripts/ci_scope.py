@@ -296,7 +296,10 @@ def mac_specific(path: str, owners: set[str], selects: str | None, macos_code: b
     for needed, why in (
         (selects in (SHARED, UNCLASSIFIED) and not path.startswith("vendor/"), "the macOS job may read it"),
         (any(PLATFORM_CRATES.get(name) == "macOS" for name in owners), "only macOS builds this crate"),
-        (path.endswith((".sh", ".plist", ".icns", ".metal", ".m", ".swift")), "no Windows test reads this kind of file"),
+        (path.endswith((".sh", ".plist", ".icns", ".metal", ".m", ".mm", ".swift", ".entitlements", ".applescript")),
+         "no Windows test reads this kind of file"),
+        # Whichever crate or line it is: which ones the Mac build alone has is not computed.
+        (path.endswith(("Cargo.lock", "/Cargo.toml", "/build.rs")), "it can change the Mac build alone"),
         (macos_code, "code Windows does not build"),
     ):
         if needed:
@@ -349,7 +352,7 @@ def select(packages: dict[str, Package], paths: list[str], full: bool = False, b
     needs_macos = bool(inputs)
     for path in paths:
         owners = {name for name, package in packages.items() if package.reads(path)}
-        named = selects = rule(path) or (None if owners else UNCLASSIFIED)
+        selects = rule(path) or (None if owners else UNCLASSIFIED)
         if selects in (None, NOTHING) and any(packages[name].run == "vendored" for name in owners):
             selects = VENDORED
         if selects == DEPENDENCIES and vendored_builds:
@@ -359,7 +362,7 @@ def select(packages: dict[str, Package], paths: list[str], full: bool = False, b
         if selects not in (None, NOTHING):
             inputs.add(selects)
             reasons.add(f"{selects}: {path}")
-        if (owners or selects in EVERYTHING) and (why := mac_specific(path, owners, named, path in macos_code)):
+        if (owners or selects in EVERYTHING | {DEPENDENCIES}) and (why := mac_specific(path, owners, selects, path in macos_code)):
             needs_macos = True
             reasons.add(f"macOS: {why}: {path}")
     # An input no rule knows may be one only the packaged run reads.
@@ -463,7 +466,7 @@ def changed_macos_code(root: Path, base: str, head: str, paths: list[str]) -> fr
     found = set()
     readers = [cache(partial(shown, root, revision)) for revision in (base, head)]
     for path in paths:
-        if not path.endswith((".rs", "/Cargo.toml")):
+        if not path.endswith(".rs"):
             continue
         before, after = (left_out(path, read) for read in readers)
         if not before | after:
