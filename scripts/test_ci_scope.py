@@ -731,6 +731,36 @@ class MacosCodeTests(WorkspaceCase):
         self.commit("remove")
         self.assertEqual(self.scope("--base", added)["macos"], "true")
 
+    def test_a_file_only_such_code_reads_needs_macos(self):
+        read = "fn hold() { let icon = include_bytes!(\"../assets/icon.png\"); }\n"
+        mac, unix = "#[cfg(target_os = \"macos\")]\n", "#[cfg(unix)]\n"
+        for crate, source, needed in [
+            (self.LIB, mac + read, True),
+            (self.LIB, unix + read, False),
+            (self.DRAWS, unix + read, True),
+            (self.DRAWS, read, False),
+            (self.DRAWS, unix + read + read, False),
+            # A comment reads nothing.
+            (self.DRAWS, "// Draws icon.png.\n" + unix + read, True),
+            # By its name without the ending, as a test names a recording.
+            (self.DRAWS, unix + "fn hold() { replay(\"icon\"); }\n", True),
+            (self.DRAWS, unix + "fn hold() { replay(\"other-icon.png\"); }\n", False),
+            # Nothing says who reads it.
+            (self.DRAWS, unix + "fn hold() {}\n", False),
+        ]:
+            with self.subTest(crate=crate, source=source):
+                self.write(crate, source)
+                self.assertEqual(self.edits("old", "new", crate.replace("src/lib.rs", "assets/icon.png")), needed)
+
+    def test_a_file_read_by_a_gated_module_needs_macos_when_it_is_removed_too(self):
+        self.write(self.LIB, "#[cfg(target_os = \"macos\")]\nmod icons;\n")
+        self.write("crates/ferrite-core/src/icons.rs", "const ICON: &[u8] = include_bytes!(\"../assets/icon.png\");\n")
+        self.write("crates/ferrite-core/assets/icon.png", "old")
+        base = self.commit("base")
+        (self.root / "crates/ferrite-core/assets/icon.png").unlink()
+        self.commit("remove")
+        self.assertEqual(self.scope("--base", base)["macos"], "true")
+
     def test_the_reason_names_the_file(self):
         self.write(self.LIB, "#[cfg(target_os = \"macos\")]\nfn hold() {}\n")
         base = self.commit("base")
@@ -739,7 +769,7 @@ class MacosCodeTests(WorkspaceCase):
         out = io.StringIO()
         with patch.object(sys, "argv", ["ci_scope.py", "--root", str(self.root), "--base", base]), contextlib.redirect_stdout(out):
             main()
-        self.assertIn(f"macOS: code no other job builds: {self.LIB}", json.loads(out.getvalue())["reasons"])
+        self.assertIn(f"macOS: no other job builds it or what reads it: {self.LIB}", json.loads(out.getvalue())["reasons"])
 
 
 LOCK = """version = 4
