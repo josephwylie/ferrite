@@ -132,6 +132,9 @@ pub struct PageState {
     pub dirty: Dirty,
 }
 
+/// What a `Saved` holds. Tabs saved under another one are refused.
+const VERSION: u32 = 1;
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Saved {
     version: u32,
@@ -736,7 +739,7 @@ impl Service {
 
     pub fn save(&self) -> Saved {
         Saved {
-            version: 1,
+            version: VERSION,
             next: self.next,
             threads: self
                 .threads
@@ -759,7 +762,7 @@ impl Service {
     }
 
     pub fn restore(saved: Saved) -> Result<Self> {
-        if saved.version != 1 {
+        if saved.version != VERSION {
             return Err("Browser tabs were saved by an unsupported Ferrite version".into());
         }
         let mut service = Self {
