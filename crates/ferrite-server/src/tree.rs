@@ -6,8 +6,9 @@
 
 use std::io;
 use std::path::PathBuf;
-use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use ferrite_core::chunked::Cancellation;
 use ferrite_engine::connection::{ClientId, Heard};
@@ -20,11 +21,14 @@ use super::failed;
 /// At most this many connections send trees at once.
 pub(super) const MOST: usize = 16;
 
+/// What a connection asks, under the number its answer goes by.
+pub(super) type Ask = (u64, Request);
+
 /// Dropped as its connection goes: what it was asked and has not begun is
 /// never run, the files it was writing are dropped with their temporary
 /// files, and the setup home it held is let go.
 pub(super) struct Lane {
-    asked: Sender<(u64, Request)>,
+    asked: Sender<Ask>,
     gone: Cancellation,
     /// This machine's settings, read again after an op wrote them.
     settings: Arc<Mutex<Option<Settings>>>,
@@ -33,18 +37,21 @@ pub(super) struct Lane {
 impl Lane {
     /// Each answer goes to the pump on `heard`.
     pub(super) fn open(client: ClientId, heard: Sender<Heard>, settings_dir: PathBuf) -> Self {
-        Self::serving(client, heard, settings_dir, || Session::installing(ferrite_engine::providers::plugin_installs()))
+        let session = || Session::installing(ferrite_engine::providers::plugin_installs());
+        Self::serving(client, heard, settings_dir, Receiver::recv_timeout, session)
     }
 
     /// `open`, its ops run by the Session `session` makes on the Lane's
-    /// own thread.
+    /// own thread. `next` waits for an ask for as long as it is told, after
+    /// which the connection has gone quiet.
     pub(super) fn serving(
         client: ClientId,
         heard: Sender<Heard>,
         settings_dir: PathBuf,
+        mut next: impl FnMut(&Receiver<Ask>, Duration) -> Result<Ask, RecvTimeoutError> + Send + 'static,
         session: impl FnOnce() -> Session + Send + 'static,
     ) -> Self {
-        let (asked, asks) = mpsc::channel::<(u64, Request)>();
+        let (asked, asks) = mpsc::channel::<Ask>();
         let gone = Cancellation::default();
         let going = gone.clone();
         let settings = Arc::new(Mutex::new(None));
@@ -53,7 +60,7 @@ impl Lane {
             ferrite_core::spawn::serve_the_operator();
             let mut session = session();
             loop {
-                match asks.recv_timeout(session.quiet()) {
+                match next(&asks, session.quiet()) {
                     Ok((request, operation)) => {
                         if going.check().is_err() {
                             return;
