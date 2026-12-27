@@ -1,29 +1,37 @@
-"""The lines of a crate that a macOS build has and a Windows build leaves out.
+"""The lines of a crate that a macOS build has and a PR's other builds leave out.
 
 ci_scope.py asks, to tell whether a PR needs the macOS job. It reads what a
 `cfg` says, so macOS code in a new file needs no list. What it cannot see is
-code that both platforms build and that behaves differently on each, a
-module that `#[path]` names, and code whose `cfg` a macro adds.
+code that two platforms build and that behaves differently on each, a module
+that `#[path]` names, and code whose `cfg` a macro adds.
 """
 
 from functools import cache
+from itertools import product
 from pathlib import PurePosixPath
 import re
 from typing import Callable
 
 from check_tangle import code
 
-# What each platform's `cfg` holds. A name in neither set, such as `test` or a
-# feature, may hold or not on both.
-MACOS = {"unix", "target_family_unix", "target_os_macos", "target_vendor_apple", "target_arch_aarch64"}
-WINDOWS = {"windows", "target_family_windows", "target_os_windows", "target_vendor_pc", "target_env_msvc",
-           "target_arch_x86_64"}
+# What each CI runner's `cfg` holds, of the names FACT matches: they have no
+# other. Any other `target_*` is not understood. The rest, such as `test` or a
+# feature, may hold or not on each.
+MACOS = frozenset({"unix", "target_family_unix", "target_os_macos", "target_vendor_apple", "target_arch_aarch64",
+                   "target_pointer_width_64", "target_endian_little"})
+WINDOWS = frozenset({"windows", "target_family_windows", "target_os_windows", "target_vendor_pc", "target_env_msvc",
+                     "target_arch_x86_64", "target_pointer_width_64", "target_endian_little"})
+LINUX = frozenset({"unix", "target_family_unix", "target_os_linux", "target_vendor_unknown", "target_env_gnu",
+                   "target_arch_x86_64", "target_pointer_width_64", "target_endian_little"})
+FACT = re.compile(r"unix|windows|target_(?:family|os|vendor|env|arch|pointer_width|endian)_\w+")
 
 PLATFORM = re.compile(r"\b(?:unix|windows|target_\w+)\b")
+NAME = re.compile(r"\b([A-Za-z_]\w*)\b(?!\s*\()(?:\s*=)?")
 # `target_os = "macos"` is read as the name `target_os_macos`, since `code`
 # blanks strings.
 TARGET = re.compile(r'\b(target_\w+)\s*=\s*"(\w+)"')
 CFG = re.compile(r"#\s*(?P<inner>!?)\s*\[\s*cfg(?P<attr>_attr)?\s*\(|\bcfg\s*!\s*[({[]")
+NESTED = re.compile(r"\bcfg(?:_attr)?\s*\(")
 CHOICE = re.compile(r"\bcfg_(?:if|select)\s*!\s*[({[]")
 BRACKETS = re.compile(r"[][{}();,]")
 ATTRIBUTE = re.compile(r"\s*#\s*\[")
@@ -33,29 +41,37 @@ ITEM_MARKS = re.compile(r"[][{}();,|]|<(?!=)|(?<![-=])>|\bwhere\b")
 NEXT = re.compile(r"\s*(?:#|(?:let|use|static|const|type|pub|fn|impl|struct|enum|mod|trait|unsafe|async|extern|union)\b)")
 
 
-def holds(predicate: str, platform: set[str], others: bool) -> bool | None:
-    """Whether `predicate` holds on `platform` when every name that is not a
-    platform's does (`others`) or does not. None when it is not understood."""
+def holds(predicate: str, platform: frozenset[str], others: tuple[bool, ...]) -> bool | None:
+    """Whether `predicate` holds on `platform` when each name in it that is
+    not a platform's does as `others` says, in order. None when it is not
+    understood."""
+    free = iter(others)
+
     def value(name: re.Match) -> str:
-        return str(int(name[1] in platform if PLATFORM.fullmatch(name[1]) else others))
+        if FACT.fullmatch(name[1]):
+            return str(int(name[1] in platform))
+        return name[1] if PLATFORM.fullmatch(name[1]) else str(int(next(free)))
 
     def fold(group: re.Match) -> str:
         values = [each == "1" for each in re.findall("[01]", group[2])]
         return str(int({"all": all, "any": any, "not": lambda negated: not all(negated)}[group[1]](values)))
 
-    text = re.sub(r"\b([A-Za-z_]\w*)\b(?!\s*\()(?:\s*=)?", value, predicate)
+    text = NAME.sub(value, predicate)
     folded = None
     while text != folded:
         folded, text = text, re.sub(r"\b(all|any|not)\s*\(([01,\s]*)\)", fold, text)
     return {"0": False, "1": True}.get(text.strip())
 
 
-def differs(predicate: str, macos_only: bool) -> bool:
-    """Whether `predicate` can hold on macOS and not on Windows, or, unless
+@cache
+def differs(predicate: str, platform: frozenset[str], macos_only: bool) -> bool:
+    """Whether `predicate` can hold on macOS and not on `platform`, or, unless
     `macos_only`, the other way round. One not understood does."""
-    for others in (True, False):
-        macos, windows = holds(predicate, MACOS, others), holds(predicate, WINDOWS, others)
-        if None in (macos, windows) or (macos and not windows if macos_only else macos != windows):
+    # Each mention varies alone: two features read the same here, since `code` blanks strings.
+    free = sum(not PLATFORM.fullmatch(name[1]) for name in NAME.finditer(predicate))
+    for others in product((True, False), repeat=free):
+        macos, other = holds(predicate, MACOS, others), holds(predicate, platform, others)
+        if None in (macos, other) or (macos and not other if macos_only else macos != other):
             return True
     return False
 
@@ -128,11 +144,11 @@ def item_start(text: str, start: int) -> int:
 
 
 @cache
-def rust_lines(source: str) -> set[int]:
-    """The lines a Windows build leaves out of a Rust file, with each `cfg`
-    that names a platform: to change one moves code between the builds. A
-    block that asks `cfg!` which platform it is on counts whole, as does a
-    `cfg_if!` or `cfg_select!` that names one."""
+def rust_lines(source: str, platform: frozenset[str]) -> set[int]:
+    """The lines a build for `platform` leaves out of a Rust file and macOS's
+    has, with each `cfg` that names a platform: to change one moves code
+    between the builds. A block that asks `cfg!` which platform it is on
+    counts whole, as does a `cfg_if!` or `cfg_select!` that names one."""
     text = code(TARGET.sub(r"\1_\2", source))
     found = set()
     for choice in CHOICE.finditer(text):
@@ -142,13 +158,18 @@ def rust_lines(source: str) -> set[int]:
     for cfg in CFG.finditer(text):
         close = end(text, cfg.end())
         predicate = text[cfg.end():close - 1]
-        if cfg["attr"]:
+        # With another `cfg` in it, the whole is not understood.
+        if cfg["attr"] and not NESTED.search(predicate):
             predicate = text[cfg.end():end(text, cfg.end(), ",") - 1]
         if not PLATFORM.search(predicate):
             continue
         start, stop = cfg.start(), close
         attribute = cfg.group().startswith("#")
-        if differs(predicate, macos_only=attribute and not cfg["attr"]):
+        # Where Linux reads a gate as macOS does, a change to it moves the same
+        # code on both. On Windows the code that uses it may be missing.
+        if platform == LINUX and not differs(predicate, platform, macos_only=False):
+            continue
+        if differs(predicate, platform, macos_only=attribute and not cfg["attr"]):
             if cfg["inner"]:
                 start, stop = 0, len(text)
             elif attribute:
@@ -161,18 +182,21 @@ def rust_lines(source: str) -> set[int]:
     return found
 
 
-def left_out(path: str, read: Callable[[str], str | None]) -> set[int]:
-    """The lines of `path` that a Windows build leaves out: all of them when
-    a module above it is left out. `read` gives a file's text, or None."""
+def left_out(path: str, read: Callable[[str], str | None], linux: bool = False) -> set[int]:
+    """The lines of `path` that a PR's Windows build leaves out, and its Linux
+    build too where it has one (`linux`). Each build is asked about the whole
+    file, so code that one gate keeps from Windows and another from Linux is
+    left out of both. `read` gives a file's text, or None."""
     source = read(path)
     if source is None:
         return set()
-    if module_left_out(path, read):
-        return set(range(1, source.count("\n") + 2))
-    return rust_lines(source)
+    return set.intersection(*(
+        set(range(1, source.count("\n") + 2)) if module_left_out(path, read, platform) else rust_lines(source, platform)
+        for platform in ((WINDOWS, LINUX) if linux else (WINDOWS,))))
 
 
-def module_left_out(path: str, read: Callable[[str], str | None]) -> bool:
+def module_left_out(path: str, read: Callable[[str], str | None], platform: frozenset[str]) -> bool:
+    """Whether a build for `platform` leaves out a module above `path`."""
     file = PurePosixPath(path)
     name, folder = (file.parent.name, file.parent.parent) if file.name == "mod.rs" else (file.stem, file.parent)
     for parent in (folder / "mod.rs", folder / "lib.rs", folder / "main.rs", folder.parent / f"{folder.name}.rs"):
@@ -180,5 +204,5 @@ def module_left_out(path: str, read: Callable[[str], str | None]) -> bool:
         declared = source and re.search(rf"^[^/\n]*\bmod {re.escape(name)};", source, re.MULTILINE)
         if declared:
             line = source.count("\n", 0, declared.end()) + 1
-            return line in rust_lines(source) or module_left_out(str(parent), read)
+            return line in rust_lines(source, platform) or module_left_out(str(parent), read, platform)
     return False
