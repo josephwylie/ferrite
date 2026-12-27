@@ -354,6 +354,21 @@ fn what_waits_behind_an_act_goes_on_with_it() {
     assert_eq!(order.try_iter().collect::<Vec<_>>(), ["first", "behind"]);
 }
 
+/// The disk has a new Worker's Thread, and the pump has not taken that in,
+/// when the Factory parks it.
+#[test]
+fn a_worker_parked_just_as_the_disk_has_it_parks() {
+    let mut peer = stop::peer("disk-parked-as-made");
+    let (server, dir) = (&mut peer.server, &peer.dir);
+    let opened = server.owing(|server| Ok::<_, String>(open_starting(&mut server.engine, dir)));
+    let thread = opened.wait(|why| why).unwrap();
+
+    server.carry_out(ferrite_engine::factory::Effect::Park { thread });
+    server.engine.settle_saves();
+    server.answer_saved();
+    assert!(server.engine.thread(thread).is_none(), "it is parked");
+}
+
 /// The disk has not said yet where the agent went when the Thread parks.
 #[test]
 fn a_thread_parked_as_its_agent_moves_opens_where_it_went() {

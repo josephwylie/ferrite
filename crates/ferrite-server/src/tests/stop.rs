@@ -88,7 +88,7 @@ pub(super) struct Peer {
     asks: Asks,
     queued: Queued,
     providers: Receiver<doorbell::Sender<SessionEvent>>,
-    dir: PathBuf,
+    pub(super) dir: PathBuf,
 }
 
 pub(super) fn peer(name: &str) -> Peer {
