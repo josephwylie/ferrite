@@ -30,15 +30,16 @@ NAME = re.compile(r"\b([A-Za-z_]\w*)\b(?!\s*\()(?:\s*=)?")
 # `target_os = "macos"` is read as the name `target_os_macos`, since `code`
 # blanks strings.
 TARGET = re.compile(r'\b(target_\w+)\s*=\s*"(\w+)"')
-CFG = re.compile(r"#(?P<inner>!?)\[\s*cfg(?P<attr>_attr)?\s*\(|\bcfg!\s*\(")
-CHOICE = re.compile(r"\bcfg_(?:if|select)!\s*[{(]")
+CFG = re.compile(r"#\s*(?P<inner>!?)\s*\[\s*cfg(?P<attr>_attr)?\s*\(|\bcfg\s*!\s*[({[]")
+CHOICE = re.compile(r"\bcfg_(?:if|select)\s*!\s*[({[]")
 BRACKETS = re.compile(r"[][{}();,]")
-ATTRIBUTE = re.compile(r"\s*#\[")
-WORD = re.compile(r"\s*(\w*)")
-# How an item starts that ends at its semicolon, whatever braces it holds, and
-# how any item starts: a comma ends only a field, an argument or a match arm.
-TO_SEMICOLON = {"let", "use", "static", "const", "type"}
-ITEMS = TO_SEMICOLON | {"pub", "fn", "impl", "struct", "enum", "mod", "trait", "unsafe", "async", "extern", "union"}
+ATTRIBUTE = re.compile(r"\s*#\s*\[")
+# A `<=` opens no generics, and neither `->` nor `=>` closes them.
+ITEM_MARKS = re.compile(r"[][{}();,|]|<(?!=)|(?<![-=])>")
+# How an item or a `let` starts. No item goes on with one of these after a `}`.
+STARTS = r"\s*(?:let|use|static|const|type|pub|fn|impl|struct|enum|mod|trait|unsafe|async|extern|union)\b"
+ITEM = re.compile(STARTS)
+NEXT = re.compile(rf"\s*#|{STARTS}")
 
 
 def holds(predicate: str, platform: frozenset[str], others: tuple[bool, ...]) -> bool | None:
@@ -78,7 +79,7 @@ def differs(predicate: str, platform: frozenset[str], macos_only: bool) -> bool:
 
 def end(text: str, start: int, stops: str = "") -> int:
     """Where the brackets around `start` close, or the first of `stops`
-    outside any bracket after it: `}` stops after the block it closes."""
+    outside any bracket after it."""
     depth = 0
     for mark in BRACKETS.finditer(text, start):
         at, char = mark.end(), mark.group()
@@ -86,7 +87,7 @@ def end(text: str, start: int, stops: str = "") -> int:
             depth += 1
         elif char in "]})":
             depth -= 1
-            if depth < 0 or depth == 0 and char == "}" and char in stops:
+            if depth < 0:
                 return at
         elif depth == 0 and char in stops:
             return at
@@ -94,11 +95,34 @@ def end(text: str, start: int, stops: str = "") -> int:
 
 
 def item_end(text: str, start: int) -> int:
-    """Where the item, field, argument or statement after an attribute ends."""
+    """Where the item, field, argument, match arm or statement after an
+    attribute has ended for certain, at the latest where the block around it
+    does. A `}` may close a pattern, a generic argument or the first half of
+    an `if`, so it ends an item only before what starts another. A comma ends
+    none that `ITEM` starts, nor one that may be inside `<A, B>` or `|a, b|`."""
     while attribute := ATTRIBUTE.match(text, start):
         start = end(text, attribute.end())
-    word = WORD.match(text, start)[1]
-    return end(text, start, ";" if word in TO_SEMICOLON else ";}" if word in ITEMS else ";},")
+    comma_ends = not ITEM.match(text, start)
+    depth = generics = 0
+    for mark in ITEM_MARKS.finditer(text, start):
+        at, char = mark.end(), mark.group()
+        if char in "[{(":
+            depth += 1
+        elif char in "]})":
+            depth -= 1
+            if depth < 0 or depth == 0 and char == "}" and NEXT.match(text, at):
+                return at
+        elif depth:
+            continue
+        elif char == ";" or char == "," and comma_ends and not generics:
+            return at
+        elif char == "|":
+            comma_ends = False
+        elif char == "<":
+            generics += 1
+        elif char == ">":
+            generics = max(0, generics - 1)
+    return len(text)
 
 
 def block_start(text: str, at: int) -> int:
