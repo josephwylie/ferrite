@@ -2374,7 +2374,10 @@ fn a_caller_waiting_to_be_taken_when_a_stop_comes_is_served() {
         let listener = link::listen(&socket).unwrap();
         let mut caller = link::connect(&socket).unwrap();
         let mut accepting = accept_all(listener, &socket, heard).unwrap();
+        let asked_to_stop = Instant::now();
         accepting.stop();
+        let took = asked_to_stop.elapsed();
+        assert!(took < Duration::from_secs(1), "round {round}: the stop took {took:?}");
 
         link::send(&mut caller, &asked("thread.list", json!({})))
             .unwrap_or_else(|error| panic!("round {round}: hung up on: {error}"));

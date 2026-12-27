@@ -724,25 +724,33 @@ impl Accepting {
         );
         let thread = std::thread::Builder::new()
             .name("ferrite-api-accept".into())
-            .spawn(move || loop {
-                let stream = match listener.accept() {
-                    Ok(stream) => stream,
-                    Err(error) => {
-                        ferrite_core::log!("api: stopped accepting: {error}");
-                        taking.store(GONE, Ordering::SeqCst);
-                        return;
+            .spawn(move || {
+                let take = |stream| {
+                    let caller = next.fetch_add(1, Ordering::Relaxed);
+                    if let Err(error) = serve(caller, stream, heard.clone()) {
+                        ferrite_core::log!("api: a connection could not be served: {error}");
                     }
                 };
-                // Woken to stop: the listener goes, its connection unserved.
-                if taking
-                    .compare_exchange(STOPPING, GONE, Ordering::SeqCst, Ordering::SeqCst)
-                    .is_ok()
-                {
-                    return;
-                }
-                let caller = next.fetch_add(1, Ordering::Relaxed);
-                if let Err(error) = serve(caller, stream, heard.clone()) {
-                    ferrite_core::log!("api: a connection could not be served: {error}");
+                loop {
+                    let stream = match listener.accept() {
+                        Ok(stream) => stream,
+                        Err(error) => {
+                            ferrite_core::log!("api: stopped accepting: {error}");
+                            taking.store(GONE, Ordering::SeqCst);
+                            return;
+                        }
+                    };
+                    let stopped = taking
+                        .compare_exchange(STOPPING, GONE, Ordering::SeqCst, Ordering::SeqCst)
+                        .is_ok();
+                    // What woke it may be a caller that came just before the
+                    // stop, so it is served, as is any behind it. The stop's
+                    // own connection asks nothing and hangs up.
+                    take(stream);
+                    if stopped {
+                        listener.close().into_iter().for_each(take);
+                        return;
+                    }
                 }
             })?;
         self.taking = Some(Taking { state, thread });
@@ -750,9 +758,9 @@ impl Accepting {
     }
 
     /// Take no more connections: the listener goes, so a caller is
-    /// refused. Those taken already are served on. A thread that cannot be
-    /// woken from its accept takes connections still, and `resume` finds it
-    /// so.
+    /// refused. Those connected already are served on, taken yet or not. A
+    /// thread that cannot be woken from its accept takes connections still,
+    /// and `resume` finds it so.
     pub fn stop(&mut self) {
         let Some(taking) = self.taking.take() else {
             return;
@@ -765,8 +773,8 @@ impl Accepting {
         // second then reaches that one.
         let mut wakes = Vec::new();
         while !taking.thread.is_finished() {
-            match link::connect(&self.address) {
-                Ok(wake) if wakes.len() < WAKES => wakes.push(wake),
+            match link::connect_now(&self.address) {
+                Ok(Some(wake)) if wakes.len() < WAKES => wakes.push(wake),
                 Ok(_) => {}
                 Err(error) => {
                     let unwoken = taking

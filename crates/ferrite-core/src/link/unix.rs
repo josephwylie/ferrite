@@ -77,13 +77,40 @@ impl Listener {
     pub fn accept(&self) -> io::Result<Stream> {
         loop {
             let (stream, _) = self.listener.accept()?;
-            match peer_uid(&stream) {
-                Ok(uid) if same_user(uid) => return Ok(Stream(stream)),
-                Ok(uid) => crate::log!("server: refused a connection from uid {uid}"),
-                Err(error) => crate::log!("server: refused a connection: {error}"),
+            if let Some(stream) = from_this_user(stream) {
+                return Ok(stream);
             }
         }
     }
+
+    /// Listen no more: the connections that were waiting for `accept`. The
+    /// socket's name goes first, so a client that comes meanwhile is refused
+    /// rather than left waiting on a listener that then closes.
+    pub fn close(self) -> Vec<Stream> {
+        let _ = std::fs::remove_file(&self.path);
+        let mut waiting = Vec::new();
+        if let Err(error) = self.listener.set_nonblocking(true) {
+            crate::log!("server: connections not yet taken are dropped: {error}");
+            return waiting;
+        }
+        while let Ok((stream, _)) = self.listener.accept() {
+            // On macOS a connection starts as its listener is.
+            if stream.set_nonblocking(false).is_ok() {
+                waiting.extend(from_this_user(stream));
+            }
+        }
+        waiting
+    }
+}
+
+/// `stream`, unless its peer is another user, who is hung up on.
+fn from_this_user(stream: UnixStream) -> Option<Stream> {
+    match peer_uid(&stream) {
+        Ok(uid) if same_user(uid) => return Some(Stream(stream)),
+        Ok(uid) => crate::log!("server: refused a connection from uid {uid}"),
+        Err(error) => crate::log!("server: refused a connection: {error}"),
+    }
+    None
 }
 
 impl Drop for Listener {
@@ -94,6 +121,11 @@ impl Drop for Listener {
 
 pub fn connect(path: &Path) -> io::Result<Stream> {
     UnixStream::connect(path).map(Stream)
+}
+
+/// `connect`, which here never finds each instance of a pipe taken.
+pub fn connect_now(path: &Path) -> io::Result<Option<Stream>> {
+    connect(path).map(Some)
 }
 
 fn same_user(uid: libc::uid_t) -> bool {

@@ -215,57 +215,59 @@ impl Listener {
         // Keep a listening instance alive even if this was a probe that
         // already closed; reconnects must not see a missing pipe.
         *self.next.lock().unwrap_or_else(|e| e.into_inner()) = Some(instance(&self.name, false)?);
-        let stream = Stream::new(pipe);
-        // SAFETY: a manual-reset event for the connect below.
-        let event = Handle(unsafe { CreateEventW(null(), 1, 0, null()) });
-        // SAFETY: zeroed is a valid OVERLAPPED, alive until the wait ends.
-        let mut overlapped: OVERLAPPED = unsafe { std::mem::zeroed() };
-        overlapped.hEvent = event.0;
-        // SAFETY: the pipe was created overlapped; the OVERLAPPED is ours.
-        let connected = unsafe { ConnectNamedPipe(stream.0.handle.0, &mut overlapped) };
-        if connected == 0 {
-            // SAFETY: GetLastError has no preconditions.
-            match unsafe { GetLastError() } {
-                ERROR_PIPE_CONNECTED => {}
-                ERROR_IO_PENDING => {
-                    let mut done = 0;
-                    // SAFETY: the connect was started on this OVERLAPPED.
-                    if unsafe { GetOverlappedResult(stream.0.handle.0, &overlapped, &mut done, 1) }
-                        == 0
-                    {
-                        return Err(io::Error::last_os_error());
-                    }
-                }
-                _ => return Err(io::Error::last_os_error()),
-            }
-        }
-        Ok(stream)
+        connected(pipe, true)
+    }
+
+    /// Listen no more: the connection that was waiting for `accept`, on the
+    /// one instance a client can have reached.
+    pub fn close(self) -> Vec<Stream> {
+        let next = self.next.into_inner().unwrap_or_else(|e| e.into_inner());
+        next.and_then(|pipe| connected(pipe, false).ok()).into_iter().collect()
     }
 }
 
+/// The connection of the client on `pipe`: awaited, or only one that is there
+/// already.
+fn connected(pipe: Handle, wait: bool) -> io::Result<Stream> {
+    let stream = Stream::new(pipe);
+    // SAFETY: a manual-reset event for the connect below.
+    let event = Handle(unsafe { CreateEventW(null(), 1, 0, null()) });
+    // SAFETY: zeroed is a valid OVERLAPPED, alive until the wait ends.
+    let mut overlapped: OVERLAPPED = unsafe { std::mem::zeroed() };
+    overlapped.hEvent = event.0;
+    // SAFETY: the pipe was created overlapped; the OVERLAPPED is ours.
+    let connected = unsafe { ConnectNamedPipe(stream.0.handle.0, &mut overlapped) };
+    if connected == 0 {
+        // SAFETY: GetLastError has no preconditions.
+        match unsafe { GetLastError() } {
+            ERROR_PIPE_CONNECTED => {}
+            ERROR_IO_PENDING => {
+                if !wait {
+                    // SAFETY: the connect was started on this OVERLAPPED.
+                    unsafe { CancelIoEx(stream.0.handle.0, &overlapped) };
+                }
+                let mut done = 0;
+                // SAFETY: the connect was started on this OVERLAPPED.
+                if unsafe { GetOverlappedResult(stream.0.handle.0, &overlapped, &mut done, 1) }
+                    == 0
+                {
+                    return Err(io::Error::last_os_error());
+                }
+            }
+            _ => return Err(io::Error::last_os_error()),
+        }
+    }
+    Ok(stream)
+}
+
 /// Connect, and refuse a pipe whose server is not this user's process.
+/// While each instance has its client, wait for another.
 pub fn connect(path: &Path) -> io::Result<Stream> {
     let name = pipe_name(path)?;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    let handle = loop {
-        // SAFETY: a NUL-terminated name; the handle returned is ours.
-        let handle = unsafe {
-            CreateFileW(
-                name.as_ptr(),
-                GENERIC_READ | GENERIC_WRITE,
-                0,
-                null(),
-                OPEN_EXISTING,
-                FILE_FLAG_OVERLAPPED,
-                null_mut(),
-            )
-        };
-        if handle != INVALID_HANDLE_VALUE {
-            break handle;
-        }
-        let error = io::Error::last_os_error();
-        if error.raw_os_error() != Some(ERROR_PIPE_BUSY as i32) {
-            return Err(error);
+    loop {
+        if let Some(stream) = open(&name)? {
+            return Ok(stream);
         }
         let left = deadline.saturating_duration_since(std::time::Instant::now());
         if left.is_zero() {
@@ -279,7 +281,36 @@ pub fn connect(path: &Path) -> io::Result<Stream> {
         if unsafe { WaitNamedPipeW(name.as_ptr(), left.as_millis().max(1) as u32) } == 0 {
             return Err(io::Error::last_os_error());
         }
+    }
+}
+
+/// `connect`, but `None` at once while each instance has its client: the
+/// connections of a listener that closed keep its name, and no other
+/// instance may come.
+pub fn connect_now(path: &Path) -> io::Result<Option<Stream>> {
+    open(&pipe_name(path)?)
+}
+
+fn open(name: &[u16]) -> io::Result<Option<Stream>> {
+    // SAFETY: a NUL-terminated name; the handle returned is ours.
+    let handle = unsafe {
+        CreateFileW(
+            name.as_ptr(),
+            GENERIC_READ | GENERIC_WRITE,
+            0,
+            null(),
+            OPEN_EXISTING,
+            FILE_FLAG_OVERLAPPED,
+            null_mut(),
+        )
     };
+    if handle == INVALID_HANDLE_VALUE {
+        let error = io::Error::last_os_error();
+        return match error.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) {
+            true => Ok(None),
+            false => Err(error),
+        };
+    }
     let stream = Stream::new(Handle(handle));
     let mut pid = 0u32;
     // SAFETY: the handle is a connected pipe client end.
@@ -307,7 +338,7 @@ pub fn connect(path: &Path) -> io::Result<Stream> {
             "the pipe's server runs as another user",
         ));
     }
-    Ok(stream)
+    Ok(Some(stream))
 }
 
 fn instance(name: &[u16], first: bool) -> io::Result<Handle> {
