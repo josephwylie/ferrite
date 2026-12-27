@@ -270,8 +270,8 @@ the main checkout's build (`scripts/warm-worktree.sh`, a full copy on a Linux
 filesystem without reflinks), so its
 first build compiles only what changed since; `scripts/install-app.sh`
 brings that build up to date after each install (`scripts/warm-main.sh`). On
-Windows nothing runs `scripts/warm-main.sh` for you: run it in the main
-checkout yourself, or every worktree builds cold. What a
+Windows the git hooks do, in the background, each time `main` moves in the main
+checkout (`scripts/refresh-main.py`). What a
 worktree builds is its own and takes disk: when the disk runs low, each commit
 and checkout hands idle worktrees the main checkout's build again
 (`scripts/reclaim-worktree-builds.py`).

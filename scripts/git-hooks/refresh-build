@@ -1,0 +1,7 @@
+#!/bin/sh
+#
+# Not a hook itself: what post-merge, post-commit and post-checkout all do.
+# Each is a moment `main` may have moved in the main checkout: see
+# scripts/refresh-main.py, which asks, and builds on its own when it has.
+
+case "$(uname -s)" in MINGW* | MSYS*) python3 scripts/refresh-main.py ;; esac
