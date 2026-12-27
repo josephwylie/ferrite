@@ -141,6 +141,8 @@ untracked = listed("ls-files", "-z", "--others", "--exclude-standard")
 for file in untracked + listed("grep", "-lzE", r'env!\("CARGO_(MANIFEST_DIR|BIN_EXE_)', "--", "*.rs"):
     os.utime(file)
 STAMP
+# Git still holds the times from before: a checkout would write each stamped file anew.
+git update-index -q --refresh
 
 echo "warm-worktree: $said copied from $MAIN" >&2
 if [ "$total" -lt $((1 << 30)) ]; then

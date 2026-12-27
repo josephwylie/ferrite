@@ -139,7 +139,8 @@ class SelectionTests(unittest.TestCase):
         # No step names the tangle's baseline: check_tangle.py reads it.
         for path in ["scripts/check_tangle.py", "scripts/tangle.json", "scripts/check_crate_graph.py",
                      "scripts/check_look_census.py", "scripts/look-census.json", "scripts/stage-windows.ps1",
-                     "scripts/copy-chromium-windows.ps1", "scripts/tests/windows-stage.ps1"]:
+                     "scripts/copy-chromium-windows.ps1", "scripts/tests/windows-stage.ps1",
+                     "scripts/test_warm_worktree.py", "scripts/warm-worktree-windows.sh"]:
             with self.subTest(path=path):
                 result = select(self.packages, [path], macos=True)
                 self.assertTrue(result["checks"])
