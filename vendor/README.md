@@ -580,6 +580,12 @@ Remove these when upstream gpui offers a headless renderer on Windows.
   each 64 MB of textures the atlas lets go, it calls `IDXGIDevice3::Trim`.
   Without it, five rounds of dragging the Panel's edge over a five-page PDF
   and closing it left the window at 1.4 GB. Remove it when upstream trims.
+- **Shaders compiled into a debug build** (`gpui-pre-windows`,
+  `directx_renderer.rs`, `build_shader_blob`). Upstream's debug build opens
+  its `.hlsl` files by the path of the checkout it was built in, so a worktree
+  that starts with the main checkout's build drew with the main checkout's
+  shaders. `include_str!` takes this checkout's. Remove it when upstream reads
+  no path of its own as it runs.
 
 ## Taffy
 

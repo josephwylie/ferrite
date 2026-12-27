@@ -1,2 +1,3 @@
 #!/bin/sh
-exec "$(dirname "$0")/reclaim-builds"
+"$(dirname "$0")/reclaim-builds"
+exec "$(dirname "$0")/refresh-build"

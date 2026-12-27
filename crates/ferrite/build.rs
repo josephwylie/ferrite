@@ -16,8 +16,10 @@ fn main() {
     if windows && std::env::var_os("CARGO_FEATURE_CEF").is_some() {
         println!("cargo:rustc-link-arg=/DELAYLOAD:libcef.dll");
     }
+    // winresource is built only on Windows, which also checks the app for macOS
+    // and Linux (scripts/typecheck.sh).
     #[cfg(windows)]
-    {
+    if windows {
         println!("cargo:rerun-if-changed=assets/app-icon.ico");
         winresource::WindowsResource::new()
             .set_icon("assets/app-icon.ico")

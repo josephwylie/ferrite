@@ -33,13 +33,17 @@ use ferrite_core::ThreadId;
 const PATIENCE: Duration = Duration::from_secs(30);
 /// How far the stand-in's `paced` script counts.
 const PACED: usize = 100;
-const FERRITED: &str = env!("CARGO_BIN_EXE_ferrited");
+
+/// `ferrited` as built beside this test: the runner says where.
+fn built_ferrited() -> PathBuf {
+    std::env::var_os("CARGO_BIN_EXE_ferrited").unwrap().into()
+}
 
 #[test]
 #[ignore = "run by scripts/restart-proof.ps1, with the stand-in CLI"]
 fn a_restarted_server_hands_its_running_turn_to_its_successor() {
     let proof = Proof::new("turn");
-    let server = proof.server(FERRITED);
+    let server = proof.server(built_ferrited());
     let old_pid = server.id();
     let mut window = proof.window();
     println!("server pid {old_pid}: boot {}, instance {}", window.boot_id, window.instance);
@@ -121,7 +125,7 @@ fn a_restarted_server_hands_its_running_turn_to_its_successor() {
 #[ignore = "run by scripts/restart-proof.ps1, with the stand-in CLI"]
 fn ferrited_restart_mid_turn_exits_0_once_the_successor_runs_the_turn_on() {
     let proof = Proof::new("command-turn");
-    let _server = proof.server(FERRITED);
+    let _server = proof.server(built_ferrited());
     let mut window = proof.window();
     let (thread, cli_pid) = proof.counting(&mut window);
 
@@ -144,7 +148,7 @@ fn ferrited_restart_mid_turn_exits_0_once_the_successor_runs_the_turn_on() {
 #[test]
 fn ferrited_restart_exits_0_once_another_instance_of_the_boot_answers() {
     let proof = Proof::new("command");
-    let _server = proof.server(FERRITED);
+    let _server = proof.server(built_ferrited());
     let before = proof.window();
 
     let now = proof.restart(&[]);
@@ -166,11 +170,11 @@ fn ferrited_restart_exits_0_once_another_instance_of_the_boot_answers() {
 #[test]
 fn two_restarts_asked_at_once_both_exit_0_on_the_same_boot() {
     let proof = Proof::new("twice");
-    let _server = proof.server(FERRITED);
+    let _server = proof.server(built_ferrited());
     let before = proof.window();
     let ask = || {
         proof
-            .ferrited(FERRITED)
+            .ferrited(built_ferrited())
             .arg("restart")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -267,7 +271,7 @@ fn a_server_whose_executable_an_update_replaced_restarts_into_the_new_one() {
     let _server = proof.server(&copy);
     let before = proof.window();
     let update = copy.with_extension("new");
-    std::fs::copy(FERRITED, &update).unwrap();
+    std::fs::copy(built_ferrited(), &update).unwrap();
     std::fs::rename(&update, &copy).unwrap();
 
     let done = proof.restart(&[]);
@@ -465,12 +469,12 @@ impl Proof {
 
     /// `ferrited restart args…`, run to its end.
     fn restart(&self, args: &[&str]) -> Output {
-        self.ferrited(FERRITED).arg("restart").args(args).output().unwrap()
+        self.ferrited(built_ferrited()).arg("restart").args(args).output().unwrap()
     }
 
     /// [`Proof::restart`], `timeout` in place of its 30 s.
     fn restart_within(&self, timeout: Duration, args: &[&str]) -> Output {
-        self.ferrited(FERRITED)
+        self.ferrited(built_ferrited())
             .arg("restart")
             .args(args)
             .env("FERRITE_RESTART_TIMEOUT_MS", timeout.as_millis().to_string())
@@ -513,7 +517,7 @@ impl Proof {
             .join("install")
             .join(format!("ferrited{}", std::env::consts::EXE_SUFFIX));
         std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
-        std::fs::copy(FERRITED, &copy).unwrap();
+        std::fs::copy(built_ferrited(), &copy).unwrap();
         copy
     }
 

@@ -17,10 +17,12 @@
 # Cargo calls a file built when it is older than what was built from it. So
 # each file here that is byte-for-byte the main checkout's takes that file's
 # time, and every other file is stamped now and rebuilt: one that differs,
-# and one git does not track yet. A file of ours that names
-# CARGO_MANIFEST_DIR is stamped now as well: what is built from it holds the
-# path of the checkout it was built in, and must be built again here to read
-# this checkout's fixtures.
+# and one git does not track yet. A folder that lists what the main checkout's
+# lists takes its time too: a build script may watch a whole folder
+# (crates/ferrite-engine/build.rs), and to cargo a folder newer than the build
+# is a change. A file with a path of its checkout compiled in is stamped now
+# as well: it must be built again here to read this checkout's fixtures. The
+# code has none (scripts/check_compiled_paths.py).
 #
 # Run from the worktree's root. `scripts/git-hooks/post-checkout` does, for
 # every new worktree, once `git config core.hooksPath scripts/git-hooks` is
@@ -85,8 +87,18 @@ git ls-files -z | while IFS= read -r -d '' file; do
     touch "$file"
   fi
 done
+git ls-files | sed -n 's|/[^/]*$||p' | sort -u | while IFS= read -r folder; do
+  while [ "$folder" != "${folder%/*}" ]; do echo "$folder"; folder="${folder%/*}"; done
+  echo "$folder"
+done | sort -u | while IFS= read -r folder; do
+  if [ "$(ls -A "$MAIN/$folder" 2>/dev/null)" = "$(ls -A "$folder")" ]; then
+    touch -r "$MAIN/$folder" "$folder"
+  else
+    touch "$folder"
+  fi
+done
 git ls-files -z --others --exclude-standard | xargs -0 -r touch
-{ git grep -lz CARGO_MANIFEST_DIR -- crates || true; } | xargs -0 -r touch
+{ git grep -lzE 'env!\("CARGO_(MANIFEST_DIR|BIN_EXE_)' -- '*.rs' || true; } | xargs -0 -r touch
 
 # Cloned beside its place and moved in, so a clone cut short is never taken
 # for a build directory.

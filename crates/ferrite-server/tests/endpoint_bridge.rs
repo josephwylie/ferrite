@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 const HOME: &str = "0123456789abcdef0123456789abcdef";
 
 fn ferrited(store: &Path, words: &[&str]) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_ferrited"));
+    let mut command = Command::new(std::env::var_os("CARGO_BIN_EXE_ferrited").unwrap());
     command
         .args(words)
         .env("FERRITE_STORE", store)

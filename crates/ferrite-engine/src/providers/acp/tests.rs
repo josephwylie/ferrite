@@ -500,7 +500,7 @@ fn agy_skips_an_effort_its_model_lacks_and_keeps_a_flag_mode() {
 #[cfg(unix)]
 fn replayed_turn(fixture: &str) -> (Vec<SessionEvent>, Vec<Value>) {
     use std::os::unix::fs::PermissionsExt;
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let fixtures = std::path::absolute("tests/fixtures").unwrap();
     let dir = std::env::temp_dir().join(format!("ferrite-acp-replay-{}-{fixture}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -912,7 +912,7 @@ fn real_agy_subagent_fixture_populates_activity_and_invocations() {
     use crate::providers::antigravity::subagents::BrainScanner;
     use ferrite_core::activity::{Activity, ActivityInput, AgentStatus};
 
-    let brain = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/subagents/antigravity");
+    let brain = PathBuf::from("tests/fixtures/subagents/antigravity");
     let root = "dacaf294-bd60-45f4-9e16-b3dcabe67b43";
     let child = "55cb13b4-8a35-405b-b2bc-59972eaf752f";
 
