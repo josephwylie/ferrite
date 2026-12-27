@@ -13,7 +13,7 @@ use ferrite_core::link::{self, Client};
 use ferrite_core::protocol::{self, ClientMessage, Op, Peer, ServerMessage, When};
 
 fn server(store: &Path) -> Child {
-    Command::new(env!("CARGO_BIN_EXE_ferrite"))
+    Command::new(std::env::var_os("CARGO_BIN_EXE_ferrite").unwrap())
         .arg("server")
         .env("FERRITE_STORE", store)
         // A terminal's launch: the login shell is not asked.
@@ -96,9 +96,9 @@ fn ensure_running_starts_one_server_and_finds_it_again() {
     std::fs::create_dir_all(&store).unwrap();
     std::env::set_var("FERRITE_STORE", &store);
     std::env::set_var("TERM", "dumb");
-    let executable = Path::new(env!("CARGO_BIN_EXE_ferrite"));
-    ferrite_core::server::agent::ensure_running(&store, executable).unwrap();
-    ferrite_core::server::agent::ensure_running(&store, executable).unwrap();
+    let executable = std::path::PathBuf::from(std::env::var_os("CARGO_BIN_EXE_ferrite").unwrap());
+    ferrite_core::server::agent::ensure_running(&store, &executable).unwrap();
+    ferrite_core::server::agent::ensure_running(&store, &executable).unwrap();
 
     let mut attached = attach(&link::address(&store));
     attached

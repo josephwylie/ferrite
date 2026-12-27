@@ -73,10 +73,10 @@ fn long(repo: &Path, lines: usize) {
 }
 
 /// This workspace's own history: checked out at `base`, its files then
-/// as `head` has them, uncommitted.
+/// as `head` has them, uncommitted. Run from this checkout, as `cargo run` is.
 fn real(repo: &Path, range: &str) {
     let (base, head) = range.split_once("..").expect("real:<base>..<head>");
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = std::env::current_dir().unwrap();
     let source = source.to_str().expect("a UTF-8 path");
     git(Path::new(source), &["clone", "-q", "--shared", "--no-checkout", source, repo.to_str().unwrap()]);
     git(repo, &["checkout", "-q", "--detach", base]);
