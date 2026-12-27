@@ -498,9 +498,14 @@ struct Asked {
     taken: Settles,
 }
 
-/// A new Thread being made (`Engine::making`).
+/// A new Thread being made, its checkout too where whoever asked waits for
+/// it (`Engine::making`). Deleting the Thread stops neither the disk nor git,
+/// so this stays until `made` is over.
 struct Creating {
-    thread: ThreadId,
+    /// `None` once it was deleted meanwhile.
+    thread: Option<ThreadId>,
+    /// Where it works.
+    checkout: PathBuf,
     /// The disk has it, or refused it: settled off the pump, at any moment.
     made: Receipt,
     /// Settled once the pump has taken that in (`Engine::settle_saves`), so
@@ -1612,8 +1617,8 @@ impl Engine {
                 self.creates.push(creating);
                 continue;
             };
-            if over.is_err() {
-                self.forget_unmade_thread(creating.thread);
+            if let (Err(_), Some(thread)) = (&over, creating.thread) {
+                self.forget_unmade_thread(thread);
             }
             creating.told.settle(over);
         }
@@ -2118,17 +2123,14 @@ impl Engine {
     /// Whether `thread` is still being made: settled once it is, its
     /// checkout too, or could not be.
     pub fn making(&self, thread: ThreadId) -> Option<Receipt> {
-        let creating = self.creates.iter().find(|creating| creating.thread == thread)?;
+        let creating = self.creates.iter().find(|creating| creating.thread == Some(thread))?;
         Some(creating.told.receipt())
     }
 
-    /// `making`, of the Thread the worktree at `path` is made for.
+    /// `making`, of the Thread the worktree at `path` is made for, deleted
+    /// meanwhile or not.
     pub fn making_worktree(&self, path: &Path) -> Option<Receipt> {
-        let creating = self.creates.iter().find(|creating| {
-            self.threads.get(&creating.thread).is_some_and(|state| {
-                state.workspace.as_ref().is_some_and(|bound| bound.cwd() == path)
-            })
-        })?;
+        let creating = self.creates.iter().find(|creating| creating.checkout == path)?;
         Some(creating.told.receipt())
     }
 
@@ -2337,7 +2339,8 @@ impl Engine {
             MakeCheckout::InFirstStart => made.clone(),
         };
         self.creates.push(Creating {
-            thread: id,
+            thread: Some(id),
+            checkout: binding.cwd().to_path_buf(),
             made: done.clone(),
             told: Settles::pending().0,
         });
@@ -2373,7 +2376,9 @@ impl Engine {
         let closed = desk.map(Desk::close);
         let gone = self.store.begin_delete(id, closed.into_iter().collect())?;
         // Its creation is refused with it, and is no reason to delete it again.
-        self.creates.retain(|creating| creating.thread != id);
+        for creating in &mut self.creates {
+            creating.thread.take_if(|made| *made == id);
+        }
         self.partings.remove(&id);
         self.deletes.push(gone.clone());
         self.store.documents().owe(gone);
