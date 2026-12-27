@@ -2585,6 +2585,7 @@ dependencies = [
  "ferrite-core",
  "ferrite-engine",
  "ferrite-reviewr",
+ "ferrite-server",
  "futures-util",
  "keyring",
  "libc",

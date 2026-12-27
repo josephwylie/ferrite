@@ -869,9 +869,11 @@ fn a_refused_thread_start_fails_the_spawn_with_the_server_s_reason() {
 /// timeout.
 #[test]
 fn a_server_that_dies_in_the_handshake_explains_itself() {
+    // It dies once asked: one already gone fails the write instead, as it
+    // does on Linux, whose stub exits before the Session writes.
     let program = stub(
         "codex-dies",
-        &format!("{VERSION_CASE}\necho 'fatal: bad config' >&2\nexit 3"),
+        &format!("{VERSION_CASE}\necho 'fatal: bad config' >&2\nread -r asked\nexit 3"),
     );
     match spawn_failure(config(program)) {
         CodexSpawnError::HandshakeFailed { detail } => {

@@ -537,6 +537,8 @@ fn interrogate_a_failed_worker_started_write_wedges_the_task() {
         },
         2,
     );
+    // Refused before the disk recovers, or the refusal takes the next save.
+    factory.settle_all(2);
     println!("WorkerStarted while the disk fails: {answer:?}");
     std::fs::remove_dir_all(&part).unwrap();
     std::fs::write(&part, good).unwrap();
