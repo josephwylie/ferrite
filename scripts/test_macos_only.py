@@ -68,6 +68,16 @@ class LeftOutTests(unittest.TestCase):
             with self.subTest(source=source):
                 self.assertTrue(self.left_out(source))
 
+    def test_a_brace_or_a_gate_in_a_c_string_is_text(self):
+        gated = "#[cfg(target_os = \"macos\")]\nfn hold() {\n    say(%s);\n    OLD();\n}\n"
+        for source in [
+            gated % 'c"}"',
+            gated % 'cr#""}"#',
+            "const KIND: &CStr = c\"v@:{CGPoint=dd}\";\n" + gated % "" + "const NONE: &str = \"\";\n",
+        ]:
+            with self.subTest(source=source):
+                self.assertTrue(self.left_out(source))
+
     def test_code_a_windows_build_has(self):
         for source in [
             "fn hold() {\n    OLD();\n}\n",
