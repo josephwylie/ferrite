@@ -78,6 +78,20 @@ class LeftOutTests(unittest.TestCase):
             with self.subTest(source=source):
                 self.assertTrue(self.left_out(source))
 
+    def test_an_attribute_above_a_gate_is_the_gated_item_s(self):
+        gate = "#[cfg(target_os = \"macos\")]\n"
+        for source in [
+            "#[OLD]\n" + gate + "fn hold() {}\n",
+            "#[derive(\n    OLD,\n)]\n#[repr(C)] // ]\n/// Held.\n" + gate + "struct Hold;\n",
+            "fn hold() {\n    a[0];\n    # [OLD]\n    " + gate + "    b();\n}\n",
+        ]:
+            with self.subTest(source=source):
+                self.assertTrue(self.left_out(source))
+        for source in ["#![OLD]\n" + gate + "fn hold() {}\n", "#[OLD]\nfn next() {}\n" + gate + "fn hold() {}\n",
+                       "fn hold() {\n    [OLD]\n    " + gate + "    b();\n}\n"]:
+            with self.subTest(source=source):
+                self.assertFalse(self.left_out(source))
+
     def test_code_a_windows_build_has(self):
         for source in [
             "fn hold() {\n    OLD();\n}\n",
