@@ -36,11 +36,9 @@ CHOICE = re.compile(r"\bcfg_(?:if|select)\s*!\s*[({[]")
 BRACKETS = re.compile(r"[][{}();,]")
 ATTRIBUTE = re.compile(r"\s*#\s*\[")
 # A `<=` opens no generics, and neither `->` nor `=>` closes them.
-ITEM_MARKS = re.compile(r"[][{}();,|]|<(?!=)|(?<![-=])>")
+ITEM_MARKS = re.compile(r"[][{}();,|]|<(?!=)|(?<![-=])>|\bwhere\b")
 # How an item or a `let` starts. No item goes on with one of these after a `}`.
-STARTS = r"\s*(?:let|use|static|const|type|pub|fn|impl|struct|enum|mod|trait|unsafe|async|extern|union)\b"
-ITEM = re.compile(STARTS)
-NEXT = re.compile(rf"\s*#|{STARTS}")
+NEXT = re.compile(r"\s*(?:#|(?:let|use|static|const|type|pub|fn|impl|struct|enum|mod|trait|unsafe|async|extern|union)\b)")
 
 
 def holds(predicate: str, platform: frozenset[str], others: tuple[bool, ...]) -> bool | None:
@@ -100,11 +98,10 @@ def item_end(text: str, start: int) -> int:
     attribute has ended for certain, at the latest where the block around it
     does. A `}` may close a pattern, a generic argument or the first half of
     an `if`, so it ends an item only before what starts another. A comma ends
-    none that `ITEM` starts, nor one that may be inside `<A, B>` or `|a, b|`."""
+    none that may be inside `<A, B>`, `|a, b|` or a `where`."""
     while attribute := ATTRIBUTE.match(text, start):
         start = end(text, attribute.end())
-    comma_ends = not ITEM.match(text, start)
-    depth = generics = 0
+    comma_ends, depth, generics = True, 0, 0
     for mark in ITEM_MARKS.finditer(text, start):
         at, char = mark.end(), mark.group()
         if char in "[{(":
@@ -117,7 +114,7 @@ def item_end(text: str, start: int) -> int:
             continue
         elif char == ";" or char == "," and comma_ends and not generics:
             return at
-        elif char == "|":
+        elif char in ("|", "where"):
             comma_ends = False
         elif char == "<":
             generics += 1

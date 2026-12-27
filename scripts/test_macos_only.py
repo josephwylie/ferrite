@@ -91,6 +91,7 @@ class LeftOutTests(unittest.TestCase):
             "if let E { a } = b {\n        OLD(a);\n    }",
             "unsafe { a() }\n        .OLD();",
             "make::<A, B>()\n        .OLD();",
+            "default fn it() where A: B, C: D {\n        OLD()\n    }",
         ]:
             with self.subTest(item=item):
                 self.assertTrue(self.left_out(f"fn hold() {{\n    #[cfg(target_os = \"macos\")]\n    {item}\n}}\n", linux=True))
