@@ -1317,16 +1317,21 @@ fn the_last_words_before_a_silence_are_written_within_the_interval() {
     }
 }
 
-/// How `receipt` ended, which it must within the test's patience.
-fn over(receipt: &Receipt) -> Saved {
+/// What `look` finds, which it must within the test's patience.
+fn found<T>(look: impl Fn() -> Option<T>, missing: &str) -> T {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     loop {
-        if let Some(saved) = receipt.poll() {
-            return saved;
+        if let Some(found) = look() {
+            return found;
         }
-        assert!(std::time::Instant::now() < deadline, "nobody was told how the save ended");
+        assert!(std::time::Instant::now() < deadline, "{missing}");
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
+}
+
+/// How `receipt` ended.
+fn over(receipt: &Receipt) -> Saved {
+    found(|| receipt.poll(), "nobody was told how the save ended")
 }
 
 /// A parked Thread is renamed at the very moment the worker looks at its
@@ -1381,17 +1386,22 @@ fn a_log_whose_writer_panicked_is_written_the_next_time() {
     writer.record_prompt("said through a panic");
     let refused = writer.amend(|facts| facts.title = Some("lost".into())).unwrap().unwrap();
     assert!(over(&refused).is_err());
-    assert!(writer.failure().is_some(), "its Session is held back");
+    found(|| writer.failure(), "its Session is not held back");
     assert!(writer.withdrawn().is_some());
     faults.panic_writer.store(false, Ordering::Relaxed);
+    // A write already panicking refuses every change handed over before it
+    // ends, and printing its backtrace takes a while.
+    store.shared.lanes.wait(|_| true, None);
 
     faults.panic_sync.store(true, Ordering::Relaxed);
     let saved = writer.amend(|facts| facts.title = Some("kept".into()));
-    std::thread::sleep(std::time::Duration::from_millis(100));
-    faults.panic_sync.store(false, Ordering::Relaxed);
     assert_eq!(over(&saved.unwrap().unwrap()), Ok(()));
+    // Once the write is over, only the sync can hold its Session back.
+    store.shared.lanes.wait(|_| true, None);
+    found(|| writer.failure(), "no sync panicked");
+    faults.panic_sync.store(false, Ordering::Relaxed);
     store.settle_all();
-    assert_eq!(writer.failure(), None);
+    found(|| writer.failure().is_none().then_some(()), "its Session is still held back");
     let read = store.load(id).unwrap();
     assert_eq!(read.prompt_texts(), ["said through a panic"]);
     assert_eq!(read.title(), Some("kept"));
