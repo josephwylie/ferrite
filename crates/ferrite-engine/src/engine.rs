@@ -498,6 +498,22 @@ struct Asked {
     taken: Settles,
 }
 
+/// A new Thread being made, its checkout too where whoever asked waits for
+/// it (`Engine::making`). Deleting the Thread stops neither the disk nor git,
+/// so this stays until `made` is over.
+struct Creating {
+    /// `None` once it was deleted meanwhile.
+    thread: Option<ThreadId>,
+    /// Where it works.
+    checkout: PathBuf,
+    /// The disk has it, or refused it: settled off the pump, at any moment.
+    made: Receipt,
+    /// Settled once the pump has taken that in (`Engine::settle_saves`), so
+    /// that what waits behind the Thread never finds it both over and still
+    /// being made.
+    told: Settles,
+}
+
 struct PendingBootstrap {
     prompt: String,
     draft: Option<DraftId>,
@@ -1372,7 +1388,7 @@ pub struct Engine {
     published_shared: PublishedShared,
     parked_listing: parked::ParkedListing,
     /// New Threads whose logs are being made: one the disk refuses is gone.
-    creates: Vec<(ThreadId, Receipt)>,
+    creates: Vec<Creating>,
     /// Deletes under way: a Thread the disk will not let go of is listed
     /// again.
     deletes: Vec<Receipt>,
@@ -1596,13 +1612,15 @@ impl Engine {
         self.settle_roots();
         self.place_parks();
         let creates = std::mem::take(&mut self.creates);
-        for (id, made) in creates {
-            let over = made.poll();
-            match over {
-                None => self.creates.push((id, made)),
-                Some(Ok(())) => {}
-                Some(Err(_)) => self.forget_unmade_thread(id),
+        for creating in creates {
+            let Some(over) = creating.made.poll() else {
+                self.creates.push(creating);
+                continue;
+            };
+            if let (Err(_), Some(thread)) = (&over, creating.thread) {
+                self.forget_unmade_thread(thread);
             }
+            creating.told.settle(over);
         }
         let deletes = std::mem::take(&mut self.deletes);
         for gone in deletes {
@@ -2105,18 +2123,15 @@ impl Engine {
     /// Whether `thread` is still being made: settled once it is, its
     /// checkout too, or could not be.
     pub fn making(&self, thread: ThreadId) -> Option<Receipt> {
-        let (_, made) = self.creates.iter().find(|(id, _)| *id == thread)?;
-        Some(made.clone())
+        let creating = self.creates.iter().find(|creating| creating.thread == Some(thread))?;
+        Some(creating.told.receipt())
     }
 
-    /// `making`, of the Thread the worktree at `path` is made for.
+    /// `making`, of the Thread the worktree at `path` is made for, deleted
+    /// meanwhile or not.
     pub fn making_worktree(&self, path: &Path) -> Option<Receipt> {
-        let (_, made) = self.creates.iter().find(|(id, _)| {
-            self.threads.get(id).is_some_and(|state| {
-                state.workspace.as_ref().is_some_and(|bound| bound.cwd() == path)
-            })
-        })?;
-        Some(made.clone())
+        let creating = self.creates.iter().find(|creating| creating.checkout == path)?;
+        Some(creating.told.receipt())
     }
 
     /// `effort` is the Thread's own reasoning level from its first breath
@@ -2323,7 +2338,12 @@ impl Engine {
             MakeCheckout::BeforeReply => prepared,
             MakeCheckout::InFirstStart => made.clone(),
         };
-        self.creates.push((id, done.clone()));
+        self.creates.push(Creating {
+            thread: Some(id),
+            checkout: binding.cwd().to_path_buf(),
+            made: done.clone(),
+            told: Settles::pending().0,
+        });
         self.store.documents().owe(done);
         self.threads.insert(
             id,
@@ -2356,7 +2376,9 @@ impl Engine {
         let closed = desk.map(Desk::close);
         let gone = self.store.begin_delete(id, closed.into_iter().collect())?;
         // Its creation is refused with it, and is no reason to delete it again.
-        self.creates.retain(|(made, _)| *made != id);
+        for creating in &mut self.creates {
+            creating.thread.take_if(|made| *made == id);
+        }
         self.partings.remove(&id);
         self.deletes.push(gone.clone());
         self.store.documents().owe(gone);

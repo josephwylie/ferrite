@@ -196,7 +196,7 @@ impl Server {
         }
     }
 
-    fn carry_out(&mut self, effect: Effect) {
+    pub(super) fn carry_out(&mut self, effect: Effect) {
         // It waits its turn behind the Thread's reading, and what ends one,
         // or removes its checkout, behind its making.
         let turn = match &effect {

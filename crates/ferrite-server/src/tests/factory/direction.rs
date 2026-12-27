@@ -378,6 +378,100 @@ fn a_task_redirected_while_its_worktree_is_made_starts_its_last_agent_alone() {
     assert_eq!(started, 2, "the first agent and the last alone");
 }
 
+/// The next checkout of `repo` in a new worktree, stopped halfway until this
+/// is dropped: git has the worktree listed and `file.txt` unwritten.
+struct HeldCheckout(PathBuf);
+
+impl HeldCheckout {
+    fn of(harness: &Harness, repo: &Path) -> Self {
+        let held = harness.dir.join("held");
+        let path = held.to_str().unwrap().replace('\\', "/");
+        let hold = format!("touch '{path}'; while [ -e '{path}' ]; do sleep 0.05; done; cat");
+        ferrite_engine::workspace::git_for_tests(repo, &["config", "filter.held.smudge", &hold]);
+        std::fs::write(repo.join(".git/info/attributes"), "file.txt filter=held\n").unwrap();
+        Self(held)
+    }
+
+    fn halfway(&self) {
+        let deadline = Instant::now() + PATIENCE;
+        while !self.0.exists() {
+            assert!(Instant::now() < deadline, "git never came to the checkout");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+impl Drop for HeldCheckout {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// A Task deleted while its worktree is still being made, and its Worker's
+/// Thread then deleted by hand, waits for git and leaves no worktree.
+#[test]
+fn a_worktree_is_removed_once_made_though_its_worker_was_deleted_meanwhile() {
+    let (harness, project, repo) = factory_project("factory-delete-early");
+    let held = HeldCheckout::of(&harness, &repo);
+    let (workflow, _) = workflow(&harness, &project, &[("Builder", "Build")]);
+    let mut window = attach(&harness.address);
+    let mut caller = call(&harness);
+    let task = run(&harness, &repo, &workflow, "Add a --fast flag");
+    let builder = worker_of(&mut caller, &task);
+    let tree = task_until(&mut caller, &task, |task| task["worktree"].is_string());
+    let tree = PathBuf::from(tree["worktree"].as_str().unwrap());
+    held.halfway();
+
+    ok(&harness, "task.stop", serde_json::json!({ "task": task }));
+    caller.ask("d", "task.delete", serde_json::json!({ "task": task }));
+    caller.quiet();
+    window.command(300, Op::Delete { thread: builder });
+    caller.quiet();
+    drop(held);
+
+    let deleted = caller.next();
+    assert!(deleted["result"].is_object(), "{deleted}");
+    assert!(deleted["result"].get("kept").is_none(), "{deleted}");
+    assert!(!tree.exists(), "its worktree stayed");
+}
+
+/// A Task redirected while its worktree is still being made, and the Worker
+/// it is made for then deleted by hand, starts the next one in it once git
+/// is done.
+#[test]
+fn a_worker_waits_for_its_worktree_though_the_one_before_was_deleted_meanwhile() {
+    let (harness, project, repo) = factory_project("factory-replace-early");
+    let held = HeldCheckout::of(&harness, &repo);
+    let (workflow, steps) = workflow(&harness, &project, &[("Builder", "Build"), ("Reviewer", "Review")]);
+    let mut window = attach(&harness.address);
+    let mut caller = call(&harness);
+    let task = run(&harness, &repo, &workflow, "Add a --fast flag");
+    let builder = worker_of(&mut caller, &task);
+    held.halfway();
+
+    ok(
+        &harness,
+        "task.redirect",
+        serde_json::json!({ "task": task, "to": steps[1], "then": "me", "note": "Read it instead" }),
+    );
+    window.command(300, Op::Delete { thread: builder });
+    let early = Instant::now() + Duration::from_millis(300);
+    while Instant::now() < early {
+        let now = task_until(&mut caller, &task, |_| true);
+        let worker = &now["worker"];
+        assert!(worker.is_null() || *worker == serde_json::json!(builder), "in half a checkout: {now}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    drop(held);
+
+    let reviewer = next_worker(&mut caller, &task, builder);
+    told(&mut caller, reviewer, "Read it instead");
+    let now = task_until(&mut caller, &task, |_| true);
+    assert_eq!(now["status"], "working", "{now}");
+    let tree = PathBuf::from(now["worktree"].as_str().unwrap());
+    assert!(tree.join("file.txt").exists(), "{now}");
+}
+
 /// AC (cases 6, 7): rework from Ready to approve needs feedback and
 /// reaches the chosen recipient; a redirect sends one Task to a Step,
 /// skipping another, returning it to the operator; the run it superseded
