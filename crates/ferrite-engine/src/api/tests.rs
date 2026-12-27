@@ -2364,6 +2364,35 @@ fn a_stop_just_after_a_caller_still_wakes_the_listener() {
         .expect("every stop woke its listener");
 }
 
+/// A caller connected before the stop, though not taken yet, is served as
+/// those taken are, not hung up on as the stop's own connection.
+#[test]
+fn a_caller_waiting_to_be_taken_when_a_stop_comes_is_served() {
+    for round in 0..20 {
+        let socket = gap_socket(&format!("waiting-{round}"));
+        let (heard, hear) = std::sync::mpsc::channel();
+        let listener = link::listen(&socket).unwrap();
+        let mut caller = link::connect(&socket).unwrap();
+        let mut accepting = accept_all(listener, &socket, heard).unwrap();
+        let asked_to_stop = Instant::now();
+        accepting.stop();
+        let took = asked_to_stop.elapsed();
+        assert!(took < Duration::from_secs(1), "round {round}: the stop took {took:?}");
+
+        link::send(&mut caller, &asked("thread.list", json!({})))
+            .unwrap_or_else(|error| panic!("round {round}: hung up on: {error}"));
+        loop {
+            match hear.recv_timeout(Duration::from_secs(10)).unwrap() {
+                connection::Heard::Api(Heard::Request(_, request)) => {
+                    assert!(matches!(request.method, Method::ThreadList(_)));
+                    break;
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
 fn asked(method: &str, params: Value) -> Request {
     serde_json::from_value(json!({ "id": "1", "method": method, "params": params })).unwrap()
 }
