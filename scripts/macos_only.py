@@ -23,10 +23,10 @@ PLATFORM = re.compile(r"\b(?:unix|windows|target_\w+)\b")
 # `target_os = "macos"` is read as the name `target_os_macos`, since `code`
 # blanks strings.
 TARGET = re.compile(r'\b(target_\w+)\s*=\s*"(\w+)"')
-CFG = re.compile(r"#(?P<inner>!?)\[\s*cfg(?P<attr>_attr)?\s*\(|\bcfg!\s*\(")
-CHOICE = re.compile(r"\bcfg_(?:if|select)!\s*[{(]")
+CFG = re.compile(r"#\s*(?P<inner>!?)\s*\[\s*cfg(?P<attr>_attr)?\s*\(|\bcfg\s*!\s*[({[]")
+CHOICE = re.compile(r"\bcfg_(?:if|select)\s*!\s*[({[]")
 BRACKETS = re.compile(r"[][{}();,]")
-ATTRIBUTE = re.compile(r"\s*#\[")
+ATTRIBUTE = re.compile(r"\s*#\s*\[")
 # A `<=` opens no generics, and neither `->` nor `=>` closes them.
 ITEM_MARKS = re.compile(r"[][{}();,|]|<(?!=)|(?<![-=])>")
 # How an item or a `let` starts. No item goes on with one of these after a `}`.
