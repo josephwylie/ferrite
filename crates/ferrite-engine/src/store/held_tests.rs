@@ -5,7 +5,9 @@
 use super::compat_tests::{plant, scratch};
 use super::*;
 use ferrite_core::thread_log::{Handed, HeldPrompt, Went};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::io::Write as _;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 fn main() -> WorkspaceBinding {
     WorkspaceBinding::Main {
@@ -63,29 +65,51 @@ fn a_held_prompt_is_in_the_log_until_something_becomes_of_it() {
 }
 
 /// A prompt's agent waits for its sync, which starts as soon as the line is
-/// written: none is left for the worker's next look, half a second on.
+/// written: none is left for the worker's next look of its own, half a second
+/// on. Here it takes none, so one that is left is never synced. One is late if
+/// it took a quarter of a second in which the computer started a thread and
+/// synced a file ten times over: a busy one does not.
 #[test]
 fn a_held_prompt_is_synced_as_soon_as_it_is_written() {
-    let store = Store::open(scratch("held-at-once")).unwrap();
+    let dir = scratch("held-at-once");
+    let store = Store::open(dir.clone()).unwrap();
+    store.faults().no_sweep.store(true, Ordering::Relaxed);
     let (_id, mut writer) = store.create(Provider::Claude, None, main()).unwrap();
+    let over = AtomicBool::new(false);
+    let syncs = AtomicUsize::new(0);
+    let beside = std::fs::File::create(dir.join("beside")).unwrap();
     // Whoever asks after the log meanwhile makes its writer hold it longer.
-    let (log, over) = (writer.log.clone(), std::sync::Arc::new(AtomicBool::new(false)));
-    let asking = over.clone();
-    let asks = std::thread::spawn(move || {
-        while !asking.load(Ordering::Relaxed) {
-            log.wake();
-        }
+    let log = writer.log.clone();
+    let waits: Vec<_> = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !over.load(Ordering::Relaxed) {
+                log.wake();
+            }
+        });
+        scope.spawn(|| {
+            while !over.load(Ordering::Relaxed) {
+                let sync = || (&beside).write_all(b"a line").and_then(|()| beside.sync_all());
+                std::thread::scope(|scope| scope.spawn(sync).join()).unwrap().unwrap();
+                syncs.fetch_add(1, Ordering::Relaxed);
+            }
+        });
+        let waits = (0..200)
+            .map_while(|prompt| {
+                let (asked, before) = (Instant::now(), syncs.load(Ordering::Relaxed));
+                let held = writer.hold_prompt(&format!("prompt-{prompt}"), "its text", Vec::new(), None).unwrap();
+                while held.poll().is_none() && asked.elapsed() < Duration::from_secs(60) {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                let synced = matches!(held.poll(), Some(Ok(())));
+                synced.then(|| (asked.elapsed(), syncs.load(Ordering::Relaxed) - before))
+            })
+            .collect();
+        over.store(true, Ordering::Relaxed);
+        waits
     });
-    let late = (0..200)
-        .filter(|prompt| {
-            let asked = std::time::Instant::now();
-            hold(&mut writer, &format!("prompt-{prompt}"), &[]);
-            asked.elapsed() >= std::time::Duration::from_millis(400)
-        })
-        .count();
-    over.store(true, Ordering::Relaxed);
-    asks.join().unwrap();
-    assert!(late <= 2, "{late} of 200 waited, which a busy drive does not explain");
+    assert_eq!(waits.len(), 200, "the next prompt was left for a look the worker takes unasked");
+    let late: Vec<_> = waits.iter().filter(|(took, syncs)| *took >= Duration::from_millis(250) && *syncs >= 10).collect();
+    assert!(late.len() <= 2, "{} of 200 waited, which a busy computer does not explain: {late:?}", late.len());
 }
 
 /// A long Thread opens at its newest page; a rewind and a reset take what was

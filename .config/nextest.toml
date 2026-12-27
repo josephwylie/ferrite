@@ -11,7 +11,7 @@ not (
 '''
 
 # CI's runs (ci.yml). A test still running at 60 s is reported slow; at 180 s
-# it is stopped. The slowest test of a green run takes 47 s (Windows), and the
+# it is stopped. The slowest test of a green run takes under 60 s, and the
 # longest bounded wait, `doorbell::until`, gives up at 120 s with its own
 # report, so a test stopped here has no bound of its own. Unstopped, it would
 # hold the job to its 60-minute timeout, which ends it with no report.

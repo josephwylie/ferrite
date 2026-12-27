@@ -194,10 +194,32 @@ fn every_seed_lives(seeds: std::ops::Range<u64>, links: &[Link]) -> Answers {
     all
 }
 
-#[test]
-fn a_thread_opened_from_pages_lives_as_one_replayed_whole() {
-    let all = every_seed_lives(0..10, &LINKS);
-    assert!(all.dropped > 0, "no answer came out of its turn: {all:?}");
+/// One test a seed, so that they run side by side.
+macro_rules! lives {
+    ($($name:ident: $seed:literal),* $(,)?) => {$(
+        #[test]
+        fn $name() {
+            let all = every_seed_lives($seed..$seed + 1, &LINKS);
+            assert!(all.dropped > 0, "no answer came out of its turn: {all:?}");
+        }
+    )*};
+}
+
+mod a_thread_opened_from_pages_lives_as_one_replayed_whole {
+    use super::*;
+
+    lives! {
+        seed_0: 0,
+        seed_1: 1,
+        seed_2: 2,
+        seed_3: 3,
+        seed_4: 4,
+        seed_5: 5,
+        seed_6: 6,
+        seed_7: 7,
+        seed_8: 8,
+        seed_9: 9,
+    }
 }
 
 /// The same property over more seeds, for rarer interleavings.
