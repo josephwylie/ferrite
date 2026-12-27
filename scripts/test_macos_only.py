@@ -116,6 +116,15 @@ class LeftOutTests(unittest.TestCase):
             with self.subTest(source=source):
                 self.assertTrue(self.left_out(source, linux=True))
 
+    def test_a_cfg_inside_a_cfg_attr(self):
+        for gate in [
+            'cfg_attr(unix, cfg(not(target_os = "linux")))',
+            'cfg_attr(test, cfg(target_os = "macos"))',
+            'cfg_attr(test, cfg_attr(target_os = "macos", ignore))',
+        ]:
+            with self.subTest(gate=gate):
+                self.assertTrue(self.left_out(f"#[{gate}]\nfn hold() {{\n    OLD();\n}}\n", linux=True))
+
     def test_code_a_windows_build_has(self):
         for source in [
             "fn hold() {\n    OLD();\n}\n",
