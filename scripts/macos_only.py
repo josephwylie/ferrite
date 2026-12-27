@@ -31,6 +31,7 @@ NAME = re.compile(r"\b([A-Za-z_]\w*)\b(?!\s*\()(?:\s*=)?")
 # blanks strings.
 TARGET = re.compile(r'\b(target_\w+)\s*=\s*"(\w+)"')
 CFG = re.compile(r"#\s*(?P<inner>!?)\s*\[\s*cfg(?P<attr>_attr)?\s*\(|\bcfg\s*!\s*[({[]")
+NESTED = re.compile(r"\bcfg(?:_attr)?\s*\(")
 CHOICE = re.compile(r"\bcfg_(?:if|select)\s*!\s*[({[]")
 BRACKETS = re.compile(r"[][{}();,]")
 ATTRIBUTE = re.compile(r"\s*#\s*\[")
@@ -150,7 +151,8 @@ def rust_lines(source: str, platform: frozenset[str]) -> set[int]:
     for cfg in CFG.finditer(text):
         close = end(text, cfg.end())
         predicate = text[cfg.end():close - 1]
-        if cfg["attr"]:
+        # With another `cfg` in it, the whole is not understood.
+        if cfg["attr"] and not NESTED.search(predicate):
             predicate = text[cfg.end():end(text, cfg.end(), ",") - 1]
         if not PLATFORM.search(predicate):
             continue
