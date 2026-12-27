@@ -54,6 +54,19 @@ class LeftOutTests(unittest.TestCase):
                 self.assertTrue(self.left_out(
                     f"fn hold() {{\n    Hold {{\n        #[cfg(target_os = \"macos\")]\n        mode: {value},\n    }}\n}}\n"))
 
+    def test_each_way_to_write_a_cfg(self):
+        for source in [
+            "fn hold() {\n    if cfg![target_os = \"macos\"] {\n        OLD();\n    }\n}\n",
+            "fn hold() {\n    if cfg!{target_os = \"macos\"} {\n        OLD();\n    }\n}\n",
+            "fn hold() {\n    if cfg ! (target_os = \"macos\") {\n        OLD();\n    }\n}\n",
+            "# [cfg(target_os = \"macos\")]\nfn hold() {\n    OLD();\n}\n",
+            "# ! [ cfg (target_os = \"macos\")]\nfn OLD() {}\n",
+            "#[cfg(target_os = \"macos\")]\n# [inline]\nfn hold() {\n    OLD();\n}\n",
+            "cfg_if![\n    if #[cfg(windows)] {\n        a();\n    } else {\n        OLD();\n    }\n];\n",
+        ]:
+            with self.subTest(source=source):
+                self.assertTrue(self.left_out(source))
+
     def test_code_a_windows_build_has(self):
         for source in [
             "fn hold() {\n    OLD();\n}\n",
