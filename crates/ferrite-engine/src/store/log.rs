@@ -110,6 +110,9 @@ pub(super) struct Disk {
     /// Where the newest mark starts, and how long it is.
     last_mark: Option<u64>,
     mark_len: usize,
+    /// The subagents it says there are. More may be counted while it is
+    /// written.
+    mark_subagents: Option<u64>,
     /// Why nothing more may be appended: a failed commit could not be taken
     /// back off the log. Reopening the Thread repairs it.
     broken: Option<String>,
@@ -599,6 +602,7 @@ impl Log {
             written: tail.written,
             last_mark: tail.last_mark,
             mark_len: tail.mark_len,
+            mark_subagents: tail.summary.as_ref().and_then(|summary| summary.subagents),
             broken: None,
             summary: tail.summary,
             mark_spacing: store.mark_spacing,
@@ -1426,9 +1430,10 @@ impl Disk {
         if let Some(facts) = record.facts() {
             self.facts = facts.clone();
         }
-        if let Record::Mark { .. } = record {
+        if let Record::Mark { summary, .. } = record {
             self.last_mark = Some(at);
             self.mark_len = line.len();
+            self.mark_subagents = summary.as_ref().and_then(|summary| summary.subagents);
             #[cfg(any(test, feature = "test-support"))]
             self.shared.journal("mark", at);
         }
@@ -1507,8 +1512,10 @@ impl Disk {
             && (!self.ending() || self.marked() && self.full_synced >= self.len)
     }
 
+    /// Whether it ends in a mark that says all there is to say.
     fn marked(&self) -> bool {
-        self.since_mark() == 0
+        let subagents = self.summary.as_ref().and_then(|summary| summary.subagents);
+        self.since_mark() == 0 && self.mark_subagents == subagents
     }
 
     /// Whether a mark is due: the bytes since the last one.

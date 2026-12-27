@@ -16,6 +16,8 @@ use ferrite_core::tree::{Asked, Exchange, Reply, Request, Root, Session};
 use ferrite_engine::connection::Heard;
 use sha2::Digest as _;
 
+use crate::tree::{Ask, Lane};
+
 use super::remote_operations::machine;
 use super::*;
 
@@ -158,13 +160,20 @@ fn a_hub_that_vanishes_mid_sync_leaves_the_machines_home_free() {
     }
 }
 
-/// A Lane over its own home at `root`, its hold lapsing after `quiet`, and
-/// what it answers.
-fn lane(root: &Path, quiet: Duration) -> (crate::tree::Lane, mpsc::Receiver<Heard>) {
+/// A Lane over its own home at `root`, its hold lapsing after `QUIET`, and
+/// what it answers. It waits for each ask by `next`.
+fn lane(
+    root: &Path,
+    next: impl FnMut(&mpsc::Receiver<Ask>, Duration) -> Result<Ask, mpsc::RecvTimeoutError> + Send + 'static,
+) -> (Lane, mpsc::Receiver<Heard>) {
     let (heard, answers) = mpsc::channel();
     let home = Home::at(root.to_path_buf(), None);
-    (crate::tree::Lane::serving(1, heard, root.to_path_buf(), move || Session::with_home(home).quiet_after(quiet)), answers)
+    let session = move || Session::with_home(home).quiet_after(QUIET);
+    (Lane::serving(1, heard, root.to_path_buf(), next, session), answers)
 }
+
+/// How long the hold of a `lane` outlasts a quiet hub.
+const QUIET: Duration = Duration::from_millis(200);
 
 /// The Lane's answer to the request numbered `id`.
 fn answer(answers: &mpsc::Receiver<Heard>, id: u64) -> Result<Reply, WireError> {
@@ -189,10 +198,20 @@ fn answer(answers: &mpsc::Receiver<Heard>, id: u64) -> Result<Reply, WireError> 
 fn a_hub_quiet_past_the_holds_limit_lets_the_machines_home_go() {
     let root = scratch("hold-lapses");
     let lock = root.join(".ferrite/setup-sync.lock");
-    let (lane, answers) = lane(&root, Duration::from_millis(200));
+    // The hub goes quiet once the test has seen the home held.
+    let (go_quiet, quiet) = mpsc::channel::<()>();
+    let mut asked = 0;
+    let (lane, answers) = lane(&root, move |asks, limit| {
+        asked += 1;
+        if asked == 2 {
+            quiet.recv().unwrap();
+        }
+        asks.recv_timeout(limit)
+    });
     lane.ask(1, Request::Hold { root: Root::SETUP });
     assert_eq!(answer(&answers, 1), Ok(Reply::Done));
     assert!(held(&lock), "the hold holds the home");
+    go_quiet.send(()).unwrap();
 
     let deadline = Instant::now() + Duration::from_secs(10);
     while held(&lock) {
@@ -206,12 +225,18 @@ fn a_hub_quiet_past_the_holds_limit_lets_the_machines_home_go() {
 
 /// A write longer than the hold's limit, its chunks each sooner: every
 /// chunk is an ask, so the hold never lapses mid-write and the file lands.
+/// A busy computer may take the whole limit over one chunk, so the Lane waits
+/// here for as long as that takes, if it gives the hub all of the limit again.
 #[test]
 fn a_long_write_keeps_its_hold_while_its_chunks_keep_coming() {
     let root = scratch("hold-long-write");
     let lock = root.join(".ferrite/setup-sync.lock");
-    let quiet = Duration::from_millis(200);
-    let (lane, answers) = lane(&root, quiet);
+    let (lane, answers) = lane(&root, |asks, limit| {
+        if limit < QUIET {
+            return Err(mpsc::RecvTimeoutError::Timeout);
+        }
+        asks.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected)
+    });
     lane.ask(1, Request::Hold { root: Root::SETUP });
     assert_eq!(answer(&answers, 1), Ok(Reply::Done));
 
@@ -221,13 +246,13 @@ fn a_long_write_keeps_its_hold_while_its_chunks_keep_coming() {
     let began = Instant::now();
     let mut id = 2;
     for (index, chunk) in text.chunks(4).enumerate() {
-        std::thread::sleep(quiet / 4);
+        std::thread::sleep(QUIET / 4);
         id += 1;
         let data = base64::engine::general_purpose::STANDARD.encode(chunk);
         lane.ask(id, Request::Chunk { write: 1, offset: (index * 4) as u64, data });
         assert!(matches!(answer(&answers, id), Ok(Reply::Written { .. })), "chunk {index}");
     }
-    assert!(began.elapsed() > 2 * quiet, "the write outlasted the hold's limit");
+    assert!(began.elapsed() > 2 * QUIET, "the write outlasted the hold's limit");
     id += 1;
     lane.ask(id, Request::Finish { write: 1, sha256: format!("{:x}", sha2::Sha256::digest(text)) });
     assert_eq!(answer(&answers, id), Ok(Reply::Done));

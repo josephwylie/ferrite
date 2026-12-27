@@ -853,6 +853,26 @@ fn a_parked_thread_s_counts_come_from_its_tail() {
     assert_eq!(store.load(id).unwrap().prompt_texts().len(), 2);
 }
 
+/// The log of a long turn gets its mark as soon as it is synced, which may be
+/// before anyone says how many subagents the turn left. A park says it all
+/// the same.
+#[test]
+fn a_park_tells_of_the_subagents_noted_after_the_last_mark() {
+    let store = Store::open(scratch("summary-noted-late")).unwrap();
+    let (id, mut writer) = store.create(Provider::Claude, None, main()).unwrap();
+    writer.record_prompt("one");
+    writer.record_event(&turn_end(), None);
+    writer.write_fully().unwrap();
+    writer.note_subagents(1);
+    writer.park();
+    assert_eq!(store.peek(id).unwrap().summary.unwrap().subagents, Some(1));
+
+    let mut writer = store.writer(id).unwrap();
+    writer.note_subagents(4);
+    writer.park();
+    assert_eq!(store.peek(id).unwrap().summary.unwrap().subagents, Some(4));
+}
+
 /// Whatever mix of prompts, resets and marks a log holds, its tail counts
 /// agree with a full load.
 #[test]
