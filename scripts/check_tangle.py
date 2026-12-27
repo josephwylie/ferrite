@@ -27,8 +27,8 @@ BASELINE = ROOT / "scripts" / "tangle.json"
 ROOT_FILE = "crates/ferrite-cockpit/src/cockpit.rs"
 RECORD = "python3 scripts/check_tangle.py --write"
 # What is not code: a line comment, the start of a block comment (they
-# nest, so `block_end` finds the end), a raw, plain or byte string, a char.
-NOT_CODE = re.compile(r"""//[^\n]*|/\*|(?<!\w)(?:b?r(\#*)".*?"\1|b?"(?:\\.|[^"\\])*"|b?'(?:\\u\{[0-9A-Fa-f]+\}|\\.|[^\\'\n])')""",
+# nest, so `block_end` finds the end), a raw, plain, byte or C string, a char.
+NOT_CODE = re.compile(r"""//[^\n]*|/\*|(?<!\w)(?:[bc]?r(\#*)".*?"\1|[bc]?"(?:\\.|[^"\\])*"|b?'(?:\\u\{[0-9A-Fa-f]+\}|\\.|[^\\'\n])')""",
                       re.DOTALL)
 BLOCK = re.compile(r"/\*|\*/")
 
