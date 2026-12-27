@@ -34,6 +34,26 @@ class LeftOutTests(unittest.TestCase):
             with self.subTest(source=source):
                 self.assertTrue(self.left_out(source))
 
+    def test_an_item_that_goes_on_after_its_first_brace_or_comma(self):
+        for item in [
+            "if a {\n        b();\n    } else {\n        OLD();\n    }",
+            "fn it() -> A<{ 1 }> {\n        OLD()\n    }",
+            "for E { a } in all {\n        OLD(a);\n    }",
+            "if let E { a } = b {\n        OLD(a);\n    }",
+            "unsafe { a() }\n        .OLD();",
+            "make::<A, B>()\n        .OLD();",
+        ]:
+            with self.subTest(item=item):
+                self.assertTrue(self.left_out(f"fn hold() {{\n    #[cfg(target_os = \"macos\")]\n    {item}\n}}\n"))
+        for arm in ["E::A { .. }", "E::A { a } if a", "E::A { .. } | E::B { .. }"]:
+            with self.subTest(arm=arm):
+                self.assertTrue(self.left_out(
+                    f"fn hold() {{\n    match e {{\n        #[cfg(target_os = \"macos\")]\n        {arm} => {{\n            OLD();\n        }}\n        _ => {{}}\n    }}\n}}\n"))
+        for value in ["|a, b| {\n            OLD(a, b)\n        }", "make::<A, B>(\n            OLD\n        )"]:
+            with self.subTest(value=value):
+                self.assertTrue(self.left_out(
+                    f"fn hold() {{\n    Hold {{\n        #[cfg(target_os = \"macos\")]\n        mode: {value},\n    }}\n}}\n"))
+
     def test_code_a_windows_build_has(self):
         for source in [
             "fn hold() {\n    OLD();\n}\n",
