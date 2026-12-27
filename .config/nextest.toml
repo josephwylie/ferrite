@@ -1,7 +1,8 @@
-# Tests the Windows check does not run yet.
+# Tests the Windows check does not run yet. A PR runs its tests there, so
+# these run only with macOS: on main, every night, on a Mac-specific PR and
+# with the `full-ci` label.
 #
-# Each line is a debt: fix the test or the product, then delete the line. A
-# `full-ci` label runs the Windows check on a PR.
+# Each line is a debt: fix the test or the product, then delete the line.
 [[profile.default.overrides]]
 platform = 'cfg(windows)'
 default-filter = '''
