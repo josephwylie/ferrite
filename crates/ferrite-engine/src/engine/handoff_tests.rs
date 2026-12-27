@@ -716,7 +716,7 @@ fn a_prompt_given_back_in_a_thread_let_go_comes_back_once_after_a_restart() {
 /// it: `before` run there on a Codex Thread with two turns behind it (1),
 /// beside an idle one let go to its digest (2), then frozen, transferred and
 /// written down. Its Store's path reads `@STORE@`.
-const HANDED_OVER: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/handoff-v1");
+const HANDED_OVER: &str = "tests/fixtures/handoff-v1";
 
 /// That hand-off, taken in from the Store in `dir`, its two processes
 /// running on.
