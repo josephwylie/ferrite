@@ -244,6 +244,7 @@ CHECKS = "checks input"  # the app build, visual-reference, CEF and raw-press ch
 WINDOWS = "Windows checks input"  # the guards that read text and the staging contract, which the Windows job alone runs
 NOTHING = "no check here"
 EVERYTHING = {SHARED, UNCLASSIFIED, VENDORED}
+MACOS_JOB = {SHARED, UNCLASSIFIED, CHECKS}  # what the macOS job itself runs or reads, or may
 
 # The first rule naming a path decides what it selects: a file, a folder
 # (ending in "/"), or a file type at the root ("*.md"). A path no rule
@@ -294,7 +295,7 @@ def mac_specific(path: str, owners: set[str], selects: str | None, macos_code: b
     job, or None. The Windows and Linux jobs run every other test and check a
     PR selects, and a push to main runs macOS for all of it."""
     for needed, why in (
-        (selects in (SHARED, UNCLASSIFIED) and not path.startswith("vendor/"), "the macOS job may read it"),
+        (selects in MACOS_JOB and not path.startswith("vendor/"), "the macOS job may read it"),
         (any(PLATFORM_CRATES.get(name) == "macOS" for name in owners), "only macOS builds this crate"),
         (path.endswith((".sh", ".plist", ".icns", ".metal", ".m", ".mm", ".swift", ".entitlements", ".applescript")),
          "no Windows test reads this kind of file"),
@@ -370,7 +371,7 @@ def select(packages: dict[str, Package], paths: list[str], full: bool = False, b
         if selects not in (None, NOTHING):
             inputs.add(selects)
             reasons.add(f"{selects}: {path}")
-        if (owners or selects in EVERYTHING | {DEPENDENCIES}) and (why := mac_specific(path, owners, selects, path in macos_code)):
+        if (owners or selects in MACOS_JOB | {DEPENDENCIES}) and (why := mac_specific(path, owners, selects, path in macos_code)):
             needs_macos = True
             reasons.add(f"macOS: {why}: {path}")
     # An input no rule knows may be one only the packaged run reads.
