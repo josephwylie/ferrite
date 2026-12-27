@@ -674,7 +674,7 @@ impl CockpitView {
 
     /// ⌥⌘B, the View menu, the palette and the title bar's toggle: show or
     /// hide the panel, saved.
-    pub(super) fn toggle_panel(&mut self, _: &TogglePanel, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn toggle_panel(&mut self, _: Keyed, _: &TogglePanel, _: &mut Window, cx: &mut Context<Self>) {
         self.toggle_panel_now(cx);
     }
 

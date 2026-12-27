@@ -25,6 +25,7 @@ fn toast_inset(mut cards: Vec<(f32, f32)>, board: f32) -> f32 {
 impl CockpitView {
     pub(super) fn toggle_details(
         &mut self,
+        _: Keyed,
         _: &ToggleDetails,
         window: &mut Window,
         cx: &mut Context<Self>,

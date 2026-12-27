@@ -210,7 +210,7 @@ impl CockpitView {
     /// every Thread, the Projects, their Factories and pull requests, then
     /// every command (`All`). The import picker opens empty and fills when
     /// its listing answers (`open_import_palette`).
-    fn palette_inputs(
+    pub(super) fn palette_inputs(
         &self,
         scope: PaletteScope,
         window: &Window,
@@ -1159,7 +1159,7 @@ impl CockpitView {
             .and_then(|thread| self.cockpit.read(cx).thread(thread))
             .map(|open| open.generation());
         match command {
-            Command::ParkThread => self.close_thread(&CloseThread, window, cx),
+            Command::ParkThread => self.close_thread_now(window, cx),
             Command::ShowParked => self.show_parked(window, cx),
             Command::ReviewBranch => self.review_branch(window, cx),
             Command::ReviewChanges => self.open_beside(

@@ -30,7 +30,6 @@ mod draft_environment;
 mod drafts;
 #[cfg(test)]
 pub(crate) mod drawn;
-mod fields;
 mod head_cards;
 pub(crate) mod empty_board;
 pub(crate) mod environment;
@@ -38,6 +37,8 @@ pub(crate) mod factory;
 mod history;
 mod leaving;
 mod image_drawing;
+mod keyboard;
+use keyboard::{on_thread, Keyed};
 mod lightbox;
 mod mode_menu;
 mod model_picker;
@@ -294,7 +295,7 @@ pub struct CockpitView {
     /// the cockpit's own actions are never reached — at wall range, where no
     /// Pane holds a Composer, this handle is what keeps the keyboard alive.
     focus: FocusHandle,
-    field_watch: fields::FieldWatch,
+    field_watch: keyboard::FieldWatch,
     perf: Option<Perf>,
     /// When the watchdog's sweep is next due, what it finds turned over,
     /// and free disk as it last read it (`sweep`).
@@ -1835,27 +1836,22 @@ impl CockpitView {
                         }
                     }))
                     .on_action(cx.listener(Self::unqueue_from_backspace))
-                    .on_action(cx.listener(|view, _: &AttachFiles, _, cx| {
-                        let index = view.focused(cx);
-                        if view.panes.get(index).is_some_and(|pane| pane.read(cx).is_main()) {
-                            view.attach_files(index, false, cx);
-                        }
-                    }))
-                    .on_action(cx.listener(Self::close_thread))
-                    .on_action(cx.listener(|view, _: &TranscriptPageUp, window, cx| {
-                        view.page_transcript(Page::Up, window, cx)
-                    }))
-                    .on_action(cx.listener(|view, _: &TranscriptPageDown, window, cx| {
-                        view.page_transcript(Page::Down, window, cx)
-                    }))
-                    .on_action(cx.listener(|view, _: &TranscriptTop, window, cx| {
-                        view.page_transcript(Page::Top, window, cx)
-                    }))
-                    .on_action(cx.listener(|view, _: &TranscriptBottom, window, cx| {
-                        view.page_transcript(Page::Bottom, window, cx)
-                    }))
+                    .on_action(cx.listener(on_thread(Self::attach_to_thread)))
+                    .on_action(cx.listener(Self::close_or_park))
+                    .on_action(cx.listener(on_thread(|view, keyed, _: &TranscriptPageUp, window, cx| {
+                        view.page_transcript(keyed, Page::Up, window, cx)
+                    })))
+                    .on_action(cx.listener(on_thread(|view, keyed, _: &TranscriptPageDown, window, cx| {
+                        view.page_transcript(keyed, Page::Down, window, cx)
+                    })))
+                    .on_action(cx.listener(on_thread(|view, keyed, _: &TranscriptTop, window, cx| {
+                        view.page_transcript(keyed, Page::Top, window, cx)
+                    })))
+                    .on_action(cx.listener(on_thread(|view, keyed, _: &TranscriptBottom, window, cx| {
+                        view.page_transcript(keyed, Page::Bottom, window, cx)
+                    })))
                     .on_action(cx.listener(Self::reopen_thread))
-                    .on_action(cx.listener(Self::paste_into_composer))
+                    .on_action(cx.listener(Self::paste))
                     .on_action(cx.listener(|view, _: &PickOption1, window, cx| {
                         view.pick_or_type(0, "1", window, cx)
                     }))
@@ -1893,22 +1889,22 @@ impl CockpitView {
             .on_action(cx.listener(Self::toggle_tool_action))
             .on_action(cx.listener(Self::stop_agent_action))
             .on_action(cx.listener(Self::copy_selection))
-            .on_action(cx.listener(Self::cite_selection))
-            .on_action(cx.listener(Self::open_find))
+            .on_action(cx.listener(on_thread(Self::cite_selection)))
+            .on_action(cx.listener(on_thread(Self::open_find)))
             .on_action(cx.listener(Self::toggle_nav))
-            .on_action(cx.listener(Self::toggle_panel))
-            .on_action(cx.listener(Self::toggle_details))
+            .on_action(cx.listener(on_thread(Self::toggle_panel)))
+            .on_action(cx.listener(on_thread(Self::toggle_details)))
             .on_action(cx.listener(Self::dismiss_details))
             .on_action(cx.listener(Self::go_back))
             .on_action(cx.listener(Self::go_forward))
             .on_action(
                 cx.listener(|view, _: &FocusThread1, window, cx| view.go_to_thread(1, window, cx)),
             )
-            .on_action(cx.listener(Self::toggle_terminal))
-            .on_action(cx.listener(Self::toggle_changes))
-            .on_action(cx.listener(Self::toggle_files))
-            .on_action(cx.listener(Self::toggle_file_tree_action))
-            .on_action(cx.listener(Self::go_to_file_action))
+            .on_action(cx.listener(on_thread(Self::toggle_terminal)))
+            .on_action(cx.listener(on_thread(Self::toggle_changes)))
+            .on_action(cx.listener(on_thread(Self::toggle_files)))
+            .on_action(cx.listener(on_thread(Self::toggle_file_tree_action)))
+            .on_action(cx.listener(on_thread(Self::go_to_file_action)))
             .on_action(
                 cx.listener(|view, _: &FocusThread2, window, cx| view.go_to_thread(2, window, cx)),
             )

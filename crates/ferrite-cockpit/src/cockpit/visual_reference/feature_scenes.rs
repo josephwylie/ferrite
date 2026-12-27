@@ -538,7 +538,8 @@ impl NavState {
 fn find() -> (Scene, Setup) {
     let scene = conversation("find");
     let setup: Setup = Box::new(|view, window, cx| {
-        view.open_find(&ferrite_pane::find::Open, window, cx);
+        let keyed = view.keyed(cx).expect("nothing covers the conversation");
+        view.open_find(keyed, &ferrite_pane::find::Open, window, cx);
         if let Some(transcript) = view.panes[view.focused(cx)].read(cx).transcript() {
             transcript.update(cx, |transcript, cx| transcript.type_find("nav", cx));
         }

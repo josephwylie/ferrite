@@ -167,18 +167,6 @@ impl CockpitView {
         self.destination.is_some()
     }
 
-    /// Something stands over the focused Thread, so the keys that act on it
-    /// or walk it do nothing to it. A Factory drawing that Thread as its
-    /// Worker or Coordinator does not cover it.
-    pub(super) fn thread_covered(&self, cx: &gpui::App) -> bool {
-        self.sheet_up(cx)
-            || self.sheet_float_open()
-            || self.destination_shown()
-                && self
-                    .factory_worker_drawn(cx)
-                    .is_none_or(|drawn| self.focused_thread(cx) != Some(drawn))
-    }
-
     /// ⇥ and ⇧⇥ with the Thread covered: a step round the controls of what
     /// covers it, never out of it. A float walks its own, and a select's open
     /// menu has the keyboard whole, as the window's own menus do.

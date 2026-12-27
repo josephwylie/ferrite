@@ -1089,6 +1089,14 @@ impl CockpitView {
             self.finish_rename(false, cx);
             return;
         }
+        match self.keyed(cx) {
+            Some(keyed) => self.interrupt_thread(keyed, window, cx),
+            None => cx.propagate(),
+        }
+    }
+
+    /// Escape, with nothing else for it to close.
+    fn interrupt_thread(&mut self, _: Keyed, window: &mut Window, cx: &mut Context<Self>) {
         if !self.cancel_focused_draft_start(cx) {
             cx.notify();
             return;

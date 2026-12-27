@@ -42,6 +42,7 @@ mod image_drawing;
 mod image_viewer;
 mod interaction_regressions;
 mod key_ownership;
+mod keys_under_a_cover;
 mod key_shortcuts;
 mod layout_polish;
 mod leaving;

@@ -162,7 +162,7 @@ impl CockpitView {
 
     /// ⌘J: the focused Thread's last shell brought forward, or its first
     /// started.
-    pub(super) fn toggle_terminal(&mut self, _: &ToggleTerminal, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn toggle_terminal(&mut self, _: Keyed, _: &ToggleTerminal, _: &mut Window, cx: &mut Context<Self>) {
         let Some(thread) = self.board_thread(cx) else {
             return;
         };
@@ -191,12 +191,12 @@ impl CockpitView {
     }
 
     /// ⇧⌘D.
-    pub(super) fn toggle_changes(&mut self, _: &ToggleChanges, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn toggle_changes(&mut self, _: Keyed, _: &ToggleChanges, _: &mut Window, cx: &mut Context<Self>) {
         self.open_tool_surface(panel::Opener::Changes, cx);
     }
 
     /// ⇧⌘F.
-    pub(super) fn toggle_files(&mut self, _: &ToggleFiles, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn toggle_files(&mut self, _: Keyed, _: &ToggleFiles, _: &mut Window, cx: &mut Context<Self>) {
         self.open_tool_surface(panel::Opener::Files, cx);
     }
 
@@ -206,14 +206,14 @@ impl CockpitView {
         }
     }
 
-    pub(super) fn toggle_file_tree_action(&mut self, _: &ToggleFileTree, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn toggle_file_tree_action(&mut self, _: Keyed, _: &ToggleFileTree, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(thread) = self.board_thread(cx) {
             self.tools.files
                 .update(cx, |files, cx| files.run_verb(thread, FilesVerb::ToggleTree, cx));
         }
     }
 
-    pub(super) fn go_to_file_action(&mut self, _: &GoToFile, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn go_to_file_action(&mut self, _: Keyed, _: &GoToFile, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(thread) = self.board_thread(cx) {
             self.go_to_file(thread, window, cx);
         }

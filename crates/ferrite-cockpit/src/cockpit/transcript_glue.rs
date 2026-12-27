@@ -739,6 +739,7 @@ impl CockpitView {
     /// details card, holding the keyboard, takes them and leaves it be.
     pub(super) fn page_transcript(
         &mut self,
+        _: Keyed,
         page: Page,
         window: &Window,
         cx: &mut Context<Self>,
@@ -1201,6 +1202,7 @@ impl CockpitView {
     /// (`ferrite_pane::find`).
     pub(super) fn open_find(
         &mut self,
+        _: Keyed,
         _: &ferrite_pane::find::Open,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1247,7 +1249,7 @@ impl CockpitView {
     }
 
     /// Cite the selection from the keyboard, as the button beside it does.
-    pub(super) fn cite_selection(&mut self, _: &CiteSelection, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn cite_selection(&mut self, _: Keyed, _: &CiteSelection, window: &mut Window, cx: &mut Context<Self>) {
         if self.cite_open_file(window, cx) {
             return;
         }

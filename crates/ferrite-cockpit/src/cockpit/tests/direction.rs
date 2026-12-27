@@ -21,7 +21,7 @@ fn click(cx: &mut gpui::VisualTestContext, selector: &str) {
 
 /// A Workflow Task of three Steps as the Server would publish it, with
 /// `extra` laid over it.
-fn task(project: ProjectId, status: Status, extra: serde_json::Value) -> Task {
+pub(super) fn task(project: ProjectId, status: Status, extra: serde_json::Value) -> Task {
     let step = |id: &str, name: &str, finished: &str| {
         serde_json::json!({
             "id": id, "name": name, "instructions": format!("{name} it"),

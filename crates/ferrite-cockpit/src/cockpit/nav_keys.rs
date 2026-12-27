@@ -165,13 +165,26 @@ impl CockpitView {
         );
     }
 
-    /// Close the focused Pane — cmd-w. The core decides what that means
-    /// (park, leave, defer onto a draft, discard); the mirror follows.
-    pub(super) fn close_thread(&mut self, _: &CloseThread, window: &mut Window, cx: &mut Context<Self>) {
+    /// cmd-w. The list, with the keyboard, parks its cursor's Thread: it is
+    /// beside what covers the board, not under it.
+    pub(super) fn close_or_park(&mut self, _: &CloseThread, window: &mut Window, cx: &mut Context<Self>) {
         if self.nav_view.read(cx).holds_keys(window) {
             self.park_nav_cursor(cx);
             return;
         }
+        match self.keyed(cx) {
+            Some(keyed) => self.close_thread(keyed, window, cx),
+            None => cx.propagate(),
+        }
+    }
+
+    fn close_thread(&mut self, _: Keyed, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_thread_now(window, cx);
+    }
+
+    /// Close the focused Pane. The core decides what that means (park,
+    /// leave, defer onto a draft, discard); the mirror follows.
+    pub(super) fn close_thread_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // ⌘W over the lightbox closes it; in the focused Pane's preview or
         // Review it closes that, not the Pane (F-14).
         if let Some((index, _)) = self.lightbox(cx) {
