@@ -152,14 +152,22 @@ class SelectionTests(unittest.TestCase):
         result = select(self.packages, ["crates/ferrite-ui/src/lib.rs", "scripts/tangle.json"])
         self.assertEqual(result["reasons"], ["Windows checks input: scripts/tangle.json", "changed member: ferrite-ui"])
 
-    def test_a_script_of_the_checks_both_platforms_run_selects_no_tests(self):
+    def test_an_input_of_the_checks_both_platforms_run_selects_both_and_no_tests(self):
         for path in ["scripts/typecheck.sh", "scripts/check_raw_presses.py", "scripts/raw-presses.json"]:
-            for main in [True, False]:
-                with self.subTest(path=path, main=main):
-                    result = select(self.packages, [path], macos=main)
-                    self.assertTrue(result["checks"])
-                    self.assertEqual(result["macos"], main)
-                    self.assertEqual(result["packages"] + result["vendored"], [])
+            with self.subTest(path=path):
+                result = select(self.packages, [path])
+                self.assertTrue(result["checks"])
+                self.assertTrue(result["macos"])
+                self.assertEqual(result["packages"] + result["vendored"], [])
+
+    def test_every_script_the_macos_job_runs_selects_it_on_a_pr(self):
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        job = re.search(r"^  macos-work:\n(.*?)^  [\w-]+:\n", workflow, re.MULTILINE | re.DOTALL)[1]
+        named = {path.rstrip(".") for path in re.findall(r"scripts/[\w./-]+", job)}
+        self.assertIn("scripts/check_raw_presses.py", named)
+        for path in sorted(named):
+            with self.subTest(path=path):
+                self.assertTrue(select(self.packages, [path])["macos"])
 
     def test_every_script_this_workflow_runs_has_its_own_rule(self):
         # The scripts/ rule selects nothing, so a script a new check runs
@@ -226,7 +234,7 @@ class SelectionTests(unittest.TestCase):
             ("documentation", ["docs/audit.md", "CONTEXT.md"], {}, []),
             ("a script no check runs", ["scripts/install-app.sh"], {}, []),
             ("a guard's script", ["scripts/check_tangle.py"], {}, ["checks"]),
-            ("a check's script", ["scripts/typecheck.sh"], {}, ["checks"]),
+            ("a check's script", ["scripts/typecheck.sh"], {}, ["checks", "macos"]),
             ("ordinary code", [crate], {}, ["checks", "packages"]),
             ("Mac-specific code", [crate], {"macos_code": frozenset([crate])}, ["checks", "macos", "packages"]),
             ("vendored code", ["vendor/taffy/src/lib.rs"], {}, ["checks", "packages", "vendored"]),
