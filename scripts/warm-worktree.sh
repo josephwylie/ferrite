@@ -109,4 +109,6 @@ case "$(uname -s)" in
 esac
 mv "$TO.warming" "$TO"
 touch "$TO/.warmed"
+# Git still holds the times from before: a checkout would write each stamped file anew.
+git update-index -q --refresh
 echo "warm-worktree: build directory cloned from $MAIN" >&2

@@ -268,6 +268,7 @@ RULES = (
     ("scripts/check_look_census.py", WINDOWS), ("scripts/look-census.json", WINDOWS),
     ("scripts/tests/windows-stage.ps1", WINDOWS), ("scripts/stage-windows.ps1", WINDOWS),
     ("scripts/copy-chromium-windows.ps1", WINDOWS),
+    ("scripts/test_warm_worktree.py", WINDOWS), ("scripts/warm-worktree-windows.sh", WINDOWS),
     # The scope job runs its own tests for every change. Other workflows
     # select themselves by their paths, the packaged browser by
     # `browser_input`, and the release by its tag.

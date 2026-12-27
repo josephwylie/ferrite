@@ -4,7 +4,7 @@
 A new worktree starts with the main checkout's build (scripts/warm-worktree.sh),
 so what is built must not hold the checkout it was built in: a test would read
 the main checkout's fixtures and run its binaries. Such a path is one of
-Cargo's, taken with `env!`. Written instead:
+Cargo's, taken with `env!` or `option_env!`. Written instead:
 
 - a test's fixture: a path from the crate's folder, where cargo and nextest
   run its tests (`std::path::absolute` where another process reads it)
@@ -24,7 +24,7 @@ import sys
 from typing import Iterator
 
 ROOT = Path(__file__).resolve().parents[1]
-COMPILED = re.compile(r'\benv!\s*\(\s*"(CARGO_(?:MANIFEST_(?:DIR|PATH)|BIN_EXE_[^"]*|TARGET_TMPDIR))"')
+COMPILED = re.compile(r'\b(?:option_)?env!\s*[(\[{]\s*(?:r#*)?"(CARGO_(?:MANIFEST_(?:DIR|PATH)|BIN_EXE_[^"]*|TARGET_TMPDIR))"')
 
 
 def compiled(source: str) -> Iterator[tuple[int, str]]:
