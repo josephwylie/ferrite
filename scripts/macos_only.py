@@ -2,8 +2,8 @@
 
 ci_scope.py asks, to tell whether a PR needs the macOS job. It reads what a
 `cfg` says, so macOS code in a new file needs no list. What it cannot see is
-code that two platforms build and that behaves differently on each, and a
-module that `#[path]` names.
+code that two platforms build and that behaves differently on each, a module
+that `#[path]` names, and code whose `cfg` a macro adds.
 """
 
 from functools import cache
@@ -123,14 +123,24 @@ def item_end(text: str, start: int) -> int:
     return len(text)
 
 
-def block_start(text: str, at: int) -> int:
+def block_start(text: str, at: int, brackets: str = "{}") -> int:
     """Where the innermost block around `at` opens, or `at` outside any."""
     depth = 0
     for index in range(at - 1, -1, -1):
-        depth += {"}": 1, "{": -1}.get(text[index], 0)
+        depth += {brackets[1]: 1, brackets[0]: -1}.get(text[index], 0)
         if depth < 0:
             return index + 1
     return at
+
+
+def item_start(text: str, start: int) -> int:
+    """Where the first attribute of the item starts that has one at `start`."""
+    while (above := text[:start].rstrip()).endswith("]"):
+        above = text[:block_start(text, len(above) - 1, "[]") - 1].rstrip()
+        if not above.endswith("#"):
+            break
+        start = len(above) - 1
+    return start
 
 
 @cache
@@ -163,6 +173,7 @@ def rust_lines(source: str, platform: frozenset[str]) -> set[int]:
             if cfg["inner"]:
                 start, stop = 0, len(text)
             elif attribute:
+                start = item_start(text, start)
                 stop = item_end(text, end(text, close))
             else:
                 start = block_start(text, cfg.start())
