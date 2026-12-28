@@ -247,25 +247,68 @@ mod tests {
     }
 
     /// Git's search ends below a ceiling, so a repository there or above is
-    /// not found, unless the ceiling is the folder it starts from.
+    /// not found. Which folders a list of them names is git's own reading:
+    /// each case is asked of git too.
     #[test]
-    fn a_repository_at_or_above_a_ceiling_is_not_found() {
+    fn a_list_of_ceilings_stops_the_search_where_it_stops_gits() {
         let root = checkout("ceiling");
-        let from = root.join("src").join("deeper");
-        fs::create_dir_all(&from).unwrap();
+        fs::create_dir_all(root.join("src").join("deeper")).unwrap();
         fs::create_dir_all(root.join(".git").join("objects")).unwrap();
-        for (ceiling, outside) in [(root.clone(), true), (root.join("src"), true), (from.clone(), false)] {
-            let set = |asked: &str| (asked == CEILINGS).then(|| ceiling.clone().into_os_string());
-            assert_eq!(outside_any_repository_given(&from, set), outside, "{}", ceiling.display());
+        let root = dunce::canonicalize(&root).unwrap();
+        let from = root.join("src").join("deeper");
+        let native = |dir: &Path| dir.to_str().unwrap().to_string();
+        let slashed = |dir: &Path| native(dir).replace('\\', "/");
+        let (at, at_slashed) = (native(&root), slashed(&root));
+        let below = native(&root.join("src"));
+        let missing = native(&root.join("gone").join("deeper"));
+        let sep = if cfg!(windows) { ';' } else { ':' };
+        let slash = std::path::MAIN_SEPARATOR;
+        let mut cases = vec![
+            ("one", at.clone(), true),
+            ("below the repository", below.clone(), true),
+            ("the folder itself", native(&from), false),
+            ("the folder itself, then one", format!("{}{sep}{at}", native(&from)), true),
+            ("two", format!("{missing}{sep}{at}"), true),
+            ("neither is above", format!("{missing}{sep}{}", native(&root.join(".git"))), false),
+            ("trailing separator", format!("{at}{slash}"), true),
+            ("trailing separators", format!("{at}{slash}{slash}"), true),
+            ("forward slashes", at_slashed.clone(), true),
+            ("dots", format!("{below}{slash}.."), true),
+            ("relative", "src".into(), false),
+            ("empty", String::new(), false),
+            ("empty last", format!("{at}{sep}"), true),
+            ("empty between", format!("{at}{sep}{sep}{missing}"), true),
+            ("empty first, forward slashes", format!("{sep}{at_slashed}"), true),
+            ("empty first, trailing separator", format!("{sep}{at_slashed}/"), true),
+            ("empty first, trailing separators", format!("{sep}{at_slashed}//"), false),
+            ("empty first, dots", format!("{sep}{}/..", slashed(&root.join("src"))), false),
+            ("quoted", format!("\"{at}\""), false),
+        ];
+        if cfg!(windows) {
+            cases.extend([
+                ("empty first", format!("{sep}{at}"), false),
+                ("empty between, backslashes", format!("{missing}{sep}{sep}{at}"), false),
+                ("empty first, trailing backslash", format!("{sep}{at_slashed}\\"), false),
+                ("lower case", at.to_lowercase(), true),
+                ("empty first, lower case", format!("{sep}{}", at_slashed.to_lowercase()), false),
+                ("no drive", at[2..].to_string(), true),
+            ]);
+        }
+        let mut wrong = Vec::new();
+        for (case, ceilings, outside) in cases {
             let asked = std::process::Command::new("git")
-                .arg("-C")
-                .arg(&from)
-                .args(["rev-parse", "--git-dir"])
-                .env(CEILINGS, &ceiling)
+                .current_dir(&from)
+                .args(["rev-parse", "--show-toplevel"])
+                .env(CEILINGS, &ceilings)
                 .output()
                 .unwrap();
-            assert_eq!(!asked.status.success(), outside, "git: {asked:?}");
+            assert_eq!(!asked.status.success(), outside, "git, {case}: {asked:?}");
+            let set = |asked: &str| (asked == CEILINGS).then(|| OsString::from(&ceilings));
+            if outside_any_repository_given(&from, set) != outside {
+                wrong.push(case);
+            }
         }
+        assert!(wrong.is_empty(), "not as git has it: {wrong:?}");
         let _ = fs::remove_dir_all(&root);
     }
 
