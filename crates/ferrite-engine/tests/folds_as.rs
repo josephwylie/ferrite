@@ -3,6 +3,8 @@
 #[path = "../build.rs"]
 #[allow(dead_code)]
 mod build;
+#[path = "../../ferrite-core/src/test_temp.rs"]
+mod test_temp;
 
 use std::fs;
 use std::path::Path;

@@ -1,10 +1,10 @@
 //! A test program's temporary folder is its own and goes when the program
 //! does. Before `main`, the program points `TMPDIR`, `TMP` and `TEMP` at
-//! `ferrite-tests/<pid>` under `/tmp` (Windows: the system's temporary
-//! folder), so every `temp_dir()` the tests
-//! and the code they run reach lands there; it is removed at exit, a failed
-//! test's included. A program that dies without exiting leaves it to the next
-//! test program, which removes each such folder no live program holds.
+//! `ferrite-tests/<pid>` under `/tmp` (Windows: the checkout's `target`), so
+//! every `temp_dir()` the tests and the code they run reach lands there; it
+//! is removed at exit, a failed test's included. A program that dies without
+//! exiting leaves it to the next test program there, which removes each such
+//! folder no live program holds.
 //!
 //! Each test program includes this file (`#[path]`): a constructor in a
 //! dependency is dropped by the linker.
@@ -28,8 +28,8 @@ fn isolate() {
     }
     // Short on Unix: a socket a test makes under it must fit macOS's 104-byte
     // SUN_LEN, and macOS's own temporary folder takes 48 of them.
-    let system = if cfg!(unix) { PathBuf::from("/tmp") } else { std::env::temp_dir() };
-    let parent = system.join("ferrite-tests");
+    let base = if cfg!(unix) { PathBuf::from("/tmp") } else { beside_the_build() };
+    let parent = base.join("ferrite-tests");
     sweep(&parent);
     let root = parent.join(std::process::id().to_string());
     let _ = std::fs::remove_dir_all(&root);
@@ -42,8 +42,22 @@ fn isolate() {
     for name in ["TMPDIR", "TMP", "TEMP", OWNED] {
         std::env::set_var(name, &root);
     }
+    // The checkout is a repository, and a test's folder is in none.
+    if cfg!(windows) {
+        std::env::set_var("GIT_CEILING_DIRECTORIES", &parent);
+    }
     *ROOT.lock().unwrap() = Some((root, held));
     unsafe { libc::atexit(remove) };
+}
+
+/// The `target` this program was built in, so on its checkout's drive: a Dev
+/// Drive is spared the full virus scan the user's temporary folder gets. That
+/// folder, for a program built anywhere else.
+fn beside_the_build() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|program| program.ancestors().find(|dir| dir.ends_with("target")).map(Path::to_path_buf))
+        .unwrap_or_else(std::env::temp_dir)
 }
 
 extern "C" fn remove() {
