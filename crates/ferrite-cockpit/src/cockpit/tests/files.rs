@@ -901,7 +901,7 @@ fn remote_files_inline_transcript_chip_uses_remote_bytes_despite_local_collision
     });
     fake.streams.borrow()[0]
         .send(SessionEvent::TextDelta {
-            text: format!("Open [remote source]({}:2).\n", path.display().to_string().replace('\\', r"\\")),
+            text: format!("Open [remote source]({}:2).\n", path.display()),
         })
         .unwrap();
     tick(cx);

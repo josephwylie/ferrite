@@ -1552,12 +1552,6 @@ mod file_link_tests {
         (view, cx)
     }
 
-    /// `path` as a link's address: Markdown takes a bare `\` before
-    /// punctuation, as in `ferrite\.worktrees`, for an escape.
-    pub(super) fn linked(path: &std::path::Path) -> String {
-        path.display().to_string().replace('\\', r"\\")
-    }
-
     /// The card of the link to `name`, written with `/` as an agent does: the
     /// link resolves to a path in the platform's separators.
     pub(super) fn card(cx: &mut VisualTestContext, name: &str) -> gpui::Bounds<gpui::Pixels> {
@@ -2062,7 +2056,7 @@ let count = 2;
     fn a_file_link_opens_in_the_preview_at_its_line(cx: &mut TestAppContext) {
         let path = std::env::temp_dir().join("ferrite-report.md");
         std::fs::write(&path, "fixture").unwrap();
-        let source = format!("[report]({}:12)", linked(&path));
+        let source = format!("[report]({}:12)", path.display());
         let (view, cx) = fixture(cx, &source);
         let target = card(cx, "ferrite-report.md").center();
         cx.simulate_click(target, Modifiers::default());
@@ -2076,7 +2070,7 @@ let count = 2;
         let code = std::env::temp_dir().join("ferrite-reader.rs");
         std::fs::write(&code, "fn ferrite() {}\n").unwrap();
         view.update(cx, |view, cx| {
-            view.source = format!("[source]({})", linked(&code));
+            view.source = format!("[source]({})", code.display());
             cx.notify();
         });
         cx.run_until_parked();
@@ -2090,13 +2084,50 @@ let count = 2;
         assert_eq!(document.line(), None);
     }
 
+    /// A file in a worktree of the checkout opens from a click on its link,
+    /// whether Ferrite made the link of the file's name in code or the agent
+    /// wrote it, its path as the platform writes it or escaped.
+    #[gpui::test]
+    fn a_link_to_a_file_in_a_worktree_opens_it(cx: &mut TestAppContext) {
+        let name = "ferrite-worktree-links/.worktrees/y/_report.md";
+        let mut path = std::env::temp_dir();
+        path.extend(name.split('/'));
+        let worktree = path.parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&worktree).unwrap();
+        std::fs::write(&path, "fixture").unwrap();
+        let context = crate::file_links::TargetContext { workspace: Some(&worktree), named: &|_| Vec::new() };
+        let shown = path.display().to_string();
+        let sources = [
+            crate::file_links::link_targets("Read `_report.md:12`.", &context).text.to_string(),
+            format!("[report]({shown}:12)"),
+            format!("[report](<{shown}:12>)"),
+            format!("[report]({}:12)", shown.replace('\\', r"\\")),
+        ];
+        let (view, cx) = fixture(cx, "");
+        for source in sources {
+            view.update(cx, |view, cx| {
+                view.preview = crate::preview::Preview::new(cx);
+                view.source = source.clone();
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let drawn = cx.debug_bounds(Box::leak(format!("file-attachment-{shown}").into_boxed_str()));
+            let drawn = drawn.unwrap_or_else(|| panic!("no card for {shown} from {source}"));
+            cx.simulate_click(drawn.center(), Modifiers::default());
+            let document = view.read_with(cx, |view, _| view.preview.document());
+            let document = document.unwrap_or_else(|| panic!("nothing opened from {source}"));
+            assert_eq!((document.path.clone(), document.line()), (path.clone(), Some(12)), "{source}");
+        }
+        let _ = std::fs::remove_dir_all(std::env::temp_dir().join("ferrite-worktree-links"));
+    }
+
     /// A binary file opens in the preview too, which says it is no text
     /// and offers the original: the OS is asked only from there.
     #[gpui::test]
     fn a_binary_file_link_opens_a_preview_that_says_so(cx: &mut TestAppContext) {
         let path = std::env::temp_dir().join("ferrite-reader.bin");
         std::fs::write(&path, [0xff, 0xfe, 0xfd]).unwrap();
-        let source = format!("[binary]({})", linked(&path));
+        let source = format!("[binary]({})", path.display());
         let (view, cx) = fixture(cx, &source);
         let target = card(cx, "ferrite-reader.bin").center();
 
@@ -3249,7 +3280,6 @@ mod stream_fade_tests {
 
 #[cfg(test)]
 mod inline_image_tests {
-    use super::file_link_tests::linked;
     use super::*;
     use gpui::{div, Context, Render, TestAppContext, VisualTestContext};
 
@@ -3320,15 +3350,15 @@ mod inline_image_tests {
         cx.simulate_resize(gpui::size(px(800.), px(1200.)));
 
         let cases = [
-            ("absolute local path", format!("![abs]({})", linked(&light)), px(150.)),
+            ("absolute local path", format!("![abs]({})", light.display()), px(150.)),
             ("relative local path", "![rel](relative.png)".to_string(), px(150.)),
             ("file URI", format!("![uri]({file_uri})"), px(150.)),
             (
                 "stacked images under bold caption",
                 format!(
                     "**Laptop** `By day`\n![light]({})\n![dark]({})",
-                    linked(&light),
-                    linked(&dark)
+                    light.display(),
+                    dark.display()
                 ),
                 px(400.),
             ),
@@ -3661,7 +3691,7 @@ mod inline_image_tests {
             preview.set_remote_files(true);
             ImageFixture {
                 cache: TextCache::default(),
-                source: format!("![local-path]({})", linked(&elsewhere)),
+                source: format!("![local-path]({})", elsewhere.display()),
                 cwd: dir.clone(),
                 preview,
             }
@@ -3670,7 +3700,7 @@ mod inline_image_tests {
 
         for remote_path in [elsewhere, retained_remote] {
             view.update(cx, |view, cx| {
-                view.source = format!("![shot]({})", linked(&remote_path));
+                view.source = format!("![shot]({})", remote_path.display());
                 cx.notify();
             });
             draw_fixture(cx);
