@@ -14,7 +14,7 @@ use std::process::Command;
 mod files;
 mod watch;
 
-pub use files::{head_of, worktree_names};
+pub use files::{head_of, repository_dir, worktree_names};
 pub use watch::CheckoutWatch;
 
 /// A git operation failed, or could not be run at all.

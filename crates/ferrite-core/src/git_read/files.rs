@@ -5,10 +5,28 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// The folders git never searches for a repository, nor any above them.
+const CEILINGS: &str = "GIT_CEILING_DIRECTORIES";
+
+/// The folders git looks for a repository in, from `cwd` up to below the
+/// first of `ceilings`. As git has it, one that is `cwd` itself stops nothing.
+fn searched(cwd: &Path, ceilings: Option<OsString>) -> impl Iterator<Item = &Path> {
+    crate::disk::pump::waits();
+    let ceilings: Vec<_> = ceilings
+        .iter()
+        .flat_map(std::env::split_paths)
+        .filter(|dir| dir.is_absolute())
+        .flat_map(|dir| [dunce::canonicalize(&dir).ok(), Some(dir)])
+        .flatten()
+        .collect();
+    cwd.ancestors()
+        .take_while(move |dir| *dir == cwd || !ceilings.iter().any(|ceiling| ceiling == dir))
+}
+
 /// The checkout `cwd` is in: its top directory and its git dir.
 pub(super) fn checkout_dirs(cwd: &Path) -> Option<(&Path, PathBuf)> {
     crate::disk::pump::waits();
-    let root = cwd.ancestors().find(|dir| dir.join(".git").exists())?;
+    let root = searched(cwd, std::env::var_os(CEILINGS)).find(|dir| dir.join(".git").exists())?;
     let dot_git = root.join(".git");
     if dot_git.is_dir() {
         return Some((root, dot_git));
@@ -19,20 +37,19 @@ pub(super) fn checkout_dirs(cwd: &Path) -> Option<(&Path, PathBuf)> {
 
 /// The variables that move git's search for a repository or change what
 /// it counts as one. With any of them set, only git can say.
-const DISCOVERY_OVERRIDES: [&str; 6] = [
+const DISCOVERY_OVERRIDES: [&str; 5] = [
     "GIT_DIR",
     "GIT_WORK_TREE",
     "GIT_COMMON_DIR",
     "GIT_OBJECT_DIRECTORY",
-    "GIT_CEILING_DIRECTORIES",
     "GIT_DISCOVERY_ACROSS_FILESYSTEM",
 ];
 
 /// Whether git certainly finds no repository at `cwd`, so every read of a
 /// checkout there fails and its caller can answer as that failure would
-/// without starting git. Only ever `true` when git would agree: no folder
-/// from `cwd` up, as written or with its links resolved as git resolves
-/// them, holds a `.git` or a `HEAD` (every git dir has one, a bare
+/// without starting git. Only ever `true` when git would agree: no folder it
+/// searches from `cwd` up, as written or with its links resolved as git
+/// resolves them, holds a `.git` or a `HEAD` (every git dir has one, a bare
 /// repository's too), and no variable moves git's search. In any doubt,
 /// as for a folder that does not resolve, it is `false` and git is asked.
 pub(super) fn outside_any_repository(cwd: &Path) -> bool {
@@ -45,7 +62,7 @@ fn search_moved(var: impl Fn(&str) -> Option<OsString>) -> bool {
 
 fn outside_any_repository_given(cwd: &Path, var: impl Fn(&str) -> Option<OsString>) -> bool {
     crate::disk::pump::waits();
-    if search_moved(var) {
+    if search_moved(&var) {
         return false;
     }
     let (Ok(written), Ok(resolved)) = (std::path::absolute(cwd), dunce::canonicalize(cwd)) else {
@@ -53,7 +70,7 @@ fn outside_any_repository_given(cwd: &Path, var: impl Fn(&str) -> Option<OsStrin
     };
     let present = |path: PathBuf| fs::symlink_metadata(path).is_ok();
     ![written, resolved].iter().any(|from| {
-        from.ancestors()
+        searched(from, var(CEILINGS))
             .any(|dir| present(dir.join(".git")) || present(dir.join("HEAD")))
     })
 }
@@ -92,6 +109,12 @@ pub(super) fn head_branch(cwd: &Path) -> Option<String> {
     }
     let head = fs::read_to_string(admin.join("HEAD")).ok()?;
     Some(head.trim().strip_prefix("ref: refs/heads/")?.to_string())
+}
+
+/// The git dir that holds the config of the repository `cwd` is in, shared
+/// by its worktrees. `None` outside a checkout.
+pub fn repository_dir(cwd: &Path) -> Option<PathBuf> {
+    Some(common_dir(&checkout_dirs(cwd)?.1))
 }
 
 /// The git dir a checkout's worktrees share, from the checkout's own.
@@ -187,8 +210,10 @@ mod tests {
         dir
     }
 
-    fn unset(_: &str) -> Option<OsString> {
-        None
+    /// Nothing moves git's search, which ends at the test's own folder
+    /// wherever the temporary folder is, inside a repository too.
+    fn unset(asked: &str) -> Option<OsString> {
+        (asked == CEILINGS).then(|| std::env::temp_dir().into())
     }
 
     /// A folder no repository holds is outside one; under a `.git`, or in
@@ -219,6 +244,29 @@ mod tests {
         }
         assert!(outside_any_repository_given(&away, unset));
         let _ = fs::remove_dir_all(&away);
+    }
+
+    /// Git's search ends below a ceiling, so a repository there or above is
+    /// not found, unless the ceiling is the folder it starts from.
+    #[test]
+    fn a_repository_at_or_above_a_ceiling_is_not_found() {
+        let root = checkout("ceiling");
+        let from = root.join("src").join("deeper");
+        fs::create_dir_all(&from).unwrap();
+        fs::create_dir_all(root.join(".git").join("objects")).unwrap();
+        for (ceiling, outside) in [(root.clone(), true), (root.join("src"), true), (from.clone(), false)] {
+            let set = |asked: &str| (asked == CEILINGS).then(|| ceiling.clone().into_os_string());
+            assert_eq!(outside_any_repository_given(&from, set), outside, "{}", ceiling.display());
+            let asked = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&from)
+                .args(["rev-parse", "--git-dir"])
+                .env(CEILINGS, &ceiling)
+                .output()
+                .unwrap();
+            assert_eq!(!asked.status.success(), outside, "git: {asked:?}");
+        }
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// A link from outside into a checkout is in it, as git resolves the

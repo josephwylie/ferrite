@@ -643,26 +643,7 @@ pub fn origin_base(workspace: &Path) -> Option<String> {
 
 /// The origin remote's web base for the git checkout holding `dir`.
 fn origin_web_base(dir: &Path) -> Option<String> {
-    let dot_git = dir
-        .ancestors()
-        .map(|at| at.join(".git"))
-        .find(|at| at.exists())?;
-    let git_dir = if dot_git.is_file() {
-        // A worktree: `gitdir: <path>`, its config in the common dir.
-        let text = std::fs::read_to_string(&dot_git).ok()?;
-        let gitdir = PathBuf::from(text.trim().strip_prefix("gitdir:")?.trim());
-        let gitdir = if gitdir.is_absolute() {
-            gitdir
-        } else {
-            dot_git.parent()?.join(gitdir)
-        };
-        match std::fs::read_to_string(gitdir.join("commondir")) {
-            Ok(common) => gitdir.join(common.trim()),
-            Err(_) => gitdir,
-        }
-    } else {
-        dot_git
-    };
+    let git_dir = ferrite_core::git_read::repository_dir(dir)?;
     let config = std::fs::read_to_string(git_dir.join("config")).ok()?;
     let mut in_origin = false;
     let mut url = None;
