@@ -3,24 +3,52 @@
 
 use std::ffi::OsString;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// The folders git never searches for a repository, nor any above them.
 const CEILINGS: &str = "GIT_CEILING_DIRECTORIES";
+
+/// `ceilings` as git compares them. It resolves each entry's links and letter
+/// case, until an empty entry: those after one are taken as written, so a
+/// Windows path in backslashes there stops nothing. One not absolute is
+/// skipped. A quote is a letter as any other, which `split_paths` would drop.
+fn ceilings_as_git_reads(ceilings: &str) -> Vec<String> {
+    let mut as_written = false;
+    let mut read = Vec::new();
+    for entry in ceilings.split(if cfg!(windows) { ';' } else { ':' }) {
+        as_written |= entry.is_empty();
+        let absolute = matches!(
+            Path::new(entry).components().next(),
+            Some(Component::Prefix(_) | Component::RootDir)
+        );
+        if absolute && as_written {
+            read.push(entry.strip_suffix('/').unwrap_or(entry).to_owned());
+        } else if absolute {
+            read.extend(as_git_spells(Path::new(entry)));
+        }
+    }
+    read
+}
+
+/// `dir` with its links and letter case resolved, in git's `/`, none at its end.
+fn as_git_spells(dir: &Path) -> Option<String> {
+    crate::disk::pump::waits();
+    let resolved = dunce::canonicalize(dir).ok()?;
+    let mut spelled = resolved.to_string_lossy().into_owned();
+    if cfg!(windows) {
+        spelled = spelled.replace('\\', "/");
+    }
+    Some(spelled.strip_suffix('/').map(str::to_owned).unwrap_or(spelled))
+}
 
 /// The folders git looks for a repository in, from `cwd` up to below the
 /// first of `ceilings`. As git has it, one that is `cwd` itself stops nothing.
 fn searched(cwd: &Path, ceilings: Option<OsString>) -> impl Iterator<Item = &Path> {
     crate::disk::pump::waits();
-    let ceilings: Vec<_> = ceilings
-        .iter()
-        .flat_map(std::env::split_paths)
-        .filter(|dir| dir.is_absolute())
-        .flat_map(|dir| [dunce::canonicalize(&dir).ok(), Some(dir)])
-        .flatten()
-        .collect();
-    cwd.ancestors()
-        .take_while(move |dir| *dir == cwd || !ceilings.iter().any(|ceiling| ceiling == dir))
+    let ceilings = ceilings.map_or_else(Vec::new, |list| ceilings_as_git_reads(&list.to_string_lossy()));
+    cwd.ancestors().take_while(move |dir| {
+        *dir == cwd || ceilings.is_empty() || as_git_spells(dir).is_none_or(|dir| !ceilings.contains(&dir))
+    })
 }
 
 /// The checkout `cwd` is in: its top directory and its git dir.
