@@ -608,27 +608,63 @@ mod tests {
         found
     }
 
+    /// The address of a link is CommonMark's, whatever it looks like: `\` before
+    /// punctuation is an escape in a Windows path too.
     #[test]
-    fn a_raw_windows_path_is_a_links_whole_address() {
+    fn an_address_parses_as_commonmark_says() {
+        let mut wrong = Vec::new();
         for (source, address) in [
-            (r"[a](C:\r\.w\_a.md)", r"C:\r\.w\_a.md"),
-            (r"[a](C:\.w\.a:12)", r"C:\.w\.a:12"),
-            (r"[a](<C:\my r\.w\a.md> 'title')", r"C:\my r\.w\a.md"),
-            (r"[a](\\host\share\.w\a.md)", r"\\host\share\.w\a.md"),
-            (r"[a](crates\x\.w\a.md)", r"crates\x\.w\a.md"),
-            (r"é [`C:\r\.w`](C:\r\.w)", r"C:\r\.w"),
-            (r"**[a](C:\r\.w)**", r"C:\r\.w"),
-            (r"![a](C:\r\.w\a.png)", r"C:\r\.w\a.png"),
-            // Escapes stay escapes.
+            // Web addresses.
+            (r"[a](https://a.b/c)", "https://a.b/c"),
+            (r"[a](https://a.b/?q=\d\+\.x)", r"https://a.b/?q=\d+.x"),
+            (r"[a](https://a.b/x\y\_z)", r"https://a.b/x\y_z"),
+            (r"[a](https://a.b/c\_\(d\))", "https://a.b/c_(d)"),
+            (r"[a](https://a.b/c_(d))", "https://a.b/c_(d)"),
+            (r"[a](https://a.b/\*\\c)", r"https://a.b/*\c"),
+            (r"[a](https://a.b/%5Cc%20d)", "https://a.b/%5Cc%20d"),
+            (r"[a](https://a.b/?c=1&amp;d=2)", "https://a.b/?c=1&d=2"),
+            (r"[a](<https://a.b/c d\.e>)", "https://a.b/c d.e"),
+            (r#"[a](https://a.b/c\.d "a \"title\"")"#, "https://a.b/c.d"),
+            (r"[a](https://a.b/c\.d '](C:\e\.f)')", "https://a.b/c.d"),
+            (r"[a](mailto:a\_b@c.d)", "mailto:a_b@c.d"),
+            (r"[a](#c\-d)", "#c-d"),
+            (r"[a](issue:12)", "issue:12"),
+            (r"<https://a.b/c\d\_e>", r"https://a.b/c\d\_e"),
+            (r"https://a.b/c_d", "https://a.b/c_d"),
+            (r"![a](https://a.b/c\d\_e.png)", r"https://a.b/c\d_e.png"),
+            // Drive paths: raw, escaped, and escaped in part.
+            (r"[a](C:\r\.w\_a.md)", r"C:\r.w_a.md"),
+            (r"[a](C:\.w\.a:12)", "C:.w.a:12"),
+            (r"[a](<C:\my r\.w\a.md> 'title')", r"C:\my r.w\a.md"),
             (r"[a](C:\\r\\.w\\_a.md)", r"C:\r\.w\_a.md"),
+            (r"[a](C:\d\q\(1\).md)", r"C:\d\q(1).md"),
+            (r"[a](C:\d\my\_file.md)", r"C:\d\my_file.md"),
+            (r"[a](C:\d\\\[id\]\p.md)", r"C:\d\[id]\p.md"),
+            (r"[a](C:\a\\.b\c.md)", r"C:\a\.b\c.md"),
+            (r"[a](C:\d\(old)\x.md)", r"C:\d(old"),
+            (r"[a](<C:\d\(old)\x.md>)", r"C:\d(old)\x.md"),
+            (r"[a](C:/r/.w/a.md)", "C:/r/.w/a.md"),
+            (r"é [`C:\r\.w`](C:\r\.w)", r"C:\r.w"),
+            (r"**[a](C:\r\.w)**", r"C:\r.w"),
+            (r"![a](C:\r\.w\a.png)", r"C:\r.w\a.png"),
+            // Network paths, relative ones, and what is no link.
+            (r"[a](\\host\share\.w\a.md)", r"\host\share.w\a.md"),
+            (r"[a](\\\\host\\share\\.w)", r"\\host\share\.w"),
             (r"[a](docs/my\_a.md)", "docs/my_a.md"),
-            (r"[a](https://x.y/b\_\(c\))", "https://x.y/b_(c)"),
+            (r"[a](crates\x\.w\a.md)", r"crates\x.w\a.md"),
+            (r"[a](file:///C:/r/\.w)", "file:///C:/r/.w"),
+            (r"[a](C:\my r\a.md)", ""),
+            (r"\[a](C:\r\.w)", ""),
         ] {
-            assert_eq!(addresses(source), [address], "{source}");
+            let parsed = addresses(source).join(" ");
+            if parsed != address {
+                wrong.push(format!("{source} parsed as {parsed}, not {address}"));
+            }
         }
+        assert!(wrong.is_empty(), "{wrong:#?}");
         assert_eq!(
             addresses(r"[![i](C:\r\.w\i.png)](C:\r\.w\a.md)"),
-            [r"C:\r\.w\i.png", r"C:\r\.w\a.md"],
+            [r"C:\r.w\i.png", r"C:\r.w\a.md"],
             "an image and the link around it"
         );
     }

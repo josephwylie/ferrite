@@ -2105,20 +2105,58 @@ let count = 2;
         ];
         let (view, cx) = fixture(cx, "");
         for source in sources {
-            view.update(cx, |view, cx| {
-                view.preview = crate::preview::Preview::new(cx);
-                view.source = source.clone();
-                cx.notify();
-            });
-            cx.run_until_parked();
-            let drawn = cx.debug_bounds(Box::leak(format!("file-attachment-{shown}").into_boxed_str()));
-            let drawn = drawn.unwrap_or_else(|| panic!("no card for {shown} from {source}"));
-            cx.simulate_click(drawn.center(), Modifiers::default());
-            let document = view.read_with(cx, |view, _| view.preview.document());
-            let document = document.unwrap_or_else(|| panic!("nothing opened from {source}"));
-            assert_eq!((document.path.clone(), document.line()), (path.clone(), Some(12)), "{source}");
+            assert_eq!(opened(&view, cx, &source, &path), Some((path.clone(), Some(12))), "{source}");
         }
         let _ = std::fs::remove_dir_all(std::env::temp_dir().join("ferrite-worktree-links"));
+    }
+
+    /// What a click on the card `source` draws for `path` opens, and at which
+    /// line: `None` when it draws no such card, or the click opens nothing.
+    fn opened(
+        view: &Entity<LinkFixture>,
+        cx: &mut VisualTestContext,
+        source: &str,
+        path: &std::path::Path,
+    ) -> Option<(std::path::PathBuf, Option<u32>)> {
+        view.update(cx, |view, cx| {
+            view.preview = crate::preview::Preview::new(cx);
+            view.source = source.into();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let selector = format!("file-attachment-{}", path.display());
+        let card = cx.debug_bounds(Box::leak(selector.into_boxed_str()))?;
+        cx.simulate_click(card.center(), Modifiers::default());
+        let document = view.read_with(cx, |view, _| view.preview.document())?;
+        Some((document.path.clone(), document.line()))
+    }
+
+    /// An agent may escape only the characters of a Windows path that Markdown
+    /// would take for its own: `\` is then both a separator and an escape.
+    #[cfg(windows)]
+    #[gpui::test]
+    fn a_partly_escaped_path_opens_the_file_it_names(cx: &mut TestAppContext) {
+        let root = std::env::temp_dir().join("ferrite-partly-escaped");
+        let escaped_root = root.display().to_string().replace('\\', r"\\");
+        let (view, cx) = fixture(cx, "");
+        let mut failed = Vec::new();
+        for (written, file) in [
+            (r"\q\(1\).md", "q(1).md"),
+            (r"\my\_file.md", "my_file.md"),
+            (r"\\\[id\]\p.md", r"[id]\p.md"),
+            (r"\\.b\c.md", r".b\c.md"),
+        ] {
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "fixture").unwrap();
+            for source in [format!("[a]({escaped_root}{written})"), format!("[a](<{escaped_root}{written}>)")] {
+                if opened(&view, cx, &source, &path) != Some((path.clone(), None)) {
+                    failed.push(source);
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(root);
+        assert!(failed.is_empty(), "opened nothing: {failed:#?}");
     }
 
     /// A binary file opens in the preview too, which says it is no text
