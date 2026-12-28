@@ -64,7 +64,7 @@ impl InlineImage {
                         cx.stop_propagation();
                         handle_link_click(
                             &link_click_handler,
-                            link.url.clone(),
+                            &link,
                             event.clone(),
                             window,
                             cx,
@@ -75,7 +75,7 @@ impl InlineImage {
                         cx.stop_propagation();
                         handle_link_click(
                             &aux_link_click_handler,
-                            aux_link.url.clone(),
+                            &aux_link,
                             event.clone(),
                             window,
                             cx,

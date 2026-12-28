@@ -16,43 +16,27 @@ use crate::text::{
 pub(crate) fn parse(source: &str, cx: &mut NodeContext) -> Result<ParsedDocument, SharedString> {
     let options = cx.markdown_extensions.parse_options();
     markdown::to_mdast(&source, &options)
-        .map(|mut root| {
-            if source.contains('\\') {
-                keep_windows_paths(&mut root, source);
-            }
-            ast_to_document(source, root, cx)
-        })
+        .map(|n| ast_to_document(source, n, cx))
         .map_err(|e| e.to_string().into())
 }
 
-/// Gives every link and image under `node` whose address is
-/// written as a raw Windows path that path. CommonMark reads its `\` before
-/// punctuation as an escape: `C:\repo\.git` would address `C:\repo.git`.
-fn keep_windows_paths(node: &mut mdast::Node, source: &str) {
-    let written = node
-        .position()
-        .and_then(|at| source.get(at.start.offset..at.end.offset))
-        .unwrap_or_default();
-    let address = match node {
-        Node::Link(link) => Some(&mut link.url),
-        Node::Image(image) => Some(&mut image.url),
-        _ => None,
-    };
-    if let Some(url) = address {
-        let raw = written
-            .match_indices("](")
-            .find_map(|(at, opening)| address_as_written(&written[at + opening.len()..], url));
-        if let Some(raw) = raw.filter(|raw| is_raw_windows_path(raw)) {
-            *url = raw.to_owned();
-        }
+/// Ferrite: the address of the link or image `node` as `source` writes it, where
+/// that is not `url`, what Markdown's escapes make of it.
+fn address_as_written(source: &str, node: &mdast::Node, url: &str) -> Option<SharedString> {
+    let at = node.position()?;
+    let written = source.get(at.start.offset..at.end.offset)?;
+    if !written.contains('\\') {
+        return None;
     }
-    for child in node.children_mut().into_iter().flatten() {
-        keep_windows_paths(child, source);
-    }
+    written
+        .rmatch_indices("](")
+        .find_map(|(at, opening)| unescaped_prefix(&written[at + opening.len()..], url))
+        .filter(|address| *address != url)
+        .map(|address| address.to_owned().into())
 }
 
-/// The address `written` starts with, if it is the one that parsed as `url`.
-fn address_as_written<'a>(written: &'a str, url: &str) -> Option<&'a str> {
+/// The start of `written` that Markdown's escapes make `url` of.
+fn unescaped_prefix<'a>(written: &'a str, url: &str) -> Option<&'a str> {
     let written = written.trim_start();
     let written = written.strip_prefix('<').unwrap_or(written);
     let mut rest = written;
@@ -69,26 +53,12 @@ fn address_as_written<'a>(written: &'a str, url: &str) -> Option<&'a str> {
     Some(&written[..written.len() - rest.len()])
 }
 
-/// Whether `address` can only be a Windows path with its `\` unescaped: it
-/// starts `C:\` and no second `\`, or has a `\` where Markdown has no escape.
-fn is_raw_windows_path(address: &str) -> bool {
-    let mut chars = address.chars();
-    let drive = chars.next().is_some_and(|ch| ch.is_ascii_alphabetic())
-        && chars.next() == Some(':')
-        && chars.next() == Some('\\')
-        && chars.next() != Some('\\');
-    let mut chars = address.chars();
-    drive
-        || std::iter::from_fn(|| chars.find(|ch| *ch == '\\').map(|_| chars.next()))
-            .any(|next| next.is_some_and(|ch| !ch.is_ascii_punctuation()))
-}
-
-fn parse_table_row(table: &mut Table, node: &mdast::TableRow, cx: &mut NodeContext) {
+fn parse_table_row(source: &str, table: &mut Table, node: &mdast::TableRow, cx: &mut NodeContext) {
     let mut row = TableRow::default();
     node.children.iter().for_each(|c| {
         match c {
             Node::TableCell(cell) => {
-                parse_table_cell(&mut row, cell, cx);
+                parse_table_cell(source, &mut row, cell, cx);
             }
             _ => {}
         };
@@ -96,10 +66,10 @@ fn parse_table_row(table: &mut Table, node: &mdast::TableRow, cx: &mut NodeConte
     table.children.push(row);
 }
 
-fn parse_table_cell(row: &mut node::TableRow, node: &mdast::TableCell, cx: &mut NodeContext) {
+fn parse_table_cell(source: &str, row: &mut node::TableRow, node: &mdast::TableCell, cx: &mut NodeContext) {
     let mut paragraph = Paragraph::default();
     node.children.iter().for_each(|c| {
-        parse_paragraph(&mut paragraph, c, cx);
+        parse_paragraph(source, &mut paragraph, c, cx);
     });
     let table_cell = node::TableCell {
         children: paragraph,
@@ -144,6 +114,7 @@ fn push_merged(
 /// nodes. The return value is the plain text from all children, for callers that
 /// need to pass text back to their parent node.
 fn merge_children_with_mark(
+    source: &str,
     paragraph: &mut Paragraph,
     children: &[mdast::Node],
     mark: TextMark,
@@ -155,7 +126,7 @@ fn merge_children_with_mark(
 
     for child in children {
         let mut child_paragraph = Paragraph::default();
-        let child_text = parse_paragraph(&mut child_paragraph, child, cx);
+        let child_text = parse_paragraph(source, &mut child_paragraph, child, cx);
         text.push_str(&child_text);
 
         for node in child_paragraph.children {
@@ -217,7 +188,7 @@ fn append_inline_html_blocks(paragraph: &mut Paragraph, blocks: Vec<BlockNode>) 
     Some(text)
 }
 
-fn parse_paragraph(paragraph: &mut Paragraph, node: &mdast::Node, cx: &mut NodeContext) -> String {
+fn parse_paragraph(source: &str, paragraph: &mut Paragraph, node: &mdast::Node, cx: &mut NodeContext) -> String {
     let span = node.position().map(|pos| Span {
         start: cx.offset + pos.start.offset,
         end: cx.offset + pos.end.offset,
@@ -231,7 +202,7 @@ fn parse_paragraph(paragraph: &mut Paragraph, node: &mdast::Node, cx: &mut NodeC
     match node {
         Node::Paragraph(val) => {
             val.children.iter().for_each(|c| {
-                text.push_str(&parse_paragraph(paragraph, c, cx));
+                text.push_str(&parse_paragraph(source, paragraph, c, cx));
             });
         }
         Node::Break(_) => {
@@ -244,6 +215,7 @@ fn parse_paragraph(paragraph: &mut Paragraph, node: &mdast::Node, cx: &mut NodeC
         }
         Node::Emphasis(val) => {
             text = merge_children_with_mark(
+                source,
                 paragraph,
                 &val.children,
                 TextMark::default().italic(),
@@ -252,10 +224,11 @@ fn parse_paragraph(paragraph: &mut Paragraph, node: &mdast::Node, cx: &mut NodeC
         }
         Node::Strong(val) => {
             text =
-                merge_children_with_mark(paragraph, &val.children, TextMark::default().bold(), cx);
+                merge_children_with_mark(source, paragraph, &val.children, TextMark::default().bold(), cx);
         }
         Node::Delete(val) => {
             text = merge_children_with_mark(
+                source,
                 paragraph,
                 &val.children,
                 TextMark::default().strikethrough(),
@@ -271,11 +244,13 @@ fn parse_paragraph(paragraph: &mut Paragraph, node: &mdast::Node, cx: &mut NodeC
         Node::Link(val) => {
             let link_mark = Some(LinkMark {
                 url: val.url.clone().into(),
+                written: address_as_written(source, node, &val.url),
                 title: val.title.clone().map(|s| s.into()),
                 ..Default::default()
             });
 
             text = merge_children_with_mark(
+                source,
                 paragraph,
                 &val.children,
                 TextMark {
@@ -288,6 +263,7 @@ fn parse_paragraph(paragraph: &mut Paragraph, node: &mdast::Node, cx: &mut NodeC
         Node::Image(raw) => {
             paragraph.push_image(ImageNode {
                 url: raw.url.clone().into(),
+                written: address_as_written(source, node, &raw.url),
                 title: raw.title.clone().map(|t| t.into()),
                 alt: Some(raw.alt.clone().into()),
                 ..Default::default()
@@ -337,11 +313,13 @@ fn parse_paragraph(paragraph: &mut Paragraph, node: &mdast::Node, cx: &mut NodeC
         Node::LinkReference(link) => {
             let link_mark = LinkMark {
                 url: "".into(),
+                written: None,
                 title: link.label.clone().map(Into::into),
                 identifier: Some(link.identifier.clone().into()),
             };
 
             text = merge_children_with_mark(
+                source,
                 paragraph,
                 &link.children,
                 TextMark {
@@ -400,7 +378,7 @@ fn ast_to_node(source: &str, value: mdast::Node, cx: &mut NodeContext) -> BlockN
         Node::Paragraph(val) => {
             let mut paragraph = Paragraph::default();
             val.children.iter().for_each(|c| {
-                parse_paragraph(&mut paragraph, c, cx);
+                parse_paragraph(source, &mut paragraph, c, cx);
             });
             paragraph.span = new_span(val.position, cx);
             BlockNode::Paragraph(paragraph)
@@ -464,7 +442,7 @@ fn ast_to_node(source: &str, value: mdast::Node, cx: &mut NodeContext) -> BlockN
         Node::Heading(val) => {
             let mut paragraph = Paragraph::default();
             val.children.iter().for_each(|c| {
-                parse_paragraph(&mut paragraph, c, cx);
+                parse_paragraph(source, &mut paragraph, c, cx);
             });
 
             BlockNode::Heading {
@@ -509,7 +487,7 @@ fn ast_to_node(source: &str, value: mdast::Node, cx: &mut NodeContext) -> BlockN
         Node::MdxJsxTextElement(val) => {
             let mut paragraph = Paragraph::default();
             val.children.iter().for_each(|c| {
-                parse_paragraph(&mut paragraph, c, cx);
+                parse_paragraph(source, &mut paragraph, c, cx);
             });
             paragraph.span = new_span(val.position, cx);
             BlockNode::Paragraph(paragraph)
@@ -517,7 +495,7 @@ fn ast_to_node(source: &str, value: mdast::Node, cx: &mut NodeContext) -> BlockN
         Node::MdxJsxFlowElement(val) => {
             let mut paragraph = Paragraph::default();
             val.children.iter().for_each(|c| {
-                parse_paragraph(&mut paragraph, c, cx);
+                parse_paragraph(source, &mut paragraph, c, cx);
             });
             paragraph.span = new_span(val.position, cx);
             BlockNode::Paragraph(paragraph)
@@ -535,7 +513,7 @@ fn ast_to_node(source: &str, value: mdast::Node, cx: &mut NodeContext) -> BlockN
                 .collect();
             val.children.iter().for_each(|c| {
                 if let Node::TableRow(row) = c {
-                    parse_table_row(&mut table, row, cx);
+                    parse_table_row(source, &mut table, row, cx);
                 }
             });
             table.span = new_span(val.position, cx);
@@ -554,7 +532,7 @@ fn ast_to_node(source: &str, value: mdast::Node, cx: &mut NodeContext) -> BlockN
             )]));
 
             def.children.iter().for_each(|c| {
-                parse_paragraph(&mut paragraph, c, cx);
+                parse_paragraph(source, &mut paragraph, c, cx);
             });
             paragraph.span = new_span(def.position, cx);
             BlockNode::Paragraph(paragraph)
@@ -564,6 +542,7 @@ fn ast_to_node(source: &str, value: mdast::Node, cx: &mut NodeContext) -> BlockN
                 def.identifier.clone().into(),
                 LinkMark {
                     url: def.url.clone().into(),
+                    written: None,
                     identifier: Some(def.identifier.clone().into()),
                     title: def.title.clone().map(Into::into),
                 },
@@ -667,6 +646,33 @@ mod tests {
             [r"C:\r.w\i.png", r"C:\r.w\a.md"],
             "an image and the link around it"
         );
+    }
+
+    /// A link and an image also carry their address as written, where an escape
+    /// makes it another.
+    #[test]
+    fn an_address_an_escape_changes_is_carried_as_written() {
+        let written = |source: &str| {
+            let document = parse(source, &mut NodeContext::default()).unwrap();
+            let BlockNode::Paragraph(paragraph) = &document.blocks[0] else {
+                panic!("expected paragraph");
+            };
+            let child = paragraph.children.last().unwrap();
+            let link = child.marks.iter().find_map(|(_, mark)| mark.link.clone());
+            let image = child.image.as_ref().and_then(|image| image.written.clone());
+            image.or(link.and_then(|link| link.written)).map(|written| written.to_string())
+        };
+        for (source, address) in [
+            (r"[a](C:\r\.w\_a.md:12)", Some(r"C:\r\.w\_a.md:12")),
+            (r"[a](<C:\my r\.w\(b\).md> 'title')", Some(r"C:\my r\.w\(b\).md")),
+            (r"[a](\\host\share\.w)", Some(r"\\host\share\.w")),
+            (r"é **[`]( \_`](docs/my\_a.md)**", Some(r"docs/my\_a.md")),
+            (r"![a](C:\r\.w\a.png)", Some(r"C:\r\.w\a.png")),
+            (r"\*[a](C:\r\a.md)", None),
+            (r"[\_](https://a.b/c)", None),
+        ] {
+            assert_eq!(written(source).as_deref(), address, "{source}");
+        }
     }
 
     #[test]

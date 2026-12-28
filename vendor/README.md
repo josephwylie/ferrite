@@ -50,10 +50,13 @@ Rendering patches:
   `background_color`, so it can stay readable there. Remove this extension when
   upstream offers equivalent inline link rendering and selection support.
 
-- A Markdown link or image whose address is a raw Windows path
-  keeps it (`keep_windows_paths` in `text/format/markdown.rs`). Agents write
-  `[report](C:\repo\.worktrees\y\report.md)`, and CommonMark reads the `\.` in
-  it as an escaped `.`. An escaped path, or any other address, parses as before.
+- A Markdown link or image carries its address twice: `url`, as upstream parses
+  it, and `written`, as the source has it, where an escape makes the two differ
+  (`address_as_written` in `text/format/markdown.rs`). CommonMark reads the `\.`
+  of `[report](C:\repo\.worktrees\y\report.md)` as an escaped `.`, and only an
+  application that can look at the disk knows it for a separator. So
+  `link_renderer` and `on_link_click` get the whole `LinkMark`, and
+  `TextViewState::images` gives the images, where upstream gives a URL.
 
 - `text/inline_layout.rs` breaks the lines of every text a view draws and places
   its letters and atoms; `Inline` paints, selects, marks and links by that

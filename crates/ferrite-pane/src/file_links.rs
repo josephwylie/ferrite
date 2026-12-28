@@ -120,6 +120,33 @@ impl FileLink {
     }
 }
 
+/// Which reading of a link's address names a file here: `url`, what Markdown's
+/// escapes make of it, else the address as `written`. `\` before punctuation is
+/// a separator in `repo\.git` and an escape in `my\_file.md`, and only the disk
+/// tells them apart. `url` stands for an address that is no file's, a file that
+/// is not there yet, and a `remote` one, whose disk is not this machine's.
+pub(crate) fn reading<'a>(
+    url: &'a str,
+    written: Option<&'a str>,
+    cwd: Option<&Path>,
+    remote: bool,
+) -> &'a str {
+    let Some(written) = written.filter(|_| !remote) else {
+        return url;
+    };
+    // A network path is taken at its word: asking a host that does not answer
+    // would hold the window for seconds.
+    let names_file = |address: &str| {
+        FileLink::resolve(address, cwd)
+            .is_some_and(|file| address.starts_with(r"\\") || file.path.exists())
+    };
+    if !names_file(url) && names_file(written) {
+        written
+    } else {
+        url
+    }
+}
+
 /// `relative` under `root` in the platform's separators: an agent writes
 /// `src/main.rs` on Windows too, and Copy and the editor get `src\main.rs`.
 fn under(root: &Path, relative: &Path) -> PathBuf {
@@ -726,6 +753,33 @@ pub(crate) mod tests {
             dir.join("report one.md")
         );
     }
+    /// The disk tells which reading of an address is the file, each time it is
+    /// asked; without its word the address stays as Markdown reads it.
+    #[test]
+    fn an_address_is_read_as_the_file_that_is_there() {
+        let dir = std::env::temp_dir().join("ferrite-link-readings");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (url, written) = ("my_file.md:3", r"my\_file.md:3");
+        let read = |remote| reading(url, Some(written), Some(&dir), remote);
+        assert_eq!(read(false), url, "no file yet");
+
+        let raw = dir.join(r"my\_file.md");
+        std::fs::create_dir_all(raw.parent().unwrap()).unwrap();
+        std::fs::write(&raw, "").unwrap();
+        assert_eq!(read(false), written);
+        assert_eq!(read(true), url, "this disk says nothing of another machine's");
+
+        std::fs::write(dir.join("my_file.md"), "").unwrap();
+        assert_eq!(read(false), url, "both are there");
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        let (url, written) = (r"\host\share.w\a.md", r"\\host\share\.w\a.md");
+        assert_eq!(reading(url, Some(written), Some(&dir), false), written);
+        let (url, written) = (r"https://a.b/\d.x", r"https://a.b/\d\.x");
+        assert_eq!(reading(url, Some(written), Some(&dir), false), url);
+    }
+
     /// A checkout and a symlink to it, as `/tmp` is to `/private/tmp` on
     /// macOS: (the checkout's real path, the link the Thread stands in).
     #[cfg(unix)]

@@ -527,11 +527,13 @@ impl gpui::RenderOnce for Markdown {
         let link_preview = preview.clone();
         let link_scope = scope.clone();
         let on_link_click: crate::markdown_image::LinkActivateFn = std::sync::Arc::new(
-            move |url, event, window, cx| {
+            move |link, event, window, cx| {
+                let cwd = link_cwd.as_deref();
+                let remote = link_preview.as_ref().is_some_and(|preview| preview.remote_files());
                 activate_link(
-                    url,
+                    crate::file_links::reading(&link.url, link.written.as_deref(), cwd, remote),
                     event,
-                    link_cwd.as_deref(),
+                    cwd,
                     link_preview.as_ref(),
                     link_scope.clone(),
                     window,
@@ -555,7 +557,8 @@ impl gpui::RenderOnce for Markdown {
             .contains(crate::visual::diagram::LANGUAGE)
             .then_some(self.source);
         let view = TextView::new(&state)
-            .link_renderer(move |url, label, window, cx| {
+            .link_renderer(move |link, label, window, cx| {
+                let url = &link.url;
                 // A prompt's skill, as its token.
                 if let Some(name) = url.strip_prefix(SKILL_SCHEME) {
                     let skill = skills.iter().find(|skill| skill.name == name)?;
@@ -575,7 +578,10 @@ impl gpui::RenderOnce for Markdown {
                 if url.starts_with(ISSUE_SCHEME) || url.starts_with(PATH_SCHEME) {
                     return None;
                 }
-                let file = crate::file_links::FileLink::resolve(url, cwd.as_deref())?;
+                let remote = preview.as_ref().is_some_and(|preview| preview.remote_files());
+                let address =
+                    crate::file_links::reading(url, link.written.as_deref(), cwd.as_deref(), remote);
+                let file = crate::file_links::FileLink::resolve(address, cwd.as_deref())?;
                 Some(crate::attachments::inline_file(
                     file,
                     label,
@@ -602,7 +608,7 @@ impl gpui::RenderOnce for Markdown {
             // A list's items take the inherited ink, not the style's.
             .when_some(ink, |view, ink| view.text_color(rgb(ink)))
             .style(text_style)
-            .on_link_click(move |url, event, window, cx| on_link_click(url, event, window, cx))
+            .on_link_click(move |link, event, window, cx| on_link_click(link, event, window, cx))
             .when_some(diagrams, |view, source| {
                 view.code_block_view(move |block, element, window, cx| {
                     let fence = block.span.and_then(|span| source.get(span.start..span.end));
@@ -654,7 +660,7 @@ impl gpui::RenderOnce for Markdown {
 }
 
 fn activate_link(
-    url: &SharedString,
+    url: &str,
     event: &gpui::ClickEvent,
     cwd: Option<&std::path::Path>,
     preview: Option<&crate::preview::Preview>,
@@ -2617,8 +2623,8 @@ mod spacing_tests {
                         .selection_format(self.format)
                         .max_lines(usize::MAX)
                         .style(style(window.rem_size()))
-                        .on_link_click(move |url, _, _, _| {
-                            clicked.lock().unwrap().push(url.to_string())
+                        .on_link_click(move |link, _, _, _| {
+                            clicked.lock().unwrap().push(link.url.to_string())
                         }),
                 )
             }
@@ -3729,7 +3735,7 @@ mod inline_image_tests {
             preview.set_remote_files(true);
             ImageFixture {
                 cache: TextCache::default(),
-                source: format!("![local-path]({})", elsewhere.display()),
+                source: String::new(),
                 cwd: dir.clone(),
                 preview,
             }
@@ -3738,7 +3744,8 @@ mod inline_image_tests {
 
         for remote_path in [elsewhere, retained_remote] {
             view.update(cx, |view, cx| {
-                view.source = format!("![shot]({})", remote_path.display());
+                let address = crate::file_links::escape_address(&remote_path.display().to_string());
+                view.source = format!("![shot]({address})");
                 cx.notify();
             });
             draw_fixture(cx);

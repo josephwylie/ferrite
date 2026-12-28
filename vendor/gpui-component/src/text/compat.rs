@@ -104,7 +104,7 @@ impl TextView {
     where
         F: Fn(&SharedString, &ClickEvent, &mut Window, &mut App) + Send + Sync + 'static,
     {
-        self.inner = self.inner.on_link_click(f);
+        self.inner = self.inner.on_link_click(move |link, event, window, cx| f(&link.url, event, window, cx));
         self
     }
     /// Sets which Markdown extensions the parser accepts.

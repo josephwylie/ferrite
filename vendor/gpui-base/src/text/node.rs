@@ -103,20 +103,20 @@ enum BlockTextKind {
 }
 
 impl BlockNode {
-    pub(crate) fn collect_image_urls(&self, out: &mut Vec<SharedUri>) {
+    pub(crate) fn collect_images(&self, out: &mut Vec<ImageNode>) {
         match self {
             BlockNode::Root { children, .. }
             | BlockNode::Blockquote { children, .. }
             | BlockNode::List { children, .. }
             | BlockNode::ListItem { children, .. } => {
                 for child in children {
-                    child.collect_image_urls(out);
+                    child.collect_images(out);
                 }
             }
             BlockNode::Paragraph(p) | BlockNode::Heading { children: p, .. } => {
                 for child in &p.children {
                     if let Some(image) = &child.image {
-                        out.push(image.url.clone());
+                        out.push(image.clone());
                     }
                 }
             }
@@ -125,7 +125,7 @@ impl BlockNode {
                     for cell in &row.children {
                         for child in &cell.children.children {
                             if let Some(image) = &child.image {
-                                out.push(image.url.clone());
+                                out.push(image.clone());
                             }
                         }
                     }
@@ -152,7 +152,7 @@ impl BlockNode {
     /// an image that loads, or something the host draws.
     pub(super) fn settles_late(&self, node_cx: &NodeContext) -> bool {
         let mut images = Vec::new();
-        self.collect_image_urls(&mut images);
+        self.collect_images(&mut images);
         !images.is_empty() || self.is_drawn_by_host(node_cx)
     }
 
@@ -439,6 +439,9 @@ impl BlockNode {
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct LinkMark {
     pub url: SharedString,
+    /// Ferrite: the address as the source writes it, where Markdown's escapes
+    /// make `url` of another: the application tells which one names a file.
+    pub written: Option<SharedString>,
     /// Optional identifier for footnotes.
     pub identifier: Option<SharedString>,
     pub title: Option<SharedString>,
@@ -527,6 +530,8 @@ impl From<Span> for ElementId {
 #[derive(Debug, Default, Clone)]
 pub struct ImageNode {
     pub url: SharedUri,
+    /// Ferrite: as `LinkMark::written`.
+    pub written: Option<SharedString>,
     pub link: Option<LinkMark>,
     pub title: Option<SharedString>,
     pub alt: Option<SharedString>,
@@ -546,6 +551,7 @@ impl ImageNode {
 impl PartialEq for ImageNode {
     fn eq(&self, other: &Self) -> bool {
         self.url == other.url
+            && self.written == other.written
             && self.link == other.link
             && self.title == other.title
             && self.alt == other.alt
@@ -1037,7 +1043,7 @@ impl Paragraph {
             .into_iter()
             .filter_map(|(range, link)| {
                 let label = text.get(range.clone())?.to_owned().into();
-                let (size, _) = renderer(&link.url, &label, window, cx)?;
+                let (size, _) = renderer(&link, &label, window, cx)?;
                 Some((range, f32::from(size.width)))
             })
             .collect()
@@ -1902,7 +1908,7 @@ fn block_image(
                     cx.stop_propagation();
                     handle_link_click(
                         &link_click_handler,
-                        link.url.clone(),
+                        &link,
                         event.clone(),
                         window,
                         cx,
@@ -1913,7 +1919,7 @@ fn block_image(
                     cx.stop_propagation();
                     handle_link_click(
                         &aux_link_click_handler,
-                        aux_link.url.clone(),
+                        &aux_link,
                         event.clone(),
                         window,
                         cx,

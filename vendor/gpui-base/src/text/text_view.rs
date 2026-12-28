@@ -13,7 +13,7 @@ use crate::text::TextViewFormat;
 use crate::text::find::TextFind;
 use crate::text::fresh::TextFresh;
 use crate::text::markdown_ext::{MarkdownExtensions, MarkdownNode, MarkdownPlugin};
-use crate::text::node::{CodeBlock, ImageNode, NodeContext, TableData};
+use crate::text::node::{CodeBlock, ImageNode, LinkMark, NodeContext, TableData};
 use crate::text::state::{LineSpan, SelectionFormat, TextViewState};
 use crate::{GlobalState, TextSelection, TextSelectionDocument, text::TextViewStyle};
 
@@ -81,7 +81,7 @@ pub(crate) type TableActionsFn =
     dyn Fn(&TableData, &mut Window, &mut App) -> AnyElement + Send + Sync;
 
 pub(crate) type LinkRendererFn = dyn Fn(
-        &SharedString,
+        &LinkMark,
         &SharedString,
         &mut Window,
         &mut App,
@@ -93,17 +93,17 @@ pub(crate) type ImageRendererFn =
     dyn Fn(usize, &ImageNode, &mut Window, &mut App) -> Option<AnyElement> + Send + Sync;
 
 pub(crate) type LinkClickHandlerFn =
-    dyn Fn(&SharedString, &ClickEvent, &mut Window, &mut App) + Send + Sync;
+    dyn Fn(&LinkMark, &ClickEvent, &mut Window, &mut App) + Send + Sync;
 
 pub(crate) fn handle_link_click(
     handler: &Option<Arc<LinkClickHandlerFn>>,
-    url: SharedString,
+    link: &LinkMark,
     event: ClickEvent,
     window: &mut Window,
     cx: &mut App,
 ) {
     if let Some(handler) = handler {
-        handler(&url, &event, window, cx);
+        handler(link, &event, window, cx);
     } else if match &event {
         ClickEvent::Mouse(click) => {
             matches!(click.up.button, MouseButton::Left | MouseButton::Middle)
@@ -111,7 +111,7 @@ pub(crate) fn handle_link_click(
         ClickEvent::Keyboard(_) => true,
         ClickEvent::Touch(click) => !click.long_press,
     } {
-        cx.open_url(&url);
+        cx.open_url(&link.url);
     }
 }
 
@@ -427,7 +427,7 @@ impl TextView {
     pub fn link_renderer<F>(mut self, renderer: F) -> Self
     where
         F: Fn(
-                &SharedString,
+                &LinkMark,
                 &SharedString,
                 &mut Window,
                 &mut App,
@@ -455,11 +455,11 @@ impl TextView {
 
     /// Handle pointer events on rendered links.
     ///
-    /// The handler receives the resolved URL and the original GPUI click event.
+    /// The handler receives the resolved link and the original GPUI click event.
     /// Without a handler, links open through App::open_url.
     pub fn on_link_click<F>(mut self, handler: F) -> Self
     where
-        F: Fn(&SharedString, &ClickEvent, &mut Window, &mut App) + Send + Sync + 'static,
+        F: Fn(&LinkMark, &ClickEvent, &mut Window, &mut App) + Send + Sync + 'static,
     {
         self.link_click_handler = Some(Arc::new(handler));
         self
@@ -1639,8 +1639,8 @@ mod tests {
                 div()
                     .w(px(240.))
                     .child(
-                        TextView::new(&self.text_view).on_link_click(move |url, event, _, _| {
-                            clicks.lock().unwrap().push((url.clone(), event.clone()));
+                        TextView::new(&self.text_view).on_link_click(move |link, event, _, _| {
+                            clicks.lock().unwrap().push((link.url.clone(), event.clone()));
                         }),
                     )
             }
@@ -1708,8 +1708,8 @@ mod tests {
                 div().w(px(200.)).child(
                     TextView::new(&self.text_view)
                         .selectable(true)
-                        .on_link_click(move |url, event, _, _| {
-                            clicks.lock().unwrap().push((url.clone(), event.clone()));
+                        .on_link_click(move |link, event, _, _| {
+                            clicks.lock().unwrap().push((link.url.clone(), event.clone()));
                         }),
                 )
             }

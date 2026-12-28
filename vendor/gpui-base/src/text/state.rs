@@ -10,7 +10,7 @@ use std::{
 
 use gpui::{
     App, AppContext as _, Bounds, Context, FocusHandle, IntoElement, KeyBinding, ListState,
-    ParentElement as _, Pixels, Point, Render, SharedString, SharedUri, Styled as _, Task, Window,
+    ParentElement as _, Pixels, Point, Render, SharedString, Styled as _, Task, Window,
     prelude::FluentBuilder as _, px,
 };
 
@@ -25,7 +25,7 @@ use crate::{
         find::FindTally,
         fresh::{FreshTally, TextFresh},
         format,
-        node::{self, NodeContext},
+        node::{self, ImageNode, NodeContext},
         seen_blocks::{Blocks, SeenAs, SeenBlocks},
         selection_adapter::TextViewSelectionAdapter,
     },
@@ -309,13 +309,13 @@ impl TextViewState {
         self.clamped
     }
 
-    /// Ferrite: every parsed image URL in document order.
-    pub fn image_urls(&self) -> Vec<SharedUri> {
-        let mut urls = Vec::new();
+    /// Ferrite: every parsed image in document order.
+    pub fn images(&self) -> Vec<ImageNode> {
+        let mut images = Vec::new();
         for block in self.parsed_content.document.blocks.iter() {
-            block.collect_image_urls(&mut urls);
+            block.collect_images(&mut images);
         }
-        urls
+        images
     }
 
     /// Set the text content.
