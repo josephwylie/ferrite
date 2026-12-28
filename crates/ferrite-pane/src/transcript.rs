@@ -2274,7 +2274,7 @@ pub(crate) mod tests {
         show(&view, &transcript, 1, Some(checkout.clone()), cx);
         let guide = format!(
             "[docs/guide.md](<{}>)",
-            checkout.join("docs").join("guide.md").display()
+            checkout.join("docs").join("guide.md").display().to_string().replace('\\', r"\\")
         );
         let answers = answers(&view, cx);
         let _ = std::fs::remove_dir_all(&checkout);

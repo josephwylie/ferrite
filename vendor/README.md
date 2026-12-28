@@ -50,6 +50,11 @@ Rendering patches:
   `background_color`, so it can stay readable there. Remove this extension when
   upstream offers equivalent inline link rendering and selection support.
 
+- A Markdown link or image whose address is a raw Windows path
+  keeps it (`keep_windows_paths` in `text/format/markdown.rs`). Agents write
+  `[report](C:\repo\.worktrees\y\report.md)`, and CommonMark reads the `\.` in
+  it as an escaped `.`. An escaped path, or any other address, parses as before.
+
 - `text/inline_layout.rs` breaks the lines of every text a view draws and places
   its letters and atoms; `Inline` paints, selects, marks and links by that
   layout. Upstream wrapped through `gpui`'s `WrappedLine`, which shapes the whole

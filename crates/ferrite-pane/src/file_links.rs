@@ -555,7 +555,7 @@ fn link_line(line: &str, context: &TargetContext, out: &mut String, names: &mut 
                     out.push('[');
                     out.push_str(&escape_link_text(inner.trim()));
                     out.push_str("](<");
-                    out.push_str(&path.display().to_string());
+                    out.push_str(&escape_address(&path.display().to_string()));
                     if let Some(location) = location {
                         out.push(':');
                         out.push_str(location);
@@ -606,6 +606,12 @@ fn issue_ref_starts(line: &str, at: usize) -> bool {
     let after = line[at + 1 + digits..].chars().next();
     let alone_after = after.is_none_or(|ch| !(ch.is_alphanumeric() || ch == '_'));
     alone_before && (1..=6).contains(&digits) && alone_after
+}
+
+/// `path` between a link's `<` and `>`: Markdown reads a bare `\` before
+/// punctuation, as in `repo\.worktrees`, as an escape.
+pub(crate) fn escape_address(path: &str) -> String {
+    path.replace('\\', r"\\")
 }
 
 fn escape_link_text(text: &str) -> String {

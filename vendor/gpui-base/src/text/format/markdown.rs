@@ -16,8 +16,71 @@ use crate::text::{
 pub(crate) fn parse(source: &str, cx: &mut NodeContext) -> Result<ParsedDocument, SharedString> {
     let options = cx.markdown_extensions.parse_options();
     markdown::to_mdast(&source, &options)
-        .map(|n| ast_to_document(source, n, cx))
+        .map(|mut root| {
+            if source.contains('\\') {
+                keep_windows_paths(&mut root, source);
+            }
+            ast_to_document(source, root, cx)
+        })
         .map_err(|e| e.to_string().into())
+}
+
+/// Gives every link and image under `node` whose address is
+/// written as a raw Windows path that path. CommonMark reads its `\` before
+/// punctuation as an escape: `C:\repo\.git` would address `C:\repo.git`.
+fn keep_windows_paths(node: &mut mdast::Node, source: &str) {
+    let written = node
+        .position()
+        .and_then(|at| source.get(at.start.offset..at.end.offset))
+        .unwrap_or_default();
+    let address = match node {
+        Node::Link(link) => Some(&mut link.url),
+        Node::Image(image) => Some(&mut image.url),
+        _ => None,
+    };
+    if let Some(url) = address {
+        let raw = written
+            .match_indices("](")
+            .find_map(|(at, opening)| address_as_written(&written[at + opening.len()..], url));
+        if let Some(raw) = raw.filter(|raw| is_raw_windows_path(raw)) {
+            *url = raw.to_owned();
+        }
+    }
+    for child in node.children_mut().into_iter().flatten() {
+        keep_windows_paths(child, source);
+    }
+}
+
+/// The address `written` starts with, if it is the one that parsed as `url`.
+fn address_as_written<'a>(written: &'a str, url: &str) -> Option<&'a str> {
+    let written = written.trim_start();
+    let written = written.strip_prefix('<').unwrap_or(written);
+    let mut rest = written;
+    for ch in url.chars() {
+        rest = rest
+            .strip_prefix(ch)
+            .filter(|rest| ch != '\\' || !rest.starts_with('\\'))
+            .or_else(|| {
+                rest.strip_prefix('\\')?
+                    .strip_prefix(ch)
+                    .filter(|_| ch.is_ascii_punctuation())
+            })?;
+    }
+    Some(&written[..written.len() - rest.len()])
+}
+
+/// Whether `address` can only be a Windows path with its `\` unescaped: it
+/// starts `C:\` and no second `\`, or has a `\` where Markdown has no escape.
+fn is_raw_windows_path(address: &str) -> bool {
+    let mut chars = address.chars();
+    let drive = chars.next().is_some_and(|ch| ch.is_ascii_alphabetic())
+        && chars.next() == Some(':')
+        && chars.next() == Some('\\')
+        && chars.next() != Some('\\');
+    let mut chars = address.chars();
+    drive
+        || std::iter::from_fn(|| chars.find(|ch| *ch == '\\').map(|_| chars.next()))
+            .any(|next| next.is_some_and(|ch| !ch.is_ascii_punctuation()))
 }
 
 fn parse_table_row(table: &mut Table, node: &mdast::TableRow, cx: &mut NodeContext) {
@@ -528,6 +591,47 @@ mod tests {
     use gpui::ParentElement;
 
     use crate::text::{MarkdownExtensions, MarkdownNode, MarkdownPlugin};
+
+    /// The addresses of the links and images of a paragraph, as `source` gives them.
+    fn addresses(source: &str) -> Vec<String> {
+        let document = parse(source, &mut NodeContext::default()).unwrap();
+        let BlockNode::Paragraph(paragraph) = &document.blocks[0] else {
+            panic!("expected paragraph");
+        };
+        let mut found: Vec<String> = Vec::new();
+        for child in &paragraph.children {
+            found.extend(child.image.iter().map(|image| image.url.to_string()));
+            let around_image = child.image.iter().filter_map(|image| image.link.as_ref());
+            let links = child.marks.iter().filter_map(|(_, mark)| mark.link.as_ref()).chain(around_image);
+            found.extend(links.map(|link| link.url.to_string()));
+        }
+        found
+    }
+
+    #[test]
+    fn a_raw_windows_path_is_a_links_whole_address() {
+        for (source, address) in [
+            (r"[a](C:\r\.w\_a.md)", r"C:\r\.w\_a.md"),
+            (r"[a](C:\.w\.a:12)", r"C:\.w\.a:12"),
+            (r"[a](<C:\my r\.w\a.md> 'title')", r"C:\my r\.w\a.md"),
+            (r"[a](\\host\share\.w\a.md)", r"\\host\share\.w\a.md"),
+            (r"[a](crates\x\.w\a.md)", r"crates\x\.w\a.md"),
+            (r"é [`C:\r\.w`](C:\r\.w)", r"C:\r\.w"),
+            (r"**[a](C:\r\.w)**", r"C:\r\.w"),
+            (r"![a](C:\r\.w\a.png)", r"C:\r\.w\a.png"),
+            // Escapes stay escapes.
+            (r"[a](C:\\r\\.w\\_a.md)", r"C:\r\.w\_a.md"),
+            (r"[a](docs/my\_a.md)", "docs/my_a.md"),
+            (r"[a](https://x.y/b\_\(c\))", "https://x.y/b_(c)"),
+        ] {
+            assert_eq!(addresses(source), [address], "{source}");
+        }
+        assert_eq!(
+            addresses(r"[![i](C:\r\.w\i.png)](C:\r\.w\a.md)"),
+            [r"C:\r\.w\i.png", r"C:\r\.w\a.md"],
+            "an image and the link around it"
+        );
+    }
 
     #[test]
     fn test_nested_emphasis_merges_text_marks() {
