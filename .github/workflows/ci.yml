@@ -427,12 +427,14 @@ jobs:
           args=()
           for package in $PACKAGES; do args+=(-p "$package"); done
           cargo nextest run "${args[@]}" --partition "count:$PARTITION/2" --profile quarantine -E "$quarantined" --locked --no-fail-fast --no-tests=pass
-      # As on macOS above. Git Bash's /tmp is the system's temporary folder.
+      # As on macOS above, but here they live in the checkout's target, on its
+      # drive, so nothing at all is left in Git Bash's /tmp, the system's
+      # temporary folder.
       - name: Tests leave nothing in the temporary folder
         if: ${{ !cancelled() && steps.tests.outcome == 'success' }}
         shell: bash
         run: |
-          left=$(ls -d /tmp/ferrite-* 2>/dev/null | grep -vx /tmp/ferrite-tests || true)
+          left=$(ls -d /tmp/ferrite-* 2>/dev/null || true)
           if [ -n "$left" ]; then echo "$left"; exit 1; fi
       - name: Summarize the test reports
         if: ${{ !cancelled() }}
