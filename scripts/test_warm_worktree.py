@@ -69,6 +69,17 @@ class WarmWorktreeTests(unittest.TestCase):
         kept = {unit.relative_to(target).as_posix() for unit in target.glob("**/build/a/*")}
         self.assertEqual(kept, {"debug/build/a/before", "aarch64-apple-darwin/debug/build/a/before"})
 
+    @unittest.skipUnless(sys.platform == "win32", "elsewhere the copy is one clone of the build")
+    def test_incremental_state_stays_behind_for_each_system(self):
+        for profile in ["debug", "aarch64-apple-darwin/debug"]:
+            for built in ["incremental/a-1/s-1/dep-graph.bin", ".fingerprint/a-1/lib-a"]:
+                made = self.main / "target" / profile / built
+                made.parent.mkdir(parents=True)
+                made.write_text("")
+        target = self.worktree() / "target"
+        self.assertEqual(list(target.glob("**/incremental")), [])
+        self.assertEqual(len(list(target.glob("**/.fingerprint/a-1/lib-a"))), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

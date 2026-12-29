@@ -4,15 +4,15 @@
 # worktree the main checkout's build, so its next `cargo` run compiles only
 # what its branch changes. Runs in Git for Windows' bash.
 #
-# What it does, and why, is as in scripts/warm-worktree.sh. Three things
+# What it does, and why, is as in scripts/warm-worktree.sh. Four things
 # differ. Windows has no APFS clone, so robocopy copies the build: every byte
-# on NTFS (about a minute, and the build's full size on disk), a clone on a
+# on NTFS (about a minute, and the copy's full size on disk), a clone on a
 # ReFS Dev Drive. File times are stamped in one Python process, since a `cmp`
 # and a `touch` for each file take minutes here. And `target/release` comes
 # along with `target/debug` when the main checkout has one, since
 # scripts/bench builds release and a cold one is several GB a worktree. So
 # does what scripts/typecheck.sh keeps for macOS and Linux, which it checks
-# only here.
+# only here. And rustc's `incremental` state is not copied (see the copy).
 #
 # A worktree is only as warm as the main checkout: scripts/refresh-main.py
 # builds there when `main` moves. Build there what a release worktree needs.
@@ -82,6 +82,8 @@ fi
 # copied: a main checkout that has built next to nothing (cargo makes
 # `debug/` for a build script alone) copies fine and warms nothing, so the
 # size is said, and a small one is called cold.
+# `incremental` stays behind: rustc ignores that state in a folder other than
+# the one it was written in, and it is over half of the build's files.
 mkdir -p "$TO"
 total=0
 said=""
@@ -89,7 +91,7 @@ began="$(date +%s)"
 for profile in "${profiles[@]}"; do
   rm -rf "$TO/$profile.warming"
   summary="$(MSYS_NO_PATHCONV=1 robocopy "$(cygpath -w "$FROM/$profile")" "$(cygpath -w "$TO/$profile.warming")" \
-    /E /COPY:DAT /DCOPY:T /MT:32 /R:1 /W:1 /NFL /NDL /NJH /NP /BYTES)" || [ $? -lt 16 ]
+    /E /XD incremental /COPY:DAT /DCOPY:T /MT:32 /R:1 /W:1 /NFL /NDL /NJH /NP /BYTES)" || [ $? -lt 16 ]
   mv "$TO/$profile.warming" "$TO/$profile"
   touch "$TO/$profile/.warmed"
   bytes="$(printf '%s\n' "$summary" | tr -d '\r' | awk '$1 == "Bytes" && $2 == ":" { print $3 }')"
