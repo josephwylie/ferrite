@@ -7,18 +7,18 @@ use std::{
 
 use gpui::component::button::ButtonVariants as _;
 use gpui::{
-    base::text::{ImageNode, LinkMark, TextViewState},
+    base::text::{ImageNode, TextViewState},
     div, prelude::*, px, relative, rgb, AnyElement, App, ClickEvent, Div, ObjectFit,
-    SharedString, WeakEntity, Window,
+    SharedString, SharedUri, WeakEntity, Window,
 };
 
-use crate::file_links::{reading, FileLink};
+use crate::file_links::FileLink;
 use crate::pane::prompt::{image_caption, image_facts, ImageFacts};
 use crate::preview::Preview;
 use ferrite_ui::{components, icons, menu, pointer, theme};
 
 pub(crate) type LinkActivateFn =
-    Arc<dyn Fn(&LinkMark, &ClickEvent, &mut Window, &mut App) + Send + Sync>;
+    Arc<dyn Fn(&SharedString, &ClickEvent, &mut Window, &mut App) + Send + Sync>;
 
 #[derive(Clone)]
 pub(crate) struct ImageContext {
@@ -39,7 +39,7 @@ struct FileCard<'a> {
     facts: ImageFacts,
     label: String,
     tooltip: String,
-    external_link: Option<LinkMark>,
+    external_link: Option<SharedString>,
 }
 
 pub(crate) fn fitted_size((nw, nh): (u32, u32), max_w: f32, max_h: f32) -> (f32, f32) {
@@ -51,23 +51,18 @@ pub(crate) fn fitted_size((nw, nh): (u32, u32), max_w: f32, max_h: f32) -> (f32,
     ((nw * scale).max(1.0), (nh * scale).max(1.0))
 }
 
-fn images(text: &WeakEntity<TextViewState>, cx: &App) -> Vec<ImageNode> {
-    text.upgrade().map_or(Vec::new(), |text| text.read(cx).images())
-}
-
-fn image_file(image: &ImageNode, cwd: Option<&Path>, remote: bool) -> Option<FileLink> {
-    let address = reading(&image.url, image.written.as_deref(), cwd, remote);
-    FileLink::resolve_on(address, cwd, remote)
+fn image_urls(text: &WeakEntity<TextViewState>, cx: &App) -> Vec<SharedUri> {
+    text.upgrade().map_or(Vec::new(), |text| text.read(cx).image_urls())
 }
 
 pub(crate) fn resolve_gallery(
-    images: &[ImageNode],
+    urls: &[SharedUri],
     cwd: Option<&Path>,
     remote: bool,
 ) -> Vec<PathBuf> {
     let mut paths: Vec<PathBuf> = Vec::new();
-    for image in images {
-        if let Some(file) = image_file(image, cwd, remote) {
+    for url in urls {
+        if let Some(file) = FileLink::resolve_on(url.as_ref(), cwd, remote) {
             if !paths.contains(&file.path) {
                 paths.push(file.path);
             }
@@ -84,7 +79,7 @@ pub(crate) fn render_image(
     cx: &mut App,
 ) -> AnyElement {
     let is_remote = ctx.preview.as_ref().is_some_and(Preview::remote_files);
-    let file = image_file(image, ctx.cwd.as_deref(), is_remote);
+    let file = FileLink::resolve_on(image.url.as_ref(), ctx.cwd.as_deref(), is_remote);
 
     match file {
         Some(file) if is_remote => render_remote_image(ix, image, file.path, ctx, cx),
@@ -204,7 +199,7 @@ fn render_remote_image(
         if let Some(link_url) = &external_link {
             on_link_click(link_url, event, window, cx);
         } else if let Some(preview) = &host {
-            let gallery = resolve_gallery(&images(&text, cx), cwd.as_deref(), true);
+            let gallery = resolve_gallery(&image_urls(&text, cx), cwd.as_deref(), true);
             preview.open(remote_path.clone(), None, &gallery, rect.get(), window, cx);
         }
     })
@@ -298,7 +293,7 @@ fn render_loaded_file_card(card: FileCard<'_>, ctx: &ImageContext, cx: &App) -> 
                 on_link_click(link_url, event, window, cx);
             } else if let Some(preview) = &host {
                 let gallery = resolve_gallery(
-                    &images(&text, cx),
+                    &image_urls(&text, cx),
                     cwd.as_deref(),
                     preview.remote_files(),
                 );
@@ -336,8 +331,8 @@ fn render_url_image(ix: usize, image: &ImageNode, ctx: &ImageContext, cx: &App) 
     let link_url = image
         .link
         .as_ref()
-        .filter(|link| !link.url.is_empty())
-        .cloned();
+        .map(|link| link.url.clone())
+        .filter(|url| !url.is_empty());
 
     let frame = card_shell()
         .debug_selector(|| "markdown-image-frame".into())
@@ -463,18 +458,18 @@ fn non_self_link(
     path: &Path,
     cwd: Option<&Path>,
     remote: bool,
-) -> Option<LinkMark> {
+) -> Option<SharedString> {
     let link = image.link.as_ref()?;
     let url = link.url.as_ref().trim();
     if url.is_empty() || url == image.url.as_ref().trim() {
         return None;
     }
-    if let Some(resolved) = FileLink::resolve_on(reading(url, link.written.as_deref(), cwd, remote), cwd, remote) {
+    if let Some(resolved) = FileLink::resolve_on(url, cwd, remote) {
         if resolved.path == path {
             return None;
         }
     }
-    Some(link.clone())
+    Some(link.url.clone())
 }
 
 fn file_name(path: &Path) -> String {
@@ -543,7 +538,7 @@ mod tests {
     #[test]
     fn resolve_gallery_deduplicates_local_images_and_skips_urls() {
         let cwd = Path::new("/repo");
-        let images: Vec<ImageNode> = [
+        let urls: Vec<SharedUri> = [
             "shots/light.png",
             "/abs/dark.png",
             "shots/light.png",
@@ -551,10 +546,10 @@ mod tests {
             "shots/my%20shot.png",
         ]
         .into_iter()
-        .map(|url| ImageNode { url: url.into(), ..Default::default() })
+        .map(SharedUri::from)
         .collect();
         assert_eq!(
-            resolve_gallery(&images, Some(cwd), false),
+            resolve_gallery(&urls, Some(cwd), false),
             vec![
                 PathBuf::from("/repo/shots/light.png"),
                 PathBuf::from("/abs/dark.png"),
@@ -568,16 +563,16 @@ mod tests {
     /// a Windows one stays whole.
     #[test]
     fn remote_inline_image_paths_stay_the_remote_machines_strings() {
-        let images: Vec<ImageNode> = [
+        let urls: Vec<SharedUri> = [
             "shots/light.png",
             "/home/me/.ferrite/attachments/0123456789abcdef01234567/shot.png",
             "~/shots/dark.png",
             r"C:\Users\me\shot.png",
         ]
         .into_iter()
-        .map(|url| ImageNode { url: url.into(), ..Default::default() })
+        .map(SharedUri::from)
         .collect();
-        let gallery = resolve_gallery(&images, Some(Path::new("/home/me/repo")), true);
+        let gallery = resolve_gallery(&urls, Some(Path::new("/home/me/repo")), true);
         assert_eq!(
             gallery.iter().map(|path| path.to_str().unwrap()).collect::<Vec<_>>(),
             [

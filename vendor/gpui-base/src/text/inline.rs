@@ -360,7 +360,7 @@ impl Inline {
                 continue;
             }
             let label = self.text[range.clone()].to_owned().into();
-            if let Some((size, element)) = renderer(&link, &label, window, cx) {
+            if let Some((size, element)) = renderer(&link.url, &label, window, cx) {
                 let card = InlineAtom::Card(size, Some(element));
                 self.atoms.push((range.clone(), card));
                 cards.push(range);
@@ -493,7 +493,7 @@ impl Inline {
                 point(first_line.right() + px(2.), first_line.bottom()),
             );
             let handler = self.link_click_handler.clone();
-            let link = link.clone();
+            let url = link.url.clone();
             let stop = div()
                 .id(("link-stop", ix))
                 .track_focus(&handle)
@@ -515,7 +515,7 @@ impl Inline {
                 .h(bounds.size.height)
                 .on_click(move |event, window, cx| {
                     if event.is_keyboard() {
-                        handle_link_click(&handler, &link, event.clone(), window, cx);
+                        handle_link_click(&handler, url.clone(), event.clone(), window, cx);
                     }
                 })
                 .into_any_element();
@@ -850,8 +850,8 @@ impl Inline {
                 let Some(link) = link_at(&placed, &links, event.position) else {
                     return;
                 };
-                let link = &links[link].1;
-                if link.url != pressed.url
+                let url = &links[link].1.url;
+                if *url != pressed.url
                     || event.button != pressed.button
                     || (event.position - pressed.position).magnitude() > f64::from(LINK_CLICK_SLOP)
                 {
@@ -874,7 +874,7 @@ impl Inline {
                     },
                     up: event.clone(),
                 });
-                handle_link_click(&link_click_handler, link, click, window, cx);
+                handle_link_click(&link_click_handler, url.clone(), click, window, cx);
             }
         });
     }

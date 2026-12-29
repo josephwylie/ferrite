@@ -527,13 +527,11 @@ impl gpui::RenderOnce for Markdown {
         let link_preview = preview.clone();
         let link_scope = scope.clone();
         let on_link_click: crate::markdown_image::LinkActivateFn = std::sync::Arc::new(
-            move |link, event, window, cx| {
-                let cwd = link_cwd.as_deref();
-                let remote = link_preview.as_ref().is_some_and(|preview| preview.remote_files());
+            move |url, event, window, cx| {
                 activate_link(
-                    crate::file_links::reading(&link.url, link.written.as_deref(), cwd, remote),
+                    url,
                     event,
-                    cwd,
+                    link_cwd.as_deref(),
                     link_preview.as_ref(),
                     link_scope.clone(),
                     window,
@@ -557,8 +555,7 @@ impl gpui::RenderOnce for Markdown {
             .contains(crate::visual::diagram::LANGUAGE)
             .then_some(self.source);
         let view = TextView::new(&state)
-            .link_renderer(move |link, label, window, cx| {
-                let url = &link.url;
+            .link_renderer(move |url, label, window, cx| {
                 // A prompt's skill, as its token.
                 if let Some(name) = url.strip_prefix(SKILL_SCHEME) {
                     let skill = skills.iter().find(|skill| skill.name == name)?;
@@ -578,10 +575,7 @@ impl gpui::RenderOnce for Markdown {
                 if url.starts_with(ISSUE_SCHEME) || url.starts_with(PATH_SCHEME) {
                     return None;
                 }
-                let remote = preview.as_ref().is_some_and(|preview| preview.remote_files());
-                let address =
-                    crate::file_links::reading(url, link.written.as_deref(), cwd.as_deref(), remote);
-                let file = crate::file_links::FileLink::resolve(address, cwd.as_deref())?;
+                let file = crate::file_links::FileLink::resolve(url, cwd.as_deref())?;
                 Some(crate::attachments::inline_file(
                     file,
                     label,
@@ -608,7 +602,7 @@ impl gpui::RenderOnce for Markdown {
             // A list's items take the inherited ink, not the style's.
             .when_some(ink, |view, ink| view.text_color(rgb(ink)))
             .style(text_style)
-            .on_link_click(move |link, event, window, cx| on_link_click(link, event, window, cx))
+            .on_link_click(move |url, event, window, cx| on_link_click(url, event, window, cx))
             .when_some(diagrams, |view, source| {
                 view.code_block_view(move |block, element, window, cx| {
                     let fence = block.span.and_then(|span| source.get(span.start..span.end));
@@ -660,7 +654,7 @@ impl gpui::RenderOnce for Markdown {
 }
 
 fn activate_link(
-    url: &str,
+    url: &SharedString,
     event: &gpui::ClickEvent,
     cwd: Option<&std::path::Path>,
     preview: Option<&crate::preview::Preview>,
@@ -1558,6 +1552,12 @@ mod file_link_tests {
         (view, cx)
     }
 
+    /// `path` as a link's address: Markdown takes a bare `\` before
+    /// punctuation, as in `ferrite\.worktrees`, for an escape.
+    pub(super) fn linked(path: &std::path::Path) -> String {
+        path.display().to_string().replace('\\', r"\\")
+    }
+
     /// The card of the link to `name`, written with `/` as an agent does: the
     /// link resolves to a path in the platform's separators.
     pub(super) fn card(cx: &mut VisualTestContext, name: &str) -> gpui::Bounds<gpui::Pixels> {
@@ -2062,7 +2062,7 @@ let count = 2;
     fn a_file_link_opens_in_the_preview_at_its_line(cx: &mut TestAppContext) {
         let path = std::env::temp_dir().join("ferrite-report.md");
         std::fs::write(&path, "fixture").unwrap();
-        let source = format!("[report]({}:12)", path.display());
+        let source = format!("[report]({}:12)", linked(&path));
         let (view, cx) = fixture(cx, &source);
         let target = card(cx, "ferrite-report.md").center();
         cx.simulate_click(target, Modifiers::default());
@@ -2076,7 +2076,7 @@ let count = 2;
         let code = std::env::temp_dir().join("ferrite-reader.rs");
         std::fs::write(&code, "fn ferrite() {}\n").unwrap();
         view.update(cx, |view, cx| {
-            view.source = format!("[source]({})", code.display());
+            view.source = format!("[source]({})", linked(&code));
             cx.notify();
         });
         cx.run_until_parked();
@@ -2090,79 +2090,31 @@ let count = 2;
         assert_eq!(document.line(), None);
     }
 
-    /// A file in a worktree of the checkout opens from a click on its link,
-    /// whether Ferrite made the link of the file's name in code or the agent
-    /// wrote it, its path as the platform writes it or escaped.
+    /// A file in a worktree of the checkout, named in code by an answer, opens
+    /// from a click on the link Ferrite makes of it. The paths are compared as
+    /// strings, as Copy and a remote machine take them: a `Path` with a
+    /// doubled `\` equals one without.
     #[gpui::test]
-    fn a_link_to_a_file_in_a_worktree_opens_it(cx: &mut TestAppContext) {
-        let name = "ferrite-worktree-links/.worktrees/y/_report.md";
-        let mut path = std::env::temp_dir();
-        path.extend(name.split('/'));
-        let worktree = path.parent().unwrap().to_path_buf();
+    fn a_worktree_file_an_answer_names_opens(cx: &mut TestAppContext) {
+        let root = std::env::temp_dir().join("ferrite-worktree-links");
+        let worktree = root.join(".worktrees").join("y");
+        let path = worktree.join("_report.md");
         std::fs::create_dir_all(&worktree).unwrap();
         std::fs::write(&path, "fixture").unwrap();
         let context = crate::file_links::TargetContext { workspace: Some(&worktree), named: &|_| Vec::new() };
-        let shown = path.display().to_string();
-        let sources = [
-            crate::file_links::link_targets("Read `_report.md:12`.", &context).text.to_string(),
-            format!("[report]({shown}:12)"),
-            format!("[report](<{shown}:12>)"),
-            format!("[report]({}:12)", shown.replace('\\', r"\\")),
-        ];
-        let (view, cx) = fixture(cx, "");
-        for source in sources {
-            assert_eq!(opened(&view, cx, &source, &path), Some((path.clone(), Some(12))), "{source}");
-        }
-        let _ = std::fs::remove_dir_all(std::env::temp_dir().join("ferrite-worktree-links"));
-    }
+        let answer = crate::file_links::link_targets("Read `_report.md:12`.", &context).text;
+        let (view, cx) = fixture(cx, &answer);
 
-    /// What a click on the card `source` draws for `path` opens, and at which
-    /// line: `None` when it draws no such card, or the click opens nothing.
-    fn opened(
-        view: &Entity<LinkFixture>,
-        cx: &mut VisualTestContext,
-        source: &str,
-        path: &std::path::Path,
-    ) -> Option<(std::path::PathBuf, Option<u32>)> {
-        view.update(cx, |view, cx| {
-            view.preview = crate::preview::Preview::new(cx);
-            view.source = source.into();
-            cx.notify();
-        });
-        cx.run_until_parked();
-        let selector = format!("file-attachment-{}", path.display());
-        let card = cx.debug_bounds(Box::leak(selector.into_boxed_str()))?;
-        cx.simulate_click(card.center(), Modifiers::default());
-        let document = view.read_with(cx, |view, _| view.preview.document())?;
-        Some((document.path.clone(), document.line()))
-    }
+        let link = card(cx, "ferrite-worktree-links/.worktrees/y/_report.md").center();
+        cx.simulate_click(link, Modifiers::default());
+        let document = view.read_with(cx, |view, _| view.preview.document()).expect("the file opened");
+        assert_eq!((document.path.to_str(), document.line()), (path.to_str(), Some(12)));
 
-    /// An agent may escape only the characters of a Windows path that Markdown
-    /// would take for its own: `\` is then both a separator and an escape.
-    #[cfg(windows)]
-    #[gpui::test]
-    fn a_partly_escaped_path_opens_the_file_it_names(cx: &mut TestAppContext) {
-        let root = std::env::temp_dir().join("ferrite-partly-escaped");
-        let escaped_root = root.display().to_string().replace('\\', r"\\");
-        let (view, cx) = fixture(cx, "");
-        let mut failed = Vec::new();
-        for (written, file) in [
-            (r"\q\(1\).md", "q(1).md"),
-            (r"\my\_file.md", "my_file.md"),
-            (r"\\\[id\]\p.md", r"[id]\p.md"),
-            (r"\\.b\c.md", r".b\c.md"),
-        ] {
-            let path = root.join(file);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(&path, "fixture").unwrap();
-            for source in [format!("[a]({escaped_root}{written})"), format!("[a](<{escaped_root}{written}>)")] {
-                if opened(&view, cx, &source, &path) != Some((path.clone(), None)) {
-                    failed.push(source);
-                }
-            }
-        }
+        view.read_with(cx, |view, _| view.preview.set_remote_files(true));
+        cx.simulate_click(link, Modifiers::default());
+        let asked = view.read_with(cx, |view, _| view.preview.take_file_requests());
+        assert_eq!(asked.iter().map(|file| file.path.to_str()).collect::<Vec<_>>(), [path.to_str()]);
         let _ = std::fs::remove_dir_all(root);
-        assert!(failed.is_empty(), "opened nothing: {failed:#?}");
     }
 
     /// A binary file opens in the preview too, which says it is no text
@@ -2171,7 +2123,7 @@ let count = 2;
     fn a_binary_file_link_opens_a_preview_that_says_so(cx: &mut TestAppContext) {
         let path = std::env::temp_dir().join("ferrite-reader.bin");
         std::fs::write(&path, [0xff, 0xfe, 0xfd]).unwrap();
-        let source = format!("[binary]({})", path.display());
+        let source = format!("[binary]({})", linked(&path));
         let (view, cx) = fixture(cx, &source);
         let target = card(cx, "ferrite-reader.bin").center();
 
@@ -2623,8 +2575,8 @@ mod spacing_tests {
                         .selection_format(self.format)
                         .max_lines(usize::MAX)
                         .style(style(window.rem_size()))
-                        .on_link_click(move |link, _, _, _| {
-                            clicked.lock().unwrap().push(link.url.to_string())
+                        .on_link_click(move |url, _, _, _| {
+                            clicked.lock().unwrap().push(url.to_string())
                         }),
                 )
             }
@@ -3324,6 +3276,7 @@ mod stream_fade_tests {
 
 #[cfg(test)]
 mod inline_image_tests {
+    use super::file_link_tests::linked;
     use super::*;
     use gpui::{div, Context, Render, TestAppContext, VisualTestContext};
 
@@ -3394,15 +3347,15 @@ mod inline_image_tests {
         cx.simulate_resize(gpui::size(px(800.), px(1200.)));
 
         let cases = [
-            ("absolute local path", format!("![abs]({})", light.display()), px(150.)),
+            ("absolute local path", format!("![abs]({})", linked(&light)), px(150.)),
             ("relative local path", "![rel](relative.png)".to_string(), px(150.)),
             ("file URI", format!("![uri]({file_uri})"), px(150.)),
             (
                 "stacked images under bold caption",
                 format!(
                     "**Laptop** `By day`\n![light]({})\n![dark]({})",
-                    light.display(),
-                    dark.display()
+                    linked(&light),
+                    linked(&dark)
                 ),
                 px(400.),
             ),
@@ -3735,7 +3688,7 @@ mod inline_image_tests {
             preview.set_remote_files(true);
             ImageFixture {
                 cache: TextCache::default(),
-                source: String::new(),
+                source: format!("![local-path]({})", linked(&elsewhere)),
                 cwd: dir.clone(),
                 preview,
             }
@@ -3744,8 +3697,7 @@ mod inline_image_tests {
 
         for remote_path in [elsewhere, retained_remote] {
             view.update(cx, |view, cx| {
-                let address = crate::file_links::escape_address(&remote_path.display().to_string());
-                view.source = format!("![shot]({address})");
+                view.source = format!("![shot]({})", linked(&remote_path));
                 cx.notify();
             });
             draw_fixture(cx);
