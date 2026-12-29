@@ -270,8 +270,7 @@ pub(crate) fn path_link(shown: &str, path: &str) -> String {
         "[{}](<{}{}>)",
         escape_words(shown),
         crate::rich::PATH_SCHEME,
-        // A `\` before punctuation (`C:\Users\me\.claude`) is Markdown's escape.
-        path.replace('\\', "\\\\")
+        crate::file_links::escape_address(path)
     )
 }
 

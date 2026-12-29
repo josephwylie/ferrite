@@ -2090,6 +2090,33 @@ let count = 2;
         assert_eq!(document.line(), None);
     }
 
+    /// A file in a worktree of the checkout, named in code by an answer, opens
+    /// from a click on the link Ferrite makes of it. The paths are compared as
+    /// strings, as Copy and a remote machine take them: a `Path` with a
+    /// doubled `\` equals one without.
+    #[gpui::test]
+    fn a_worktree_file_an_answer_names_opens(cx: &mut TestAppContext) {
+        let root = std::env::temp_dir().join("ferrite-worktree-links");
+        let worktree = root.join(".worktrees").join("y");
+        let path = worktree.join("_report.md");
+        std::fs::create_dir_all(&worktree).unwrap();
+        std::fs::write(&path, "fixture").unwrap();
+        let context = crate::file_links::TargetContext { workspace: Some(&worktree), named: &|_| Vec::new() };
+        let answer = crate::file_links::link_targets("Read `_report.md:12`.", &context).text;
+        let (view, cx) = fixture(cx, &answer);
+
+        let link = card(cx, "ferrite-worktree-links/.worktrees/y/_report.md").center();
+        cx.simulate_click(link, Modifiers::default());
+        let document = view.read_with(cx, |view, _| view.preview.document()).expect("the file opened");
+        assert_eq!((document.path.to_str(), document.line()), (path.to_str(), Some(12)));
+
+        view.read_with(cx, |view, _| view.preview.set_remote_files(true));
+        cx.simulate_click(link, Modifiers::default());
+        let asked = view.read_with(cx, |view, _| view.preview.take_file_requests());
+        assert_eq!(asked.iter().map(|file| file.path.to_str()).collect::<Vec<_>>(), [path.to_str()]);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     /// A binary file opens in the preview too, which says it is no text
     /// and offers the original: the OS is asked only from there.
     #[gpui::test]
