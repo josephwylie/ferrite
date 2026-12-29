@@ -82,6 +82,8 @@ fi
 # copied: a main checkout that has built next to nothing (cargo makes
 # `debug/` for a build script alone) copies fine and warms nothing, so the
 # size is said, and a small one is called cold.
+# `incremental` stays behind: rustc ignores that state in a folder other than
+# the one it was written in, and it is over half of the build's files.
 mkdir -p "$TO"
 total=0
 said=""
@@ -89,7 +91,7 @@ began="$(date +%s)"
 for profile in "${profiles[@]}"; do
   rm -rf "$TO/$profile.warming"
   summary="$(MSYS_NO_PATHCONV=1 robocopy "$(cygpath -w "$FROM/$profile")" "$(cygpath -w "$TO/$profile.warming")" \
-    /E /COPY:DAT /DCOPY:T /MT:32 /R:1 /W:1 /NFL /NDL /NJH /NP /BYTES)" || [ $? -lt 16 ]
+    /E /XD incremental /COPY:DAT /DCOPY:T /MT:32 /R:1 /W:1 /NFL /NDL /NJH /NP /BYTES)" || [ $? -lt 16 ]
   mv "$TO/$profile.warming" "$TO/$profile"
   touch "$TO/$profile/.warmed"
   bytes="$(printf '%s\n' "$summary" | tr -d '\r' | awk '$1 == "Bytes" && $2 == ":" { print $3 }')"
